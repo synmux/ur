@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 
 	"github.com/synmux/ur/internal/cli"
@@ -13,10 +12,5 @@ import (
 var version string
 
 func main() {
-	app, err := cli.NewApp(version)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
-		os.Exit(1)
-	}
-	os.Exit(app.Run(context.Background(), os.Args[1:]))
+	os.Exit(cli.NewApp(version).Run(context.Background(), os.Args[1:]))
 }

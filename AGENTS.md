@@ -19,7 +19,7 @@ WireGuard and OpenVPN are out of scope.
 | `internal/cli`         | Commands, prompts, output and error wording                        |
 | `internal/api`         | HTTP client for the few API routes that `ur` uses, with retries    |
 | `internal/api/apitest` | A stand-in for the API, for tests only                             |
-| `internal/credentials` | The saved sign-in, and reading a token's expiry                    |
+| `internal/credentials` | The saved sign-in, its lock, and reading a token's expiry          |
 | `internal/location`    | Turns what a person types into one place                           |
 | `internal/proxy`       | Names, locations and usable URLs for proxies                       |
 | `internal/text`        | Comparing names, and cleaning untrusted text for the terminal      |
@@ -52,7 +52,8 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
 - `/network/proxies` doesn't return a proxy's location, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` in `device_spec` when it creates one. The database allows 64 characters there and 256 in `description`, and more than that is a 500.
 - `https_proxy_url` usually has the token in its host name. `socks_proxy_url` never has it, and is empty when the plan leaves SOCKS out. `internal/proxy` adds what is missing.
-- Location search is fuzzy, unsorted, and returns the surroundings of each match.
+- `net/http` resends a request that has an `Idempotency-Key` by itself when a reused connection breaks, and reports only the last answer. `api.Client` counts the sends, so that it can still say when a change may have been made.
+- Location search is fuzzy, unsorted, and returns the surroundings of each match. `match_distance` is missing for an exact match and for the places inside one. A leading "the" can stop it from finding anything.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 

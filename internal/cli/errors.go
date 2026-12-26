@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"unicode"
@@ -93,11 +94,12 @@ func (unconfirmed *unconfirmedChangeError) Error() string {
 
 func (unconfirmed *unconfirmedChangeError) Unwrap() error { return unconfirmed.cause }
 
-// confirmChange marks an error after which a change may have been made anyway.
-func confirmChange(err error, change string) error {
+// failedChange says which change failed. The attempt reads like "remove X" and
+// the change like "X was removed", for when URnetwork may have made it anyway.
+func failedChange(err error, attempt, change string) error {
 	var unknownOutcome *api.UnknownOutcomeError
 	if errors.As(err, &unknownOutcome) {
 		return &unconfirmedChangeError{change: change, cause: err}
 	}
-	return err
+	return fmt.Errorf("couldn't %s: %w", attempt, err)
 }

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -186,9 +188,61 @@ func TestTextFromTheAPICannotDisturbTheTerminal(test *testing.T) {
 		test.Errorf("login printed %q", stderr)
 	}
 	fixture.server.Refuse(apitest.PathCreateProxy, "No\x1b]0;title\x07 more.")
-	if _, stderr, _ := fixture.run("proxy", "create", "best"); stderr != "Error: No]0;title more.\n" {
+	if _, stderr, _ := fixture.run("proxy", "create", "best"); stderr != "Error: Couldn't create \"best-available\": No]0;title more.\n" {
 		test.Errorf("create printed %q", stderr)
 	}
+	fixture.server.Fail(apitest.PathSearch, apitest.Fault{
+		Status: http.StatusOK,
+		Body:   `{"locations":[{"name":"A","location_type":"ci\u001b[2Jty","country_code":"d\u202ee"}]}`,
+	})
+	if stdout, _ := fixture.mustRun("locations", "a"); !strings.Contains(stdout, "A         ci[2Jty  DE ") {
+		test.Errorf("locations printed %q", stdout)
+	}
+	unnamed := apitest.Fault{Status: http.StatusOK, Body: `{"clients":[{"client_id":"id\u001b[2J\u202eone"}]}`}
+	fixture.server.Fail(apitest.PathListProxies, unnamed, unnamed)
+	if stdout, _ := fixture.mustRun("proxy", "list"); !strings.HasSuffix(stdout, "  id[2Jone\n") {
+		test.Errorf("list printed %q", stdout)
+	}
+	fixture.app.Interactive = true
+	fixture.run("proxy", "url")
+	if want := []string{"Which proxy? id[2Jone (location unknown)"}; !slices.Equal(fixture.prompter.asked, want) {
+		test.Errorf("asked %q, want %q", fixture.prompter.asked, want)
+	}
+}
+
+func TestLoginDoesNotReadASecretInTheOpen(test *testing.T) {
+	fixture := newFixture(test)
+	fixture.app.StdinIsTerminal = true // but stderr isn't one, as in `ur login 2>log`
+	input := strings.NewReader("the-code")
+	fixture.app.Stdin = input
+	fixture.mustFail("Run `ur login` without redirecting them.", "login")
+	if input.Len() != len("the-code") {
+		test.Error("login read what was typed")
+	}
+}
+
+func TestLoginWhenTheAuthCodeIsNotAuthorised(test *testing.T) {
+	fixture := newSignedInFixture(test)
+	fixture.app.EnvironmentToken = "urn_environment"
+	fixture.app.Stdin = strings.NewReader("the-code")
+	fixture.server.Fail(apitest.PathCodeLogin, apitest.Fault{Status: http.StatusUnauthorized, Body: "Not authorized."})
+	fixture.mustFail("URnetwork didn't accept that auth code. Get a new one at https://", "login")
+}
+
+func TestOnlySavedSignInsNeedAHomeFolder(test *testing.T) {
+	if runtime.GOOS == "windows" {
+		test.Skip("the folder is chosen differently on Windows")
+	}
+	test.Setenv("HOME", "")
+	test.Setenv("XDG_CONFIG_HOME", "")
+	fixture := newFixture(test)
+	fixture.app.Store = credentials.DefaultStore()
+	fixture.mustRun("--help")
+	fixture.mustRun("locations")
+	fixture.mustFail("Couldn't find your home folder", "proxy", "list")
+	fixture.server.Accept("urn_environment")
+	fixture.app.EnvironmentToken = "urn_environment"
+	fixture.mustRun("proxy", "list")
 }
 
 func TestLoginFailuresKeepTheOldSignIn(test *testing.T) {
@@ -229,6 +283,10 @@ func TestLogout(test *testing.T) {
 		test.Errorf("stderr = %q", stderr)
 	}
 	fixture.mustFail("You're not signed in. Run `ur login` first.", "proxy", "list")
+	fixture.app.EnvironmentToken = "urn_environment"
+	if _, stderr := fixture.mustRun("logout"); !strings.Contains(stderr, "UR_TOKEN is still set") {
+		test.Errorf("stderr = %q, want a warning about UR_TOKEN", stderr)
+	}
 }
 
 func TestOldSignInIsRenewed(test *testing.T) {
@@ -402,12 +460,21 @@ func TestProxyJSON(test *testing.T) {
 		test.Fatal(err)
 	}
 	record := fixture.server.Proxies()[0]
-	if created["id"] != record.ClientID || created["location"] != "Germany" || created["http_url"] != record.Access.HTTPSURL {
-		test.Errorf("created = %v", created)
+	for field, want := range map[string]string{
+		"id": record.ClientID, "name": "germany", "location": "Germany", "http_url": record.Access.HTTPSURL,
+		"socks_url": "socks5h://" + record.Access.Token + ":x@connect.proxy.example:1080",
+	} {
+		if created[field] != want {
+			test.Errorf("created %s = %v, want %q", field, created[field], want)
+		}
 	}
 	stdout, _ = fixture.mustRun("proxy", "url", "germany", "--json")
-	if err := json.Unmarshal([]byte(stdout), &shown); err != nil || shown["socks_url"] != created["socks_url"] {
-		test.Errorf("shown = %v, %v", shown, err)
+	if err := json.Unmarshal([]byte(stdout), &shown); err != nil {
+		test.Fatal(err)
+	}
+	delete(shown, "created") // URnetwork doesn't send it when it creates a proxy
+	if !maps.Equal(shown, created) {
+		test.Errorf("shown = %v, want what create printed: %v", shown, created)
 	}
 	stdout, _ = fixture.mustRun("proxy", "list", "--json")
 	if strings.Contains(stdout, "_url") || !strings.Contains(stdout, record.ClientID) {
@@ -437,7 +504,7 @@ func TestCreateProblems(test *testing.T) {
 	)
 	limit := "Your plan's limit of 1 active proxy is reached."
 	fixture.server.Refuse(apitest.PathCreateProxy, limit)
-	fixture.mustFail("Error: "+limit+"\n", "proxy", "create", "germany")
+	fixture.mustFail("Error: Couldn't create \"germany\": "+limit+"\n", "proxy", "create", "germany")
 }
 
 func TestCreatePicksFromLists(test *testing.T) {
@@ -500,6 +567,10 @@ func TestURLProblems(test *testing.T) {
 	fixture.mustFail("Say which proxy you mean.", "proxy", "url")
 	fixture.mustFail(`You have no proxy called "france".`, "proxy", "url", "france")
 	fixture.mustFail("SOCKS needs a plan that includes it.", "proxy", "url", "germany", "--socks")
+	unreachable := apitest.Fault{Status: http.StatusOK, Body: `{"clients":[{"client_id":"one","device_name":"web"}]}`}
+	fixture.server.Fail(apitest.PathListProxies, unreachable, unreachable)
+	fixture.mustFail(`URnetwork gave no HTTP URL for "web".`, "proxy", "url", "web")
+	fixture.mustFail(`URnetwork gave no HTTP URL for "web".`, "proxy", "url", "web", "--json")
 	fixture.mustFail("none of the others can be", "proxy", "url", "germany", "--socks", "--http")
 	if stdout, _ := fixture.mustRun("proxy", "url", "germany"); !strings.Contains(stdout, "SOCKS  not included in your plan\n") {
 		test.Errorf("url printed %q", stdout)
@@ -560,6 +631,14 @@ func TestRemove(test *testing.T) {
 			test.Errorf("exit %d, stderr = %q, want %q", exitCode, stderr, want)
 		}
 		expect(test, fixture, "one", "three")
+	})
+	test.Run("stops at a failure and says which", func(test *testing.T) {
+		fixture := newSignedInFixture(test)
+		addThree(fixture)
+		fixture.server.Fail(apitest.PathRemoveProxy, apitest.Fault{Status: http.StatusForbidden, Body: "Not allowed."})
+		fixture.mustFail(`Couldn't remove "one": URnetwork answered with an error (HTTP 403): Not allowed.`,
+			"proxy", "remove", "one", "two", "--yes")
+		expect(test, fixture, "one", "two", "three")
 	})
 	test.Run("stops when no answer comes", func(test *testing.T) {
 		fixture := newSignedInFixture(test)

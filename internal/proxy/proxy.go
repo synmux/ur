@@ -54,10 +54,10 @@ func FromRecord(record api.ProxyRecord) (Proxy, error) {
 	}
 	var err error
 	if converted.HTTPURL, err = withToken(record.Access.HTTPSURL, record.Access.Token, ""); err != nil {
-		return Proxy{}, fmt.Errorf("read the HTTP address of proxy %s: %w", record.ClientID, err)
+		return Proxy{}, fmt.Errorf("couldn't read the HTTP address of proxy %s: %w", record.ClientID, err)
 	}
 	if converted.SOCKSURL, err = withToken(record.Access.SOCKSURL, record.Access.Token, socksPassword); err != nil {
-		return Proxy{}, fmt.Errorf("read the SOCKS address of proxy %s: %w", record.ClientID, err)
+		return Proxy{}, fmt.Errorf("couldn't read the SOCKS address of proxy %s: %w", record.ClientID, err)
 	}
 	return converted, nil
 }

@@ -99,11 +99,11 @@ func (app *App) createProxy(ctx context.Context, query, name string, asJSON bool
 
 	record, err := client.CreateProxy(ctx, api.NewProxy{Name: name, Spec: proxy.SpecFor(place), Location: place})
 	if err != nil {
-		return confirmChange(err, fmt.Sprintf("the proxy %q was created", name))
+		return failedChange(err, fmt.Sprintf("create %q", name), fmt.Sprintf("the proxy %q was created", name))
 	}
 	created, err := proxy.FromRecord(record)
 	if err != nil {
-		return fmt.Errorf("the proxy %q was created, but %w", name, err)
+		return fmt.Errorf("the proxy %q was created, but ur %w", name, err)
 	}
 	label := location.BestAvailable
 	if place != nil {
@@ -158,7 +158,7 @@ func (app *App) showProxies(ctx context.Context, asJSON bool) error {
 	for _, listed := range proxies {
 		row := []string{cmp.Or(listed.Name, "-"), cmp.Or(listed.Location, unknownLocation), formatDate(listed.Created)}
 		if needIDs {
-			row = append(row, listed.ID)
+			row = append(row, text.Printable(listed.ID))
 		}
 		rows = append(rows, row)
 	}
@@ -243,7 +243,7 @@ func proxyLabels(proxies []proxy.Proxy) map[string]string {
 	for _, listed := range proxies {
 		label := describeProxy(listed)
 		if uses[text.Fold(label)] > 1 {
-			label += " " + listed.ID
+			label += " " + text.Printable(listed.ID)
 		}
 		labels[listed.ID] = label
 	}
@@ -260,7 +260,7 @@ func proxyChoices(proxies []proxy.Proxy, labels map[string]string) []string {
 }
 
 func describeProxy(described proxy.Proxy) string {
-	return fmt.Sprintf("%s (%s)", cmp.Or(described.Name, described.ID), cmp.Or(described.Location, "location unknown"))
+	return fmt.Sprintf("%s (%s)", cmp.Or(described.Name, text.Printable(described.ID)), cmp.Or(described.Location, "location unknown"))
 }
 
 func (app *App) printURL(chosen proxy.Proxy, kind, address string) error {
@@ -268,7 +268,7 @@ func (app *App) printURL(chosen proxy.Proxy, kind, address string) error {
 		return missingURLError(chosen, kind)
 	}
 	if _, err := fmt.Fprintln(app.Stdout, address); err != nil {
-		return fmt.Errorf("print the URL: %w", err)
+		return fmt.Errorf("couldn't print the URL: %w", err)
 	}
 	return nil
 }
@@ -282,18 +282,18 @@ func missingURLError(chosen proxy.Proxy, kind string) error {
 }
 
 func (app *App) showURLs(chosen proxy.Proxy, asJSON bool) error {
+	if chosen.HTTPURL == "" {
+		return missingURLError(chosen, "HTTP")
+	}
 	if asJSON {
 		converted := newProxyOutput(chosen)
 		converted.HTTPURL = chosen.HTTPURL
 		converted.SOCKSURL = chosen.SOCKSURL
 		return writeJSON(app.Stdout, converted)
 	}
-	if chosen.HTTPURL == "" {
-		return missingURLError(chosen, "HTTP")
-	}
 	socksURL := cmp.Or(chosen.SOCKSURL, "not included in your plan")
 	if _, err := fmt.Fprintf(app.Stdout, "HTTP   %s\nSOCKS  %s\n", chosen.HTTPURL, socksURL); err != nil {
-		return fmt.Errorf("print the URLs: %w", err)
+		return fmt.Errorf("couldn't print the URLs: %w", err)
 	}
 	return nil
 }
@@ -351,14 +351,13 @@ func (app *App) removeProxies(ctx context.Context, references []string, skipConf
 			app.note("Removed %q.", name)
 			continue
 		}
+		failures = append(failures,
+			failedChange(err, fmt.Sprintf("remove %q", name), fmt.Sprintf("the proxy %q was removed", name)))
 		var refusal *api.RefusalError
-		if errors.As(err, &refusal) {
-			// This one can't be removed, which says nothing about the others.
-			failures = append(failures, fmt.Errorf("couldn't remove %q: %w", name, err))
-			continue
+		if !errors.As(err, &refusal) {
+			break
 		}
-		failures = append(failures, confirmChange(err, fmt.Sprintf("the proxy %q was removed", name)))
-		break
+		// This one can't be removed, which says nothing about the others.
 	}
 	return errors.Join(failures...)
 }
