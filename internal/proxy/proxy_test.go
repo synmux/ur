@@ -138,6 +138,15 @@ func TestDefaultName(test *testing.T) {
 	}
 }
 
+func TestIsNameTaken(test *testing.T) {
+	existing := []proxy.Proxy{{ID: "aaaa-1111", Name: "Work"}}
+	for name, want := range map[string]bool{"work": true, "AAAA-1111": true, "aaaa": false, "home": false} {
+		if got := proxy.IsNameTaken(name, existing); got != want {
+			test.Errorf("IsNameTaken(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
 func TestFind(test *testing.T) {
 	proxies := []proxy.Proxy{
 		{ID: "aaaa1111-0000", Name: "germany"},

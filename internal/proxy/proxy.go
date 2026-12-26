@@ -143,10 +143,11 @@ func DefaultName(place *api.Location, existing []Proxy) string {
 	return candidate
 }
 
-// IsNameTaken reports whether a proxy already has the name.
+// IsNameTaken reports whether a proxy already answers to the name. That
+// includes its ID, because Find would return that proxy instead of a new one.
 func IsNameTaken(name string, existing []Proxy) bool {
 	return slices.ContainsFunc(existing, func(candidate Proxy) bool {
-		return text.Fold(candidate.Name) == text.Fold(name)
+		return text.Fold(candidate.Name) == text.Fold(name) || strings.EqualFold(candidate.ID, strings.TrimSpace(name))
 	})
 }
 

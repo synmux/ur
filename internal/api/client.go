@@ -189,19 +189,17 @@ func newStatusError(response *http.Response, body []byte) *StatusError {
 	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
 		statusError.RetryAfter = time.Duration(seconds) * time.Second
 	}
-	// Failures are plain text, except those of the idempotency record.
-	var refusal struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &refusal) == nil && refusal.Error.Message != "" {
-		statusError.Code = refusal.Error.Code
-		statusError.Message = refusal.Error.Message
-		return statusError
-	}
 	message := strings.Join(strings.Fields(string(body)), " ")
+	// Failures are plain text, except those about an idempotency key, which are
+	// an IdempotencyRefusal.
+	var refusal struct {
+		Code    string `json:"code"`
+		Message string `json:"error"`
+	}
+	if json.Unmarshal(body, &refusal) == nil && refusal.Message != "" {
+		statusError.Code = refusal.Code
+		message = refusal.Message
+	}
 	if strings.HasPrefix(message, "<") {
 		message = "" // a web page from something in between, not from the API
 	}

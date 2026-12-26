@@ -73,6 +73,7 @@ type Server struct {
 	answers   map[string]json.RawMessage
 	refusals  map[string]string
 	faults    map[string][]Fault
+	before    map[string]func()
 	requests  []Request
 	noSOCKS   bool
 }
@@ -91,6 +92,7 @@ func NewServer(test testing.TB) *Server {
 		answers:   map[string]json.RawMessage{},
 		refusals:  map[string]string{},
 		faults:    map[string][]Fault{},
+		before:    map[string]func(){},
 	}
 	listener := httptest.NewServer(http.HandlerFunc(server.serve))
 	test.Cleanup(listener.Close)
@@ -161,6 +163,13 @@ func (server *Server) Fail(path string, faults ...Fault) {
 	server.faults[path] = append(server.faults[path], faults...)
 }
 
+// Before runs a function whenever a request to a path arrives.
+func (server *Server) Before(path string, action func()) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.before[path] = action
+}
+
 // AddProxy adds a proxy as another app would have made it.
 func (server *Server) AddProxy(name, spec string, created time.Time) api.ProxyRecord {
 	server.mutex.Lock()
@@ -210,6 +219,12 @@ func (server *Server) addProxy(name, spec string, created time.Time) api.ProxyRe
 }
 
 func (server *Server) serve(response http.ResponseWriter, request *http.Request) {
+	server.mutex.Lock()
+	action := server.before[request.URL.Path]
+	server.mutex.Unlock()
+	if action != nil {
+		action() // without the lock, because it can call the server's methods
+	}
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
 

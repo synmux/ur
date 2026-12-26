@@ -115,7 +115,7 @@ func (app *App) signedInClient(ctx context.Context) (*api.Client, error) {
 	if err != nil || !token.NeedsRenewal(app.Now()) {
 		return client, err
 	}
-	renewed, err := app.renew(ctx, client)
+	renewed, err := app.renew(ctx, client, token)
 	switch {
 	case err == nil:
 		return api.New(app.APIURL, renewed.Secret, app.APIOptions...)
@@ -130,7 +130,9 @@ func (app *App) signedInClient(ctx context.Context) (*api.Client, error) {
 	}
 }
 
-func (app *App) renew(ctx context.Context, client *api.Client) (credentials.Token, error) {
+// renew exchanges the saved token for a newer one. The command carries on with
+// the account that it started with, even if the user has just switched.
+func (app *App) renew(ctx context.Context, client *api.Client, old credentials.Token) (credentials.Token, error) {
 	secret, err := client.RenewToken(ctx)
 	if err != nil {
 		return credentials.Token{}, err
@@ -139,7 +141,8 @@ func (app *App) renew(ctx context.Context, client *api.Client) (credentials.Toke
 	if err != nil {
 		return credentials.Token{}, fmt.Errorf("read the renewed sign-in: %w", err)
 	}
-	return renewed, app.Store.Save(renewed)
+	_, err = app.Store.Replace(old, renewed)
+	return renewed, err
 }
 
 // listProxies returns the user's proxies with a client that can change them.

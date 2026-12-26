@@ -69,7 +69,7 @@ func TestCreateProxySendsOneKeyForEveryTry(test *testing.T) {
 	server.Fail(
 		apitest.PathCreateProxy,
 		apitest.Fault{Drop: true, AfterActing: true},
-		apitest.Fault{Status: http.StatusConflict, Body: `{"error":{"code":"idempotency_in_progress","message":"Still running."}}`},
+		apitest.Fault{Status: http.StatusConflict, Body: `{"error":"Still running.","code":"idempotency_in_progress"}`},
 	)
 	place := apitest.Places()[0]
 	record, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "munich", Spec: "ur: Munich", Location: &place})
@@ -172,7 +172,11 @@ func TestFailuresThatLeaveDoubt(test *testing.T) {
 		"unavailable":           {fault: apitest.Fault{Status: 503, Body: "Busy."}, attempts: 3, doubt: true, message: "Busy."},
 		"web page from between": {fault: apitest.Fault{Status: 502, Body: "<html>secret-ish</html>"}, attempts: 3, doubt: true, message: "(HTTP 502)"},
 		"agent key":             {fault: apitest.Fault{Status: 403, Body: "An agent key cannot call this route."}, attempts: 1, message: "agent key"},
-		"too many requests":     {fault: apitest.Fault{Status: 429, Body: "Slow down."}, attempts: 1, message: "Slow down."},
+		"outcome lost by the server": {
+			fault:    apitest.Fault{Status: 409, Body: `{"error":"It may have run.","code":"idempotency_outcome_unknown"}`},
+			attempts: 1, doubt: true, message: "HTTP 409): It may have run.",
+		},
+		"too many requests": {fault: apitest.Fault{Status: 429, Body: "Slow down."}, attempts: 1, message: "Slow down."},
 	}
 	for name, testCase := range cases {
 		test.Run(name, func(test *testing.T) {

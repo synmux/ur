@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/synmux/ur/internal/text"
 )
 
 const columnGap = "  "
@@ -46,10 +49,14 @@ func alignRow(cells []string, widths []int) string {
 
 // writeJSON prints a value for other programs to read.
 func writeJSON(output io.Writer, value any) error {
-	encoder := json.NewEncoder(output)
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
+		return fmt.Errorf("print the result as JSON: %w", err)
+	}
+	if _, err := io.WriteString(output, text.EscapeInJSON(encoded.String())); err != nil {
 		return fmt.Errorf("print the result as JSON: %w", err)
 	}
 	return nil
