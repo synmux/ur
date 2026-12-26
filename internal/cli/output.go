@@ -27,11 +27,11 @@ func writeTable(output io.Writer, headings []string, rows [][]string) error {
 		}
 	}
 	if _, err := lipgloss.Fprintln(output, headingStyle.Render(alignRow(headings, widths))); err != nil {
-		return fmt.Errorf("print the table: %w", err)
+		return fmt.Errorf("couldn't print the table: %w", err)
 	}
 	for _, row := range rows {
 		if _, err := fmt.Fprintln(output, alignRow(row, widths)); err != nil {
-			return fmt.Errorf("print the table: %w", err)
+			return fmt.Errorf("couldn't print the table: %w", err)
 		}
 	}
 	return nil
@@ -54,10 +54,10 @@ func writeJSON(output io.Writer, value any) error {
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
-		return fmt.Errorf("print the result as JSON: %w", err)
+		return fmt.Errorf("couldn't print the result as JSON: %w", err)
 	}
 	if _, err := io.WriteString(output, text.EscapeInJSON(encoded.String())); err != nil {
-		return fmt.Errorf("print the result as JSON: %w", err)
+		return fmt.Errorf("couldn't print the result as JSON: %w", err)
 	}
 	return nil
 }

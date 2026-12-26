@@ -43,7 +43,7 @@ func (prompter *terminalPrompter) ask(ctx context.Context, field huh.Field) erro
 		return errCancelled
 	}
 	if err != nil {
-		return fmt.Errorf("ask you a question: %w", err)
+		return fmt.Errorf("couldn't show a prompt: %w", err)
 	}
 	return nil
 }

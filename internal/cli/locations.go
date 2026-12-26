@@ -79,7 +79,7 @@ func (app *App) showLocations(ctx context.Context, query string, asJSON bool) er
 	rows := make([][]string, 0, len(places))
 	for _, place := range places {
 		rows = append(rows, []string{
-			location.Label(place), string(place.Type), strings.ToUpper(place.CountryCode),
+			location.Label(place), text.Printable(string(place.Type)), text.Printable(strings.ToUpper(place.CountryCode)),
 			strconv.Itoa(place.ProviderCount), yesOrNo(place.Stable),
 		})
 	}

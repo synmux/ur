@@ -35,8 +35,11 @@ type App struct {
 	Stderr io.Writer
 	// Interactive says that a person is there to answer prompts.
 	Interactive bool
-	Prompter    Prompter
-	Store       *credentials.Store
+	// StdinIsTerminal can be true when Interactive isn't, because prompts also
+	// need a terminal to be drawn on.
+	StdinIsTerminal bool
+	Prompter        Prompter
+	Store           *credentials.Store
 	// EnvironmentToken is used instead of the saved sign-in when it is set.
 	EnvironmentToken string
 	APIURL           string
@@ -47,28 +50,26 @@ type App struct {
 
 // NewApp connects an App to the terminal, the environment and the user's saved
 // sign-in.
-func NewApp(version string) (*App, error) {
-	directory, err := credentials.DefaultDirectory()
-	if err != nil {
-		return nil, err
-	}
+func NewApp(version string) *App {
 	apiURL := os.Getenv(apiURLVariable)
 	if apiURL == "" {
 		apiURL = api.DefaultBaseURL
 	}
+	stdinIsTerminal := term.IsTerminal(int(os.Stdin.Fd()))
 	return &App{
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
 		// Prompts are drawn on stderr, which leaves stdout for results.
-		Interactive:      term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())),
+		Interactive:      stdinIsTerminal && term.IsTerminal(int(os.Stderr.Fd())),
+		StdinIsTerminal:  stdinIsTerminal,
 		Prompter:         &terminalPrompter{input: os.Stdin, output: os.Stderr},
-		Store:            credentials.NewStore(directory),
+		Store:            credentials.DefaultStore(),
 		EnvironmentToken: strings.TrimSpace(os.Getenv(tokenVariable)),
 		APIURL:           apiURL,
 		Version:          version,
 		Now:              time.Now,
-	}, nil
+	}
 }
 
 // Run runs one command line and returns the exit code.
@@ -139,7 +140,7 @@ func (app *App) renew(ctx context.Context, client *api.Client, old credentials.T
 	}
 	renewed, err := credentials.ParseToken(secret)
 	if err != nil {
-		return credentials.Token{}, fmt.Errorf("read the renewed sign-in: %w", err)
+		return credentials.Token{}, fmt.Errorf("couldn't read the renewed sign-in: %w", err)
 	}
 	_, err = app.Store.Replace(old, renewed)
 	return renewed, err

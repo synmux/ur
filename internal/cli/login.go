@@ -63,17 +63,23 @@ func (app *App) login(ctx context.Context) error {
 
 func (app *App) readSignInSecret(ctx context.Context) (string, error) {
 	var secret string
-	if app.Interactive {
+	switch {
+	case app.Interactive:
 		answer, err := app.Prompter.Secret(ctx, "Paste your auth code",
 			"Get one at "+authCodePage+". It works once, for 5 minutes.")
 		if err != nil {
 			return "", err
 		}
 		secret = answer
-	} else {
+	case app.StdinIsTerminal:
+		// Reading on would show the secret as it is typed, with no word of what
+		// ur is waiting for.
+		return "", errors.New("there's no way to ask for your auth code while messages go to a file or another program. " +
+			"Run `ur login` without redirecting them")
+	default:
 		contents, err := io.ReadAll(io.LimitReader(app.Stdin, maximumCodeBytes+1))
 		if err != nil {
-			return "", fmt.Errorf("read the auth code: %w", err)
+			return "", fmt.Errorf("couldn't read the auth code: %w", err)
 		}
 		if len(contents) > maximumCodeBytes {
 			return "", errors.New("that's too long to be an auth code")
@@ -94,6 +100,9 @@ func (app *App) redeemAuthCode(ctx context.Context, authCode string) (credential
 		return credentials.Token{}, err
 	}
 	secret, err := client.RedeemAuthCode(ctx, authCode)
+	if errors.Is(err, api.ErrSignInRejected) {
+		return credentials.Token{}, fmt.Errorf("URnetwork didn't accept that auth code. Get a new one at %s", authCodePage)
+	}
 	if err != nil {
 		return credentials.Token{}, fmt.Errorf("couldn't sign in: %w", err)
 	}
@@ -135,6 +144,9 @@ func (app *App) logoutCommand() *cobra.Command {
 				app.note("Signed out. Your proxies keep working.")
 			} else {
 				app.note("You weren't signed in.")
+			}
+			if app.EnvironmentToken != "" {
+				app.note("%s is still set, so ur keeps using that until you unset it.", tokenVariable)
 			}
 			return nil
 		},
