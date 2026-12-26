@@ -1,0 +1,9 @@
+[submodule "urnetwork-sdk"]
+	path = _context/urnetwork-sdk
+	url = https://github.com/urnetwork/sdk.git
+[submodule "urnetwork-client"]
+	path = _context/urnetwork-client
+	url = https://github.com/devrandom0/urnetwork-client.git
+[submodule "residential-egress-skill"]
+	path = _context/residential-egress-skill
+	url = https://github.com/Aviatorxx/residential-egress-skill.git
