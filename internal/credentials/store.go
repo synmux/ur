@@ -111,6 +111,23 @@ func (store *Store) Save(token Token) (err error) {
 	return nil
 }
 
+// Replace saves a renewed sign-in in place of the one that it came from. It
+// reports false, and saves nothing, when the user signed in or out in the
+// meantime, because their choice is the newer one.
+func (store *Store) Replace(old, renewed Token) (bool, error) {
+	current, err := store.Load()
+	if errors.Is(err, ErrNotSignedIn) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current.Secret != old.Secret {
+		return false, nil
+	}
+	return true, store.Save(renewed)
+}
+
 // Delete forgets the saved sign-in. It reports whether there was one.
 func (store *Store) Delete() (bool, error) {
 	err := os.Remove(store.Path())

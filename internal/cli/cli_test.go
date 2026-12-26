@@ -251,6 +251,32 @@ func TestOldSignInIsRenewed(test *testing.T) {
 	}
 }
 
+func TestRenewalKeepsANewerChoice(test *testing.T) {
+	old := apitest.Token(time.Now().Add(5 * day))
+	renewed := apitest.Token(time.Now().Add(30 * day))
+	other := apitest.TokenFor("other-network", time.Now().Add(30*day))
+	for name, change := range map[string]func(*fixture){
+		"signed in to another account": func(fixture *fixture) { fixture.saveToken(other) },
+		"signed out": func(fixture *fixture) {
+			if _, err := fixture.store.Delete(); err != nil {
+				fixture.test.Fatal(err)
+			}
+		},
+	} {
+		test.Run(name, func(test *testing.T) {
+			fixture := newFixture(test)
+			fixture.saveToken(old)
+			fixture.server.RenewWith(old, renewed)
+			// The user acts while the renewal is on its way.
+			fixture.server.Before(apitest.PathRenew, func() { change(fixture) })
+			fixture.mustRun("proxy", "list")
+			if token, err := fixture.store.Load(); err == nil && token.Secret != other {
+				test.Error("the renewal undid what the user did")
+			}
+		})
+	}
+}
+
 func TestFailedRenewal(test *testing.T) {
 	outage := apitest.Fault{Status: http.StatusInternalServerError, Body: "Internal."}
 	test.Run("while the old sign-in works", func(test *testing.T) {
@@ -383,6 +409,7 @@ func TestCreateProblems(test *testing.T) {
 	fixture.mustFail(`"georgia" is more than one place. Choose one of "Georgia" or "Georgia, United States".`, "proxy", "create", "georgia")
 	fixture.mustFail(`Did you mean "Germany"`, "proxy", "create", "germny")
 	fixture.mustFail(`You already have a proxy called "taken".`, "proxy", "create", "germany", "--name", "taken")
+	fixture.mustFail("You already have a proxy called", "proxy", "create", "germany", "--name", fixture.server.Proxies()[0].ClientID)
 	fixture.mustFail("The name is empty.", "proxy", "create", "germany", "--name", " ")
 	fixture.mustFail("The name is longer than 256 characters.", "proxy", "create", "germany", "--name", strings.Repeat("a", 257))
 	fixture.mustFail("can't be shown", "proxy", "create", "germany", "--name", "a\x1bb")

@@ -2,6 +2,7 @@
 package text
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -48,12 +49,31 @@ func Printable(untrusted string) string {
 		switch {
 		case unicode.IsSpace(character):
 			return ' '
-		case unicode.IsControl(character), unicode.Is(unicode.Bidi_Control, character), character == unicode.ReplacementChar:
+		case disturbsTerminals(character), character == unicode.ReplacementChar:
 			return -1
 		}
 		return character
 	}, untrusted)
 	return strings.TrimSpace(cleaned)
+}
+
+// EscapeInJSON replaces the characters that Printable removes with JSON escapes.
+// The JSON still means the same, but is safe to show in a terminal. The JSON
+// encoder does this only for the oldest control characters.
+func EscapeInJSON(encoded string) string {
+	var escaped strings.Builder
+	for _, character := range encoded {
+		if character != '\n' && disturbsTerminals(character) {
+			fmt.Fprintf(&escaped, `\u%04x`, character)
+			continue
+		}
+		escaped.WriteRune(character)
+	}
+	return escaped.String()
+}
+
+func disturbsTerminals(character rune) bool {
+	return unicode.IsControl(character) || unicode.Is(unicode.Bidi_Control, character)
 }
 
 // Truncate shortens text to at most limit characters.

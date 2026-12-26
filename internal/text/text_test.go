@@ -26,6 +26,10 @@ func TestConversions(test *testing.T) {
 	check(test, "Printable", text.Printable, map[string]string{
 		"plain": "plain", "\x1b[31mred\x07": "[31mred", "two\nlines": "two lines", "a\u202eb": "ab", " café ": "café",
 	})
+	check(test, "EscapeInJSON", text.EscapeInJSON, map[string]string{
+		"{\n  \"name\": \"São Paulo\"\n}": "{\n  \"name\": \"São Paulo\"\n}",
+		"\"a\u202eb\u009b2J\"":            `"a\u202eb\u009b2J"`,
+	})
 	check(test, "Truncate", func(long string) string { return text.Truncate(long, 5) }, map[string]string{
 		"short": "short", "longer": "long…", "four more": "four…", "ééééé": "ééééé",
 	})
