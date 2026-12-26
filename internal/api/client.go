@@ -70,14 +70,18 @@ func New(baseURL, token string, options ...Option) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("couldn't read the API address: %w", err)
 	}
-	if parsedURL.Host == "" {
+	if parsedURL.Hostname() == "" {
 		return nil, fmt.Errorf("the API address %q has no host", baseURL)
+	}
+	// The path of each operation goes at the end.
+	if parsedURL.RawQuery != "" || parsedURL.ForceQuery || parsedURL.Fragment != "" || parsedURL.User != nil {
+		return nil, errors.New("the API address can only have a host and a path, such as " + DefaultBaseURL)
 	}
 	if parsedURL.Scheme != "https" && (parsedURL.Scheme != "http" || !isLoopback(parsedURL.Hostname())) {
 		return nil, fmt.Errorf("the API address %q must start with https://", baseURL)
 	}
 	client := &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
+		baseURL:    strings.TrimRight(parsedURL.String(), "/"),
 		token:      token,
 		userAgent:  "ur",
 		retryDelay: firstRetryDelay,

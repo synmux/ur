@@ -43,10 +43,21 @@ func TestFromRecordKeepsSecretsOutOfErrors(test *testing.T) {
 	for _, access := range []api.ProxyAccess{
 		{Token: "secret", HTTPSURL: "https://secret.proxy example:%zz"},
 		{HTTPSURL: "https://proxy.example:8443"},
+		{Token: "secret", HTTPSURL: "https://secret.proxy.example/\u009b2J"},
+		{Token: "secret", SOCKSURL: "socks5h://proxy.example/?\u202e"},
 	} {
 		_, err := proxy.FromRecord(api.ProxyRecord{ClientID: "the-id", Access: &access})
 		if err == nil || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), "the-id") {
 			test.Errorf("error = %v, want one that names only the ID", err)
+		}
+	}
+}
+
+func TestNameFallsBackToTheDescription(test *testing.T) {
+	for deviceName, want := range map[string]string{"device": "device", "": "description", " \x1b": "description"} {
+		converted, err := proxy.FromRecord(api.ProxyRecord{DeviceName: deviceName, Description: "description"})
+		if err != nil || converted.Name != want {
+			test.Errorf("a device called %q gave %q, %v, want %q", deviceName, converted.Name, err, want)
 		}
 	}
 }

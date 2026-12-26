@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +27,11 @@ func newClient(test *testing.T, server *apitest.Server) *api.Client {
 	return client
 }
 
-func TestNewRefusesAddressesThatWouldLeakTheToken(test *testing.T) {
-	for _, address := range []string{"http://api.example", "ftp://localhost", "api.example", "", "://"} {
+func TestNewChecksTheAddress(test *testing.T) {
+	for _, address := range []string{
+		"http://api.example", "ftp://localhost", "api.example", "", "://", "https://:443",
+		"https://api.example/?key=value", "https://api.example?", "https://api.example#part", "https://user:secret@api.example",
+	} {
 		if _, err := api.New(address, ""); err == nil {
 			test.Errorf("New(%q) succeeded, want an error", address)
 		}
@@ -36,6 +40,28 @@ func TestNewRefusesAddressesThatWouldLeakTheToken(test *testing.T) {
 		if _, err := api.New(address, ""); err != nil {
 			test.Errorf("New(%q) = %v", address, err)
 		}
+	}
+}
+
+func TestAddressCanHaveAPath(test *testing.T) {
+	var asked []string
+	gateway := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		asked = append(asked, request.URL.Path)
+		_, _ = response.Write([]byte(`{"locations":[]}`))
+	}))
+	defer gateway.Close()
+	for _, ending := range []string{"", "/", "/#"} {
+		client, err := api.New(gateway.URL+"/api"+ending, "")
+		if err != nil {
+			test.Fatal(err)
+		}
+		if _, err := client.Countries(context.Background()); err != nil {
+			test.Fatal(err)
+		}
+	}
+	want := "/api" + apitest.PathCountries
+	if !slices.Equal(asked, []string{want, want, want}) {
+		test.Errorf("asked for %q, want %q every time", asked, want)
 	}
 }
 

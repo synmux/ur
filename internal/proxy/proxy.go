@@ -45,7 +45,7 @@ type Proxy struct {
 func FromRecord(record api.ProxyRecord) (Proxy, error) {
 	converted := Proxy{
 		ID:       record.ClientID,
-		Name:     text.Printable(cmp.Or(record.DeviceName, record.Description)),
+		Name:     cmp.Or(text.Printable(record.DeviceName), text.Printable(record.Description)),
 		Location: recordedLocation(record),
 		Created:  record.CreateTime,
 	}
@@ -85,7 +85,7 @@ func withToken(address, token, password string) (string, error) {
 		return "", nil
 	}
 	parsedAddress, err := url.Parse(address)
-	if err != nil {
+	if err != nil || text.Printable(address) != address {
 		// The error of url.Parse would repeat the address, which is a secret.
 		return "", fmt.Errorf("URnetwork sent an address that isn't a URL")
 	}

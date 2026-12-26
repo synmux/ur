@@ -314,29 +314,41 @@ func TestRenewalKeepsANewerChoice(test *testing.T) {
 	old := apitest.Token(time.Now().Add(5 * day))
 	renewed := apitest.Token(time.Now().Add(30 * day))
 	other := apitest.TokenFor("other-network", time.Now().Add(30*day))
-	for name, change := range map[string]func(*credentials.Store) error{
-		"signed in to another account": func(store *credentials.Store) error {
-			token, err := credentials.ParseToken(other)
-			return errors.Join(err, store.Save(token))
+	cases := map[string]struct {
+		change    func(*credentials.Store) error
+		want      string
+		wantError error
+	}{
+		"signed in to another account": {
+			change: func(store *credentials.Store) error {
+				token, err := credentials.ParseToken(other)
+				return errors.Join(err, store.Save(token))
+			},
+			want: other,
 		},
-		"signed out": func(store *credentials.Store) error {
-			_, err := store.Delete()
-			return err
+		"signed out": {
+			change: func(store *credentials.Store) error {
+				_, err := store.Delete()
+				return err
+			},
+			wantError: credentials.ErrNotSignedIn,
 		},
-	} {
+	}
+	for name, testCase := range cases {
 		test.Run(name, func(test *testing.T) {
 			fixture := newFixture(test)
 			fixture.saveToken(old)
 			fixture.server.RenewWith(old, renewed)
 			// The user acts while the renewal is on its way.
 			fixture.server.Before(apitest.PathRenew, func() {
-				if err := change(fixture.store); err != nil {
+				if err := testCase.change(fixture.store); err != nil {
 					test.Error(err)
 				}
 			})
 			fixture.mustRun("proxy", "list")
-			if token, err := fixture.store.Load(); err == nil && token.Secret != other {
-				test.Error("the renewal undid what the user did")
+			token, err := fixture.store.Load()
+			if token.Secret != testCase.want || !errors.Is(err, testCase.wantError) {
+				test.Errorf("the saved sign-in is %q, %v, so the renewal undid what the user did", token.Secret, err)
 			}
 		})
 	}
@@ -493,6 +505,10 @@ func TestCreateProblems(test *testing.T) {
 	fixture.mustFail("The name is empty.", "proxy", "create", "germany", "--name", " ")
 	fixture.mustFail("The name is longer than 256 characters.", "proxy", "create", "germany", "--name", strings.Repeat("a", 257))
 	fixture.mustFail("can't be shown", "proxy", "create", "germany", "--name", "a\x1bb")
+	// Spaces around a name aren't part of it, so this one is only taken.
+	longest := strings.Repeat("a", api.MaximumProxyNameLength)
+	fixture.server.AddProxy(longest, "", time.Now())
+	fixture.mustFail("You already have a proxy called", "proxy", "create", "germany", "--name", "  "+longest+"  ")
 	if attempts := len(fixture.server.Requests(apitest.PathCreateProxy)); attempts != 0 {
 		test.Errorf("%d of these reached URnetwork, want none", attempts)
 	}
@@ -656,14 +672,17 @@ func TestPickersTellTwinsApart(test *testing.T) {
 	for range 2 {
 		twins = append(twins, fixture.server.AddProxy("web", "Chrome", time.Now()).ClientID)
 	}
-	fixture.server.AddProxy("web", "ur: Germany", time.Now())
+	inGermany := fixture.server.AddProxy("web", "ur: Germany", time.Now()).ClientID
 	fixture.app.Interactive = true
 	fixture.prompter.agree = true
 	fixture.prompter.several = []string{"web (location unknown) " + twins[1]}
 	fixture.mustRun("proxy", "remove")
-	left := fixture.server.Proxies()
-	if len(left) != 2 || left[0].ClientID != twins[0] {
-		test.Errorf("%d proxies are left, want the first twin and the one in Germany", len(left))
+	var left []string
+	for _, record := range fixture.server.Proxies() {
+		left = append(left, record.ClientID)
+	}
+	if want := []string{twins[0], inGermany}; !slices.Equal(left, want) {
+		test.Errorf("the proxies left are %q, want the first twin and the one in Germany: %q", left, want)
 	}
 	if !strings.HasSuffix(fixture.prompter.asked[0], "|web (Germany)") {
 		test.Errorf("asked %q, want no ID for a proxy that has no twin", fixture.prompter.asked[0])

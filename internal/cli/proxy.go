@@ -58,12 +58,13 @@ func (app *App) proxyCreateCommand() *cobra.Command {
 			"URnetwork retires a proxy that nobody uses for 30 days.",
 		Example: "ur proxy create germany\nur proxy create new york --name work\nur proxy create \"atlanta, georgia\"\nur proxy create best",
 		RunE: func(command *cobra.Command, arguments []string) error {
+			name = strings.TrimSpace(name)
 			if command.Flags().Changed("name") {
 				if err := checkName(name); err != nil {
 					return err
 				}
 			}
-			return app.createProxy(command.Context(), strings.Join(arguments, " "), strings.TrimSpace(name), asJSON)
+			return app.createProxy(command.Context(), strings.Join(arguments, " "), name, asJSON)
 		},
 	}
 	command.Flags().StringVarP(&name, "name", "n", "", "What to call the proxy (default: its location)")
@@ -73,9 +74,9 @@ func (app *App) proxyCreateCommand() *cobra.Command {
 
 func checkName(name string) error {
 	switch {
-	case strings.TrimSpace(name) == "":
+	case name == "":
 		return errors.New("the name is empty")
-	case text.Printable(name) != strings.TrimSpace(name):
+	case text.Printable(name) != name:
 		return errors.New("the name has characters in it that can't be shown")
 	case utf8.RuneCountInString(name) > api.MaximumProxyNameLength:
 		return fmt.Errorf("the name is longer than %d characters", api.MaximumProxyNameLength)
