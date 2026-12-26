@@ -45,9 +45,11 @@ A proxy keeps working until you remove it, but URnetwork retires one that nobody
 
 ### Places
 
-A place can be a country, a country code, a region or a city: `germany`, `de`, `bavaria`, `new york`. Add the surroundings when several places share a name, as in `"georgia, us"`. Use `best` to let URnetwork choose.
+A place can be a country, a country code, a region or a city: `germany`, `de`, `bavaria`, `berlin`. Use `best` to let URnetwork choose.
 
-URnetwork doesn't report where a proxy is, so `ur` stores the place with each proxy that it makes. Proxies that you made elsewhere are listed with an unknown location.
+Add the surroundings when several places share a name, as in `"georgia, us"`. When a state and a city in it share a name, `ur` takes the state, so `new york` is the state and `"new york, new york"` is the city.
+
+URnetwork doesn't report where a proxy is, so `ur` stores the place with each proxy that it makes. Proxies that you made elsewhere are listed with an unknown location, unless they have an exit of their own.
 
 ### URLs
 

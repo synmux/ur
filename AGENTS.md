@@ -48,9 +48,9 @@ trunk check
 
 The specification is at <https://ur.io/openapi.yml>. These points are easy to get wrong:
 
-- A refusal is an HTTP 200 with an `error` object. Other failures are plain text.
+- A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, except those about an idempotency key, which are JSON with `error` and `code` strings.
 - `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
-- `/network/proxies` doesn't return a proxy's location. `ur` stores `ur: <place>` in `device_spec` when it creates one. The database allows 64 characters there and 256 in `description`, and more than that is a 500.
+- `/network/proxies` doesn't return a proxy's location, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` in `device_spec` when it creates one. The database allows 64 characters there and 256 in `description`, and more than that is a 500.
 - `https_proxy_url` usually has the token in its host name. `socks_proxy_url` never has it, and is empty when the plan leaves SOCKS out. `internal/proxy` adds what is missing.
 - Location search is fuzzy, unsorted, and returns the surroundings of each match.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.

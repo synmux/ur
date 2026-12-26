@@ -53,6 +53,7 @@ func TestResolve(test *testing.T) {
 		"New York, New York":          "New York, New York, United States",
 		"new york, usa":               "New York, United States",
 		"georgia, us":                 "Georgia, United States",
+		"georgia, ge":                 "Georgia",
 		"georgia, United States":      "Georgia, United States",
 		"sao paulo":                   "São Paulo, Brazil",
 		"São Paulo, São Paulo,Brazil": "São Paulo, São Paulo, Brazil",
@@ -103,6 +104,30 @@ func TestResolveSuggestsNearMisses(test *testing.T) {
 			test.Errorf("Resolve(%q) = %v, want a pointer to the list", query, err)
 		}
 	}
+}
+
+func TestTwoByteLetterIsNotACountryCode(test *testing.T) {
+	finder := &countingFinder{}
+	for _, query := range []string{"ж", "12"} {
+		_, _ = location.Resolve(context.Background(), finder, query)
+		_, _ = location.Search(context.Background(), finder, query)
+	}
+	if finder.searches != 4 || finder.lists != 0 {
+		test.Errorf("searched %d times and listed countries %d times, want 4 and 0", finder.searches, finder.lists)
+	}
+}
+
+// countingFinder finds nothing and counts how it was asked.
+type countingFinder struct{ searches, lists int }
+
+func (finder *countingFinder) Countries(context.Context) ([]api.Location, error) {
+	finder.lists++
+	return nil, nil
+}
+
+func (finder *countingFinder) SearchLocations(context.Context, string) ([]api.Location, error) {
+	finder.searches++
+	return nil, nil
 }
 
 func TestSearchPutsTheNamedPlaceFirst(test *testing.T) {

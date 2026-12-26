@@ -102,16 +102,25 @@ func IsBestAvailable(query string) bool {
 	return false
 }
 
+// countryCodeFor returns the country code that a query is or stands for, or
+// nothing when it is another name.
+func countryCodeFor(foldedQuery string) string {
+	if countryCode, isCommonName := commonNames[foldedQuery]; isCommonName {
+		return countryCode
+	}
+	isLetter := func(character byte) bool { return character >= 'a' && character <= 'z' }
+	if len(foldedQuery) == 2 && isLetter(foldedQuery[0]) && isLetter(foldedQuery[1]) {
+		return foldedQuery
+	}
+	return ""
+}
+
 // Resolve finds the one place that a person means by a country code, a name, or
 // a name with the places around it, such as "Atlanta, Georgia". It returns a
 // *NotFoundError or an *AmbiguousError when there isn't exactly one.
 func Resolve(ctx context.Context, finder Finder, query string) (api.Location, error) {
 	foldedQuery := text.Fold(query)
-	countryCode, isCommonName := commonNames[foldedQuery]
-	if !isCommonName && len(foldedQuery) == 2 {
-		countryCode = foldedQuery
-	}
-	if countryCode != "" {
+	if countryCode := countryCodeFor(foldedQuery); countryCode != "" {
 		countries, err := finder.Countries(ctx)
 		if err != nil {
 			return api.Location{}, err
@@ -155,10 +164,7 @@ func Resolve(ctx context.Context, finder Finder, query string) (api.Location, er
 // Search finds the places that match a query, the closest first.
 func Search(ctx context.Context, finder Finder, query string) ([]api.Location, error) {
 	foldedQuery := text.Fold(query)
-	if countryCode, isCommonName := commonNames[foldedQuery]; isCommonName || len(foldedQuery) == 2 {
-		if !isCommonName {
-			countryCode = foldedQuery
-		}
+	if countryCode := countryCodeFor(foldedQuery); countryCode != "" {
 		countries, err := finder.Countries(ctx)
 		if err != nil {
 			return nil, err
@@ -209,17 +215,14 @@ func matchesQuery(place api.Location, queryParts []string) bool {
 	if withoutArticle(text.Fold(placeParts[0])) != withoutArticle(queryParts[0]) {
 		return false
 	}
-	surroundings := make([]string, 0, len(placeParts)+1)
+	surroundings := []string{strings.ToLower(place.CountryCode)}
 	for _, part := range placeParts[1:] {
 		surroundings = append(surroundings, withoutArticle(text.Fold(part)))
 	}
-	if place.Type != api.LocationTypeCountry {
-		surroundings = append(surroundings, strings.ToLower(place.CountryCode))
-	}
 	for _, part := range queryParts[1:] {
-		commonCode, isCommonName := commonNames[part]
+		countryCode := countryCodeFor(part)
 		if !slices.Contains(surroundings, withoutArticle(part)) &&
-			(!isCommonName || !slices.Contains(surroundings, commonCode)) {
+			(countryCode == "" || !slices.Contains(surroundings, countryCode)) {
 			return false
 		}
 	}

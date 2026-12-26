@@ -49,7 +49,7 @@ func TestTokenLifetime(test *testing.T) {
 }
 
 func TestParseTokenRejectsOtherText(test *testing.T) {
-	for _, text := range []string{"", "hello", "one.two", "a.%%%.c", "a.aGVsbG8.c"} {
+	for _, text := range []string{"", "hello", "one.two", "a.%%%.c", "a.aGVsbG8.c", "a.bnVsbA.c", "a.e30.c"} {
 		if _, err := credentials.ParseToken(text); !errors.Is(err, credentials.ErrNotAToken) {
 			test.Errorf("ParseToken(%q) = %v, want ErrNotAToken", text, err)
 		}

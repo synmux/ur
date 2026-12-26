@@ -114,7 +114,6 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 	var answer struct {
 		ClientID string       `json:"client_id"`
 		Access   *ProxyAccess `json:"proxy_config_result"`
-		Error    *answerError `json:"error"`
 	}
 	err := client.do(ctx, call{
 		method: http.MethodPost,
@@ -128,9 +127,6 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 		idempotencyKey: newIdempotencyKey(),
 	}, &answer)
 	if err != nil {
-		return ProxyRecord{}, err
-	}
-	if err := answer.Error.refusal(); err != nil {
 		return ProxyRecord{}, err
 	}
 	if answer.ClientID == "" || answer.Access == nil {
@@ -148,17 +144,11 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 // RemoveProxy removes a hosted proxy for good. URnetwork accepts a second
 // removal for about two days, so a try whose answer was lost can be repeated.
 func (client *Client) RemoveProxy(ctx context.Context, clientID string) error {
-	var answer struct {
-		Error *answerError `json:"error"`
-	}
-	err := client.do(ctx, call{
+	var answer struct{}
+	return client.do(ctx, call{
 		method:     http.MethodPost,
 		path:       "/network/remove-client",
 		body:       map[string]string{"client_id": clientID},
 		repeatable: true,
 	}, &answer)
-	if err != nil {
-		return err
-	}
-	return answer.Error.refusal()
 }

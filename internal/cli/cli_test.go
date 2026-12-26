@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -255,12 +256,14 @@ func TestRenewalKeepsANewerChoice(test *testing.T) {
 	old := apitest.Token(time.Now().Add(5 * day))
 	renewed := apitest.Token(time.Now().Add(30 * day))
 	other := apitest.TokenFor("other-network", time.Now().Add(30*day))
-	for name, change := range map[string]func(*fixture){
-		"signed in to another account": func(fixture *fixture) { fixture.saveToken(other) },
-		"signed out": func(fixture *fixture) {
-			if _, err := fixture.store.Delete(); err != nil {
-				fixture.test.Fatal(err)
-			}
+	for name, change := range map[string]func(*credentials.Store) error{
+		"signed in to another account": func(store *credentials.Store) error {
+			token, err := credentials.ParseToken(other)
+			return errors.Join(err, store.Save(token))
+		},
+		"signed out": func(store *credentials.Store) error {
+			_, err := store.Delete()
+			return err
 		},
 	} {
 		test.Run(name, func(test *testing.T) {
@@ -268,7 +271,11 @@ func TestRenewalKeepsANewerChoice(test *testing.T) {
 			fixture.saveToken(old)
 			fixture.server.RenewWith(old, renewed)
 			// The user acts while the renewal is on its way.
-			fixture.server.Before(apitest.PathRenew, func() { change(fixture) })
+			fixture.server.Before(apitest.PathRenew, func() {
+				if err := change(fixture.store); err != nil {
+					test.Error(err)
+				}
+			})
 			fixture.mustRun("proxy", "list")
 			if token, err := fixture.store.Load(); err == nil && token.Secret != other {
 				test.Error("the renewal undid what the user did")
@@ -339,6 +346,12 @@ func TestLocations(test *testing.T) {
 	if stdout, _ = fixture.mustRun("locations", "zzzz", "--json"); stdout != "[]\n" {
 		test.Errorf("no places as JSON = %q, want an empty list", stdout)
 	}
+}
+
+func TestNoCountries(test *testing.T) {
+	fixture := newFixture(test)
+	fixture.server.Fail(apitest.PathCountries, apitest.Fault{Status: http.StatusOK, Body: `{"locations":[]}`})
+	fixture.mustFail("URnetwork lists no countries right now.", "locations")
 }
 
 func TestCreateListAndURL(test *testing.T) {
@@ -466,11 +479,11 @@ func TestListShowsIDsOnlyWhenNamesClash(test *testing.T) {
 	if _, stderr := fixture.mustRun("proxy", "ls"); !strings.Contains(stderr, "You have no proxies. Make one with `ur proxy create`.") {
 		test.Errorf("stderr = %q", stderr)
 	}
-	first := fixture.server.AddProxy("web", "Chrome", time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC))
+	first := fixture.server.AddProxy("web", "Chrome", time.Date(2026, 3, 2, 12, 0, 0, 0, time.Local))
 	if stdout, _ := fixture.mustRun("proxy", "ls"); stdout != "NAME  LOCATION  CREATED\nweb   unknown   2 Mar 2026\n" {
 		test.Errorf("list = %q", stdout)
 	}
-	second := fixture.server.AddProxy("web", "Chrome", time.Date(2026, 3, 3, 12, 0, 0, 0, time.UTC))
+	second := fixture.server.AddProxy("web", "Chrome", time.Date(2026, 3, 3, 12, 0, 0, 0, time.Local))
 	stdout, _ := fixture.mustRun("proxy", "ls")
 	if !strings.Contains(stdout, first.ClientID) || !strings.Contains(stdout, second.ClientID) {
 		test.Errorf("list doesn't tell the proxies apart:\n%s", stdout)

@@ -49,14 +49,15 @@ func ParseToken(secret string) (Token, error) {
 		NetworkName string  `json:"network_name"`
 		Expires     float64 `json:"exp"`
 	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
+	// Every sign-in token expires. One that doesn't say when isn't one.
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Expires <= 0 {
 		return Token{}, ErrNotAToken
 	}
-	token := Token{Secret: secret, NetworkName: claims.NetworkName}
-	if claims.Expires > 0 {
-		token.Expires = time.Unix(int64(claims.Expires), 0)
-	}
-	return token, nil
+	return Token{
+		Secret:      secret,
+		NetworkName: claims.NetworkName,
+		Expires:     time.Unix(int64(claims.Expires), 0),
+	}, nil
 }
 
 // IsAPIKey reports whether a text looks like a URnetwork API key.

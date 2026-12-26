@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -128,6 +129,9 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 		answer, sent, err := client.attempt(operationContext, operation, encodedBody)
 		everSent = everSent || sent
 		if err == nil {
+			if err := refusalIn(answer); err != nil {
+				return err
+			}
 			if err := json.Unmarshal(answer, result); err != nil {
 				return &UnknownOutcomeError{Cause: fmt.Errorf("URnetwork sent an answer that ur can't read: %w", err)}
 			}
@@ -147,7 +151,8 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 // attempt sends the request once. It reports whether the request reached the
 // server, which decides whether a failure leaves the outcome in doubt.
 func (client *Client) attempt(ctx context.Context, operation call, body []byte) (answer []byte, sent bool, err error) {
-	trace := &httptrace.ClientTrace{WroteHeaders: func() { sent = true }}
+	var wroteHeaders atomic.Bool // the hook can run at the same time as this function
+	trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
 	request, err := http.NewRequestWithContext(
 		httptrace.WithClientTrace(ctx, trace), operation.method, client.baseURL+operation.path, bytes.NewReader(body),
 	)
@@ -168,7 +173,7 @@ func (client *Client) attempt(ctx context.Context, operation call, body []byte) 
 
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return nil, sent, &transportError{cause: err}
+		return nil, wroteHeaders.Load(), &transportError{cause: err}
 	}
 	defer func() { _ = response.Body.Close() }()
 	answer, err = io.ReadAll(io.LimitReader(response.Body, maximumResponseBytes+1))
@@ -182,6 +187,23 @@ func (client *Client) attempt(ctx context.Context, operation call, body []byte) 
 		return nil, true, newStatusError(response, answer)
 	}
 	return answer, true, nil
+}
+
+// refusalIn returns the refusal that URnetwork can put in an otherwise
+// successful answer, or nil when there is none.
+func refusalIn(answer []byte) error {
+	var refused struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(answer, &refused); err != nil || refused.Error == nil {
+		return nil // an answer that can't be read is reported when it is decoded
+	}
+	if refused.Error.Message == "" {
+		return &RefusalError{Message: "URnetwork refused the request without saying why"}
+	}
+	return &RefusalError{Message: refused.Error.Message}
 }
 
 func newStatusError(response *http.Response, body []byte) *StatusError {
