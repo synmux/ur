@@ -220,6 +220,46 @@ func TestFailuresThatLeaveDoubt(test *testing.T) {
 	}
 }
 
+func TestALaterAnswerDoesNotEndTheDoubt(test *testing.T) {
+	server := apitest.NewServer(test)
+	client := newClient(test, server)
+	for _, first := range []apitest.Fault{
+		{Drop: true, AfterActing: true},
+		{Status: http.StatusServiceUnavailable, Body: "Busy.", AfterActing: true},
+	} {
+		for status, message := range map[int]string{
+			http.StatusUnauthorized:    api.ErrSignInRejected.Error(),
+			http.StatusForbidden:       "Not here.",
+			http.StatusTooManyRequests: "Not here.",
+		} {
+			// The first request opens a connection and the later ones reuse it.
+			// net/http resends those by itself when the connection breaks.
+			server.Fail(apitest.PathCreateProxy, first, apitest.Fault{Status: status, Body: "Not here."})
+			_, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "one"})
+			var unknown *api.UnknownOutcomeError
+			if !errors.As(err, &unknown) || !strings.Contains(err.Error(), message) {
+				test.Errorf("after %+v, HTTP %d gave %v, want doubt and %q", first, status, err, message)
+			}
+		}
+	}
+}
+
+func TestRefusalsAreShortSingleLines(test *testing.T) {
+	for sent, want := range map[string]string{
+		"Two\nlines  here.":       "Two lines here.",
+		strings.Repeat("a", 1000): strings.Repeat("a", 299) + "…",
+		" ":                       "URnetwork refused the request without saying why",
+		"<html>Blocked</html>":    "URnetwork refused the request without saying why",
+	} {
+		server := apitest.NewServer(test)
+		client := newClient(test, server)
+		server.Refuse(apitest.PathListProxies, sent)
+		if _, err := client.ListProxies(context.Background()); err == nil || err.Error() != want {
+			test.Errorf("refusal %.20q became %q, want %q", sent, err, want)
+		}
+	}
+}
+
 func TestUnreachableServerLeavesNoDoubt(test *testing.T) {
 	stopped := httptest.NewServer(http.NotFoundHandler())
 	stopped.Close()

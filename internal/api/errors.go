@@ -67,29 +67,30 @@ func (transport *transportError) Error() string {
 func (transport *transportError) Unwrap() error { return transport.cause }
 
 // describeFailure turns the last failure of an operation into the error that
-// callers see.
-func describeFailure(callerContext context.Context, err error, sent bool) error {
-	if callerContext.Err() != nil {
-		err = callerContext.Err()
-	} else if errors.Is(err, context.DeadlineExceeded) {
-		err = errors.New("URnetwork took too long to answer")
-	}
+// callers see. When any attempt left the outcome in doubt, the error says so.
+func describeFailure(callerContext context.Context, err error, inDoubt bool) error {
 	var statusError *StatusError
-	if errors.As(err, &statusError) {
-		if statusError.StatusCode == http.StatusUnauthorized {
-			return ErrSignInRejected
-		}
-		if !leavesDoubt(statusError) {
-			return err
-		}
+	switch {
+	case callerContext.Err() != nil:
+		err = callerContext.Err()
+	case errors.Is(err, context.DeadlineExceeded):
+		err = errors.New("URnetwork took too long to answer")
+	case errors.As(err, &statusError) && statusError.StatusCode == http.StatusUnauthorized:
+		err = ErrSignInRejected
 	}
-	if sent {
+	if inDoubt {
 		return &UnknownOutcomeError{Cause: err}
 	}
 	return err
 }
 
-// leavesDoubt reports whether the server may have acted before it failed.
-func leavesDoubt(statusError *StatusError) bool {
-	return statusError.StatusCode >= http.StatusInternalServerError || statusError.StatusCode == http.StatusConflict
+// leavesDoubt reports whether the server may have acted on a request that
+// failed. A request that never left did nothing. Neither did one that the
+// server turned down before starting on it.
+func leavesDoubt(err error, sent bool) bool {
+	var statusError *StatusError
+	if errors.As(err, &statusError) {
+		return statusError.StatusCode >= http.StatusInternalServerError || statusError.StatusCode == http.StatusConflict
+	}
+	return err != nil && sent
 }
