@@ -203,9 +203,15 @@ func TestTextFromTheAPICannotDisturbTheTerminal(test *testing.T) {
 	if stdout, _ := fixture.mustRun("proxy", "list"); !strings.HasSuffix(stdout, "  id[2Jone\n") {
 		test.Errorf("list printed %q", stdout)
 	}
+	twins := `{"clients":[{"client_id":"\u001b[2Jone","device_name":"web"},{"client_id":"two\u202e","device_name":"web"}]}`
+	fixture.server.Fail(apitest.PathListProxies, apitest.Fault{Status: http.StatusOK, Body: twins})
 	fixture.app.Interactive = true
 	fixture.run("proxy", "url")
-	if want := []string{"Which proxy? id[2Jone (location unknown)"}; !slices.Equal(fixture.prompter.asked, want) {
+	fixture.run("proxy", "url")
+	if want := []string{
+		"Which proxy? id[2Jone (location unknown)",
+		"Which proxy? web (location unknown) [2Jone|web (location unknown) two",
+	}; !slices.Equal(fixture.prompter.asked, want) {
 		test.Errorf("asked %q, want %q", fixture.prompter.asked, want)
 	}
 }
@@ -215,7 +221,7 @@ func TestLoginDoesNotReadASecretInTheOpen(test *testing.T) {
 	fixture.app.StdinIsTerminal = true // but stderr isn't one, as in `ur login 2>log`
 	input := strings.NewReader("the-code")
 	fixture.app.Stdin = input
-	fixture.mustFail("Run `ur login` without redirecting them.", "login")
+	fixture.mustFail("There's no way to ask for your auth code or API key", "login")
 	if input.Len() != len("the-code") {
 		test.Error("login read what was typed")
 	}
@@ -240,6 +246,11 @@ func TestOnlySavedSignInsNeedAHomeFolder(test *testing.T) {
 	fixture.mustRun("--help")
 	fixture.mustRun("locations")
 	fixture.mustFail("Couldn't find your home folder", "proxy", "list")
+	fixture.app.Stdin = strings.NewReader("the-code")
+	fixture.mustFail("Couldn't find your home folder", "login")
+	if len(fixture.server.Requests(apitest.PathCodeLogin)) != 0 {
+		test.Error("login used up the auth code before it knew where to save the sign-in")
+	}
 	fixture.server.Accept("urn_environment")
 	fixture.app.EnvironmentToken = "urn_environment"
 	fixture.mustRun("proxy", "list")
@@ -483,6 +494,9 @@ func TestProxyJSON(test *testing.T) {
 	stdout, _ = fixture.mustRun("proxy", "url", "germany", "--json")
 	if err := json.Unmarshal([]byte(stdout), &shown); err != nil {
 		test.Fatal(err)
+	}
+	if _, found := shown["created"]; !found {
+		test.Errorf("shown = %v, want when the proxy was created", shown)
 	}
 	delete(shown, "created") // URnetwork doesn't send it when it creates a proxy
 	if !maps.Equal(shown, created) {

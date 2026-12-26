@@ -110,13 +110,16 @@ func IsBestAvailable(query string) bool {
 
 // countryCodeFor returns the country code that a query is or stands for, or
 // nothing when it is another name.
-func countryCodeFor(foldedQuery string) string {
-	if countryCode, isCommonName := commonNames[foldedQuery]; isCommonName {
+func countryCodeFor(query string) string {
+	name := foldedName(query)
+	if countryCode, isCommonName := commonNames[name]; isCommonName {
 		return countryCode
 	}
 	isLetter := func(character byte) bool { return character >= 'a' && character <= 'z' }
-	if len(foldedQuery) == 2 && isLetter(foldedQuery[0]) && isLetter(foldedQuery[1]) {
-		return foldedQuery
+	// Folding also makes two letters of one character, such as ß.
+	wasTyped := strings.HasSuffix(strings.ToLower(strings.TrimSpace(query)), name)
+	if len(name) == 2 && isLetter(name[0]) && isLetter(name[1]) && wasTyped {
+		return name
 	}
 	return ""
 }
@@ -125,8 +128,7 @@ func countryCodeFor(foldedQuery string) string {
 // a name with the places around it, such as "Atlanta, Georgia". It returns a
 // *NotFoundError or an *AmbiguousError when there isn't exactly one.
 func Resolve(ctx context.Context, finder Finder, query string) (api.Location, error) {
-	foldedQuery := foldedName(query)
-	if countryCode := countryCodeFor(foldedQuery); countryCode != "" {
+	if countryCode := countryCodeFor(query); countryCode != "" {
 		countries, err := finder.Countries(ctx)
 		if err != nil {
 			return api.Location{}, err
@@ -170,7 +172,7 @@ func Resolve(ctx context.Context, finder Finder, query string) (api.Location, er
 // Search finds the places that match a query, the closest first.
 func Search(ctx context.Context, finder Finder, query string) ([]api.Location, error) {
 	foldedQuery := foldedName(query)
-	if countryCode := countryCodeFor(foldedQuery); countryCode != "" {
+	if countryCode := countryCodeFor(query); countryCode != "" {
 		countries, err := finder.Countries(ctx)
 		if err != nil {
 			return nil, err

@@ -80,7 +80,8 @@ func TestStoreKeepsTheSignInPrivate(test *testing.T) {
 		test.Errorf("saving left %q behind, %v", leftovers, err)
 	}
 	if runtime.GOOS != "windows" {
-		for path, want := range map[string]os.FileMode{store.Path(): 0o600, directory: 0o700} {
+		lock := filepath.Join(directory, "credentials.lock")
+		for path, want := range map[string]os.FileMode{store.Path(): 0o600, lock: 0o600, directory: 0o700} {
 			information, err := os.Stat(path)
 			if err != nil {
 				test.Fatal(err)
@@ -137,6 +138,33 @@ func TestReplaceWaitsForOtherChanges(test *testing.T) {
 	}
 }
 
+func TestChangesGiveUpOnAStuckLock(test *testing.T) {
+	directory := test.TempDir()
+	store := credentials.NewStore(directory)
+	store.SetLockWait(20 * time.Millisecond)
+	old, other := parse(test, "urn_old"), parse(test, "urn_other")
+	if err := store.Save(old); err != nil {
+		test.Fatal(err)
+	}
+	otherLock := flock.New(filepath.Join(directory, "credentials.lock"))
+	if err := otherLock.Lock(); err != nil {
+		test.Fatal(err)
+	}
+	defer func() { _ = otherLock.Unlock() }()
+	_, replaceError := store.Replace(old, other)
+	_, deleteError := store.Delete()
+	for action, err := range map[string]error{
+		"Prepare": store.Prepare(), "Save": store.Save(other), "Replace": replaceError, "Delete": deleteError,
+	} {
+		if err == nil || !strings.Contains(err.Error(), "another ur is busy") {
+			test.Errorf("%s = %v while another ur held the lock", action, err)
+		}
+	}
+	if loaded, err := store.Load(); err != nil || loaded != old {
+		test.Errorf("the sign-in is now %q, %v, want it unchanged", loaded.Secret, err)
+	}
+}
+
 func TestSigningOutWithoutASignInLeavesNoFolder(test *testing.T) {
 	directory := filepath.Join(test.TempDir(), "ur")
 	if deleted, err := credentials.NewStore(directory).Delete(); deleted || err != nil {
@@ -157,7 +185,7 @@ func TestStoreWithoutAHomeFolder(test *testing.T) {
 	_, loadError := store.Load()
 	_, deleteError := store.Delete()
 	for action, err := range map[string]error{
-		"Load": loadError, "Save": store.Save(parse(test, "urn_example")), "Delete": deleteError,
+		"Load": loadError, "Prepare": store.Prepare(), "Save": store.Save(parse(test, "urn_example")), "Delete": deleteError,
 	} {
 		if err == nil || !strings.Contains(err.Error(), "home folder") {
 			test.Errorf("%s = %v, want it to say that there is no home folder", action, err)

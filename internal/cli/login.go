@@ -34,6 +34,9 @@ func (app *App) loginCommand() *cobra.Command {
 }
 
 func (app *App) login(ctx context.Context) error {
+	if err := app.Store.Prepare(); err != nil {
+		return err
+	}
 	secret, err := app.readSignInSecret(ctx)
 	if err != nil {
 		return err
@@ -74,7 +77,7 @@ func (app *App) readSignInSecret(ctx context.Context) (string, error) {
 	case app.StdinIsTerminal:
 		// Reading on would show the secret as it is typed, with no word of what
 		// ur is waiting for.
-		return "", errors.New("there's no way to ask for your auth code while messages go to a file or another program. " +
+		return "", errors.New("there's no way to ask for your auth code or API key while messages go to a file or another program. " +
 			"Run `ur login` without redirecting them")
 	default:
 		contents, err := io.ReadAll(io.LimitReader(app.Stdin, maximumCodeBytes+1))
