@@ -225,17 +225,36 @@ func (app *App) chooseProxy(ctx context.Context, proxies []proxy.Proxy, argument
 	if !app.Interactive {
 		return proxy.Proxy{}, errors.New("say which proxy you mean. Run `ur proxy list` to see yours")
 	}
-	chosen, err := app.Prompter.ChooseOne(ctx, "Which proxy?", "", proxyChoices(proxies))
+	chosen, err := app.Prompter.ChooseOne(ctx, "Which proxy?", "", proxyChoices(proxies, proxyLabels(proxies)))
 	if err != nil {
 		return proxy.Proxy{}, err
 	}
 	return proxies[chosen], nil
 }
 
-func proxyChoices(proxies []proxy.Proxy) []string {
+// proxyLabels describes each proxy, by ID. Proxies that would look the same
+// have their IDs added, so that the user can tell them apart.
+func proxyLabels(proxies []proxy.Proxy) map[string]string {
+	uses := make(map[string]int, len(proxies))
+	for _, listed := range proxies {
+		uses[text.Fold(describeProxy(listed))]++
+	}
+	labels := make(map[string]string, len(proxies))
+	for _, listed := range proxies {
+		label := describeProxy(listed)
+		if uses[text.Fold(label)] > 1 {
+			label += " " + listed.ID
+		}
+		labels[listed.ID] = label
+	}
+	return labels
+}
+
+// proxyChoices returns the labels of the proxies in order.
+func proxyChoices(proxies []proxy.Proxy, labels map[string]string) []string {
 	choices := make([]string, 0, len(proxies))
 	for _, listed := range proxies {
-		choices = append(choices, describeProxy(listed))
+		choices = append(choices, labels[listed.ID])
 	}
 	return choices
 }
@@ -320,7 +339,7 @@ func (app *App) removeProxies(ctx context.Context, references []string, skipConf
 		return err
 	}
 	if !skipConfirmation {
-		if err := app.confirmRemoval(ctx, chosen); err != nil {
+		if err := app.confirmRemoval(ctx, proxyChoices(chosen, proxyLabels(proxies))); err != nil {
 			return err
 		}
 	}
@@ -352,7 +371,7 @@ func (app *App) chooseProxiesToRemove(
 			return nil, errors.New("you have no proxies to remove")
 		}
 		indexes, err := app.Prompter.ChooseSeveral(ctx, "Which proxies do you want to remove?",
-			"Press space to select, then enter.", proxyChoices(proxies))
+			"Press space to select, then enter.", proxyChoices(proxies, proxyLabels(proxies)))
 		if err != nil {
 			return nil, err
 		}
@@ -377,11 +396,11 @@ func (app *App) chooseProxiesToRemove(
 	return chosen, nil
 }
 
-func (app *App) confirmRemoval(ctx context.Context, chosen []proxy.Proxy) error {
-	question := fmt.Sprintf("Remove %d proxies for good?", len(chosen))
-	description := "Anything that uses them will stop working:\n" + strings.Join(proxyChoices(chosen), "\n")
-	if len(chosen) == 1 {
-		question = fmt.Sprintf("Remove %s for good?", describeProxy(chosen[0]))
+func (app *App) confirmRemoval(ctx context.Context, labels []string) error {
+	question := fmt.Sprintf("Remove %d proxies for good?", len(labels))
+	description := "Anything that uses them will stop working:\n" + strings.Join(labels, "\n")
+	if len(labels) == 1 {
+		question = fmt.Sprintf("Remove %s for good?", labels[0])
 		description = "Anything that uses it will stop working."
 	}
 	agreed, err := app.Prompter.Confirm(ctx, question, description, "Remove")

@@ -100,7 +100,10 @@ func NewServer(test testing.TB) *Server {
 
 // Token makes a sign-in token in the real format, with a signature that means
 // nothing.
-func Token(expires time.Time) string {
+func Token(expires time.Time) string { return TokenFor(networkFor, expires) }
+
+// TokenFor makes a sign-in token for an account with the given name.
+func TokenFor(networkName string, expires time.Time) string {
 	encode := func(value any) string {
 		contents, err := json.Marshal(value)
 		if err != nil {
@@ -109,7 +112,7 @@ func Token(expires time.Time) string {
 		return base64.RawURLEncoding.EncodeToString(contents)
 	}
 	header := encode(map[string]string{"alg": "RS256", "typ": "JWT"})
-	claims := encode(map[string]any{"network_name": networkFor, "exp": expires.Unix(), "jti": uuid.NewString()})
+	claims := encode(map[string]any{"network_name": networkName, "exp": expires.Unix(), "jti": uuid.NewString()})
 	return header + "." + claims + "." + base64.RawURLEncoding.EncodeToString([]byte("signature"))
 }
 

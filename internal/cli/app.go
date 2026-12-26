@@ -17,6 +17,7 @@ import (
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/credentials"
 	"github.com/synmux/ur/internal/proxy"
+	"github.com/synmux/ur/internal/text"
 )
 
 const (
@@ -155,7 +156,8 @@ func (app *App) listProxies(ctx context.Context) (*api.Client, []proxy.Proxy, er
 	return client, proxies, err
 }
 
-// note writes a line about what is happening to stderr.
+// note writes a line about what is happening to stderr. The line can include
+// text from the API, such as the name of the account.
 func (app *App) note(format string, arguments ...any) {
-	_, _ = fmt.Fprintf(app.Stderr, format+"\n", arguments...)
+	_, _ = fmt.Fprintln(app.Stderr, text.Printable(fmt.Sprintf(format, arguments...)))
 }

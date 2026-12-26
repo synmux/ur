@@ -13,6 +13,7 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/credentials"
+	"github.com/synmux/ur/internal/text"
 )
 
 // errCancelled means that the user backed out of a prompt.
@@ -61,9 +62,10 @@ func sentences(message string) string {
 	return strings.Join(lines, "\n")
 }
 
-// sentence gives an error message a capital letter and a full stop.
+// sentence gives an error message a capital letter and a full stop. Messages
+// can include text from the API.
 func sentence(message string) string {
-	message = strings.TrimSpace(message)
+	message = text.Printable(message)
 	first, size := utf8.DecodeRuneInString(message)
 	if size == 0 {
 		return ""

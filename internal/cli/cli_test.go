@@ -177,6 +177,19 @@ func TestLoginWithAuthCode(test *testing.T) {
 	}
 }
 
+func TestTextFromTheAPICannotDisturbTheTerminal(test *testing.T) {
+	fixture := newFixture(test)
+	fixture.server.AddAuthCode("the-code", apitest.TokenFor("evil\x1b[2J\nname", time.Now().Add(30*day)))
+	fixture.app.Stdin = strings.NewReader("the-code")
+	if _, stderr := fixture.mustRun("login"); stderr != "Signed in to evil[2J name.\n" {
+		test.Errorf("login printed %q", stderr)
+	}
+	fixture.server.Refuse(apitest.PathCreateProxy, "No\x1b]0;title\x07 more.")
+	if _, stderr, _ := fixture.run("proxy", "create", "best"); stderr != "Error: No]0;title more.\n" {
+		test.Errorf("create printed %q", stderr)
+	}
+}
+
 func TestLoginFailuresKeepTheOldSignIn(test *testing.T) {
 	for input, want := range map[string]string{
 		"":          "no auth code to sign in with",
@@ -516,6 +529,29 @@ func TestRemove(test *testing.T) {
 		fixture.mustFail(`It isn't clear whether the proxy "one" was removed`, "proxy", "remove", "one", "two", "--yes")
 		expect(test, fixture, "two", "three")
 	})
+}
+
+func TestPickersTellTwinsApart(test *testing.T) {
+	fixture := newSignedInFixture(test)
+	var twins []string
+	for range 2 {
+		twins = append(twins, fixture.server.AddProxy("web", "Chrome", time.Now()).ClientID)
+	}
+	fixture.server.AddProxy("web", "ur: Germany", time.Now())
+	fixture.app.Interactive = true
+	fixture.prompter.agree = true
+	fixture.prompter.several = []string{"web (location unknown) " + twins[1]}
+	fixture.mustRun("proxy", "remove")
+	left := fixture.server.Proxies()
+	if len(left) != 2 || left[0].ClientID != twins[0] {
+		test.Errorf("%d proxies are left, want the first twin and the one in Germany", len(left))
+	}
+	if !strings.HasSuffix(fixture.prompter.asked[0], "|web (Germany)") {
+		test.Errorf("asked %q, want no ID for a proxy that has no twin", fixture.prompter.asked[0])
+	}
+	if want := "Remove web (location unknown) " + twins[1] + " for good?"; fixture.prompter.asked[1] != want {
+		test.Errorf("asked %q, want %q", fixture.prompter.asked[1], want)
+	}
 }
 
 func TestUsageProblems(test *testing.T) {
