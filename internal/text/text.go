@@ -6,13 +6,15 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 )
 
-// Fold reduces a name to the form that ur compares: lower case, no accents and
-// single spaces, so that "sao paulo" finds "São Paulo".
+// Fold reduces a name to the form that ur compares: no capitals, no accents and
+// single spaces, so that "sao paulo" finds "São Paulo" and "giessen" finds
+// "Gießen".
 func Fold(name string) string {
 	withoutAccents, _, err := transform.String(
 		transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC), name,
@@ -20,7 +22,7 @@ func Fold(name string) string {
 	if err != nil {
 		withoutAccents = name
 	}
-	return strings.Join(strings.Fields(strings.ToLower(withoutAccents)), " ")
+	return strings.Join(strings.Fields(cases.Fold().String(withoutAccents)), " ")
 }
 
 // Slug turns a name into one that is easy to type: "New York" becomes
@@ -81,6 +83,9 @@ func Truncate(long string, limit int) string {
 	characters := []rune(long)
 	if len(characters) <= limit {
 		return long
+	}
+	if limit <= 0 {
+		return ""
 	}
 	return strings.TrimSpace(string(characters[:limit-1])) + "…"
 }

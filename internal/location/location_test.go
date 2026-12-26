@@ -38,7 +38,7 @@ func (finder recordedFinder) Countries(context.Context) ([]api.Location, error) 
 }
 
 func (finder recordedFinder) SearchLocations(_ context.Context, query string) ([]api.Location, error) {
-	return finder.read("search-" + strings.ReplaceAll(strings.TrimPrefix(query, "the "), " ", "-")), nil
+	return finder.read("search-" + strings.ReplaceAll(query, " ", "-")), nil
 }
 
 func TestResolve(test *testing.T) {
@@ -46,6 +46,8 @@ func TestResolve(test *testing.T) {
 		"DE":                          "Germany",
 		"uk":                          "United Kingdom",
 		"USA":                         "United States",
+		"the uk":                      "United Kingdom",
+		"The US":                      "United States",
 		"turkey":                      "Türkiye",
 		"netherlands":                 "The Netherlands",
 		"The Netherlands":             "The Netherlands",
@@ -53,6 +55,7 @@ func TestResolve(test *testing.T) {
 		"New York, New York":          "New York, New York, United States",
 		"new york, usa":               "New York, United States",
 		"georgia, us":                 "Georgia, United States",
+		"georgia, the usa":            "Georgia, United States",
 		"georgia, ge":                 "Georgia",
 		"georgia, United States":      "Georgia, United States",
 		"sao paulo":                   "São Paulo, Brazil",
@@ -133,8 +136,9 @@ func (finder *countingFinder) SearchLocations(context.Context, string) ([]api.Lo
 func TestSearchPutsTheNamedPlaceFirst(test *testing.T) {
 	for query, want := range map[string][]string{
 		"netherlands": {"The Netherlands"},
-		"new york":    {"New York, United States", "New York, New York, United States", "United States"},
-		"georgia":     {"Georgia", "Georgia, United States", "United States"},
+		"new york":    {"New York, United States", "New York, New York, United States", "Buffalo, New York, United States"},
+		"georgia":     {"Georgia", "Georgia, United States"},
+		"atlantis":    {"Atlanta, Georgia, United States", "United States", "Georgia, United States"},
 	} {
 		places, err := location.Search(context.Background(), recordedFinder{test}, query)
 		if err != nil {
@@ -145,6 +149,12 @@ func TestSearchPutsTheNamedPlaceFirst(test *testing.T) {
 				test.Errorf("Search(%q)[%d] = %q, want %q", query, index, got, label)
 			}
 		}
+	}
+}
+
+func TestAmbiguousErrorWithoutPlaces(test *testing.T) {
+	if got, want := (&location.AmbiguousError{Query: "here"}).Error(), `"here" is more than one place`; got != want {
+		test.Errorf("error = %q, want %q", got, want)
 	}
 }
 
