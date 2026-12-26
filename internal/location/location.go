@@ -63,9 +63,15 @@ type AmbiguousError struct {
 }
 
 func (ambiguous *AmbiguousError) Error() string {
-	return fmt.Sprintf("%q is more than one place. Choose one of %s", ambiguous.Query, quotedList(ambiguous.Matches))
+	message := fmt.Sprintf("%q is more than one place", ambiguous.Query)
+	if len(ambiguous.Matches) == 0 {
+		return message
+	}
+	return message + ". Choose one of " + quotedList(ambiguous.Matches)
 }
 
+// quotedList joins the names of the first few places. There must be at least
+// one.
 func quotedList(places []api.Location) string {
 	labels := make([]string, 0, maximumSuggestions)
 	for _, place := range places[:min(len(places), maximumSuggestions)] {
@@ -119,7 +125,7 @@ func countryCodeFor(foldedQuery string) string {
 // a name with the places around it, such as "Atlanta, Georgia". It returns a
 // *NotFoundError or an *AmbiguousError when there isn't exactly one.
 func Resolve(ctx context.Context, finder Finder, query string) (api.Location, error) {
-	foldedQuery := text.Fold(query)
+	foldedQuery := foldedName(query)
 	if countryCode := countryCodeFor(foldedQuery); countryCode != "" {
 		countries, err := finder.Countries(ctx)
 		if err != nil {
@@ -133,7 +139,7 @@ func Resolve(ctx context.Context, finder Finder, query string) (api.Location, er
 		return api.Location{}, &NotFoundError{Query: query}
 	}
 
-	queryParts := splitQuery(foldedQuery)
+	queryParts := splitQuery(query)
 	if len(queryParts) == 0 {
 		return api.Location{}, &NotFoundError{Query: query}
 	}
@@ -163,7 +169,7 @@ func Resolve(ctx context.Context, finder Finder, query string) (api.Location, er
 
 // Search finds the places that match a query, the closest first.
 func Search(ctx context.Context, finder Finder, query string) ([]api.Location, error) {
-	foldedQuery := text.Fold(query)
+	foldedQuery := foldedName(query)
 	if countryCode := countryCodeFor(foldedQuery); countryCode != "" {
 		countries, err := finder.Countries(ctx)
 		if err != nil {
@@ -171,7 +177,7 @@ func Search(ctx context.Context, finder Finder, query string) ([]api.Location, e
 		}
 		for _, country := range countries {
 			if strings.EqualFold(country.CountryCode, countryCode) {
-				foldedQuery = text.Fold(country.Name)
+				foldedQuery = foldedName(country.Name)
 			}
 		}
 	}
@@ -182,6 +188,7 @@ func Search(ctx context.Context, finder Finder, query string) ([]api.Location, e
 	slices.SortStableFunc(places, func(first, second api.Location) int {
 		return cmp.Or(
 			cmp.Compare(nameDistance(first, foldedQuery), nameDistance(second, foldedQuery)),
+			cmp.Compare(first.MatchDistance, second.MatchDistance),
 			cmp.Compare(sizeRank(first), sizeRank(second)),
 			cmp.Compare(second.ProviderCount, first.ProviderCount),
 			cmp.Compare(first.Name, second.Name),
@@ -192,16 +199,16 @@ func Search(ctx context.Context, finder Finder, query string) ([]api.Location, e
 
 // nameDistance puts the places with exactly the wanted name first.
 func nameDistance(place api.Location, foldedQuery string) int {
-	if withoutArticle(text.Fold(place.Name)) == withoutArticle(foldedQuery) {
+	if foldedName(place.Name) == foldedQuery {
 		return 0
 	}
 	return 1
 }
 
-func splitQuery(foldedQuery string) []string {
+func splitQuery(query string) []string {
 	var parts []string
-	for part := range strings.SplitSeq(foldedQuery, ",") {
-		if part = strings.TrimSpace(part); part != "" {
+	for part := range strings.SplitSeq(query, ",") {
+		if part = foldedName(part); part != "" {
 			parts = append(parts, part)
 		}
 	}
@@ -212,16 +219,16 @@ func splitQuery(foldedQuery string) []string {
 // query and lies in every place in the other parts.
 func matchesQuery(place api.Location, queryParts []string) bool {
 	placeParts := labelParts(place)
-	if withoutArticle(text.Fold(placeParts[0])) != withoutArticle(queryParts[0]) {
+	if foldedName(placeParts[0]) != queryParts[0] {
 		return false
 	}
 	surroundings := []string{strings.ToLower(place.CountryCode)}
 	for _, part := range placeParts[1:] {
-		surroundings = append(surroundings, withoutArticle(text.Fold(part)))
+		surroundings = append(surroundings, foldedName(part))
 	}
 	for _, part := range queryParts[1:] {
 		countryCode := countryCodeFor(part)
-		if !slices.Contains(surroundings, withoutArticle(part)) &&
+		if !slices.Contains(surroundings, part) &&
 			(countryCode == "" || !slices.Contains(surroundings, countryCode)) {
 			return false
 		}
@@ -229,7 +236,10 @@ func matchesQuery(place api.Location, queryParts []string) bool {
 	return true
 }
 
-func withoutArticle(name string) string { return strings.TrimPrefix(name, "the ") }
+// foldedName is the form in which names of places are compared and searched
+// for. URnetwork's search knows "philippines" but not "the philippines", and
+// finds "The Netherlands" and "The Hague" without their article.
+func foldedName(name string) string { return strings.TrimPrefix(text.Fold(name), "the ") }
 
 // contains reports whether the inner place lies in the outer one.
 func contains(outer, inner api.Location) bool {

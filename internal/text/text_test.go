@@ -18,6 +18,7 @@ func check(test *testing.T, name string, convert func(string) string, cases map[
 func TestConversions(test *testing.T) {
 	check(test, "Fold", text.Fold, map[string]string{
 		"  São   Paulo ": "sao paulo", "TÜRKIYE": "turkiye", "": "", "東京": "東京",
+		"Peißenberg": "peissenberg", "PEISSENBERG": "peissenberg", "Πάτρας": "πατρασ", "ΠΑΤΡΑΣ": "πατρασ",
 	})
 	check(test, "Slug", text.Slug, map[string]string{
 		"New York": "new-york", "São Paulo": "sao-paulo", "Bosnia & Herzegovina": "bosnia-herzegovina",
@@ -33,4 +34,9 @@ func TestConversions(test *testing.T) {
 	check(test, "Truncate", func(long string) string { return text.Truncate(long, 5) }, map[string]string{
 		"short": "short", "longer": "long…", "four more": "four…", "ééééé": "ééééé",
 	})
+	for limit, want := range map[int]string{-1: "", 0: "", 1: "…"} {
+		if got := text.Truncate("long", limit); got != want {
+			test.Errorf("Truncate to %d = %q, want %q", limit, got, want)
+		}
+	}
 }
