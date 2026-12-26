@@ -50,9 +50,10 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 
 - A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, except those about an idempotency key, which are JSON with `error` and `code` strings.
 - `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
-- `/network/proxies` doesn't return a proxy's location, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` in `device_spec` when it creates one. The database allows 64 characters there and 256 in `description`, and more than that is a 500.
+- `/network/proxies` doesn't return a proxy's location or exit class, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` or `ur residential: <place>` in `device_spec` when it creates one. The database allows 64 characters there and 256 in `description`, and more than that is a 500.
 - `https_proxy_url` usually has the token in its host name. `socks_proxy_url` never has it, and is empty when the plan leaves SOCKS out. `internal/proxy` adds what is missing.
 - `net/http` resends a request that has an `Idempotency-Key` by itself when a reused connection breaks, and reports only the last answer. `api.Client` counts the sends, so that it can still say when a change may have been made.
+- `proxy_config.exit_class` makes a proxy residential only, and `residential` is its only value. It needs UR Pro, can't be changed afterwards, and has no fallback: a location without a residential exit is a refusal, and a proxy that loses its last one stops working. The location lists don't say which places have one.
 - Location search is fuzzy, unsorted, and returns the surroundings of each match. `match_distance` is missing for an exact match and for the places inside one. A leading "the" can stop it from finding anything.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.

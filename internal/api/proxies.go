@@ -14,6 +14,10 @@ const (
 	MaximumProxySpecLength = 64
 )
 
+// exitClassResidential limits a proxy to exits that URnetwork classes as home
+// broadband or mobile connections. It is the only class there is.
+const exitClassResidential = "residential"
+
 // ProxyRecord is a hosted proxy as URnetwork lists it.
 type ProxyRecord struct {
 	ClientID    string       `json:"client_id"`
@@ -38,7 +42,11 @@ type ProxyExit struct {
 	CountryCode string `json:"country_code"`
 	Region      string `json:"region"`
 	City        string `json:"city"`
+	Class       string `json:"exit_class"`
 }
+
+// IsResidentialOnly reports whether the proxy may only have residential exits.
+func (exit ProxyExit) IsResidentialOnly() bool { return exit.Class == exitClassResidential }
 
 // NewProxy describes a hosted proxy to create.
 type NewProxy struct {
@@ -47,6 +55,9 @@ type NewProxy struct {
 	Spec string
 	// Location is where the proxy comes out. Nil means the best available.
 	Location *Location
+	// ResidentialOnly keeps the proxy to home broadband and mobile connections.
+	// URnetwork refuses it without a Pro plan, or when the location has none.
+	ResidentialOnly bool
 }
 
 type connectLocationID struct {
@@ -73,6 +84,7 @@ type deviceState struct {
 
 type proxyConfig struct {
 	InitialDeviceState deviceState `json:"initial_device_state"`
+	ExitClass          string      `json:"exit_class,omitempty"`
 }
 
 type createProxyBody struct {
@@ -111,6 +123,10 @@ func (client *Client) ListProxies(ctx context.Context) ([]ProxyRecord, error) {
 // CreateProxy creates a hosted proxy. The record it returns has what the answer
 // holds, which leaves out the create time.
 func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRecord, error) {
+	config := proxyConfig{InitialDeviceState: deviceState{Location: newConnectLocation(wanted.Location)}}
+	if wanted.ResidentialOnly {
+		config.ExitClass = exitClassResidential
+	}
 	var answer struct {
 		ClientID string       `json:"client_id"`
 		Access   *ProxyAccess `json:"proxy_config_result"`
@@ -121,7 +137,7 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 		body: createProxyBody{
 			Description: wanted.Name,
 			DeviceSpec:  wanted.Spec,
-			ProxyConfig: proxyConfig{InitialDeviceState: deviceState{Location: newConnectLocation(wanted.Location)}},
+			ProxyConfig: config,
 		},
 		repeatable:     true,
 		idempotencyKey: newIdempotencyKey(),

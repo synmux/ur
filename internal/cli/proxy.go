@@ -23,12 +23,13 @@ const unknownLocation = "unknown"
 // proxyOutput is a proxy as JSON. The URLs are secrets, so only the commands
 // that are asked for them fill them in.
 type proxyOutput struct {
-	ID       string     `json:"id"`
-	Name     string     `json:"name"`
-	Location string     `json:"location,omitempty"`
-	Created  *time.Time `json:"created,omitempty"`
-	HTTPURL  string     `json:"http_url,omitempty"`
-	SOCKSURL string     `json:"socks_url,omitempty"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	Location        string     `json:"location,omitempty"`
+	ResidentialOnly bool       `json:"residential_only,omitempty"`
+	Created         *time.Time `json:"created,omitempty"`
+	HTTPURL         string     `json:"http_url,omitempty"`
+	SOCKSURL        string     `json:"socks_url,omitempty"`
 }
 
 func (app *App) proxyCommand() *cobra.Command {
@@ -47,7 +48,7 @@ func (app *App) proxyCommand() *cobra.Command {
 
 func (app *App) proxyCreateCommand() *cobra.Command {
 	var name string
-	var asJSON bool
+	var residentialOnly, asJSON bool
 	command := &cobra.Command{
 		Use:     "create [location]",
 		Aliases: []string{"new", "add"},
@@ -55,8 +56,12 @@ func (app *App) proxyCreateCommand() *cobra.Command {
 		Long: "Make a proxy in a country, region or city, and print its URLs.\n\n" +
 			"Leave the location out to pick a country from a list, or use `best` to let URnetwork choose. " +
 			"Anyone who has a proxy's URL can use the proxy, so treat it like a password.\n\n" +
+			"With --residential, the proxy only ever comes out through home broadband and mobile connections. " +
+			"That needs a Pro plan and can't be changed later. If the location has no such connection, no proxy is made. " +
+			"If it runs out of them later, the proxy stops working until there is one again.\n\n" +
 			"URnetwork retires a proxy that nobody uses for 30 days.",
-		Example: "ur proxy create germany\nur proxy create new york --name work\nur proxy create \"atlanta, georgia\"\nur proxy create best",
+		Example: "ur proxy create germany\nur proxy create new york --name work\nur proxy create \"atlanta, georgia\"\n" +
+			"ur proxy create best\nur proxy create japan --residential",
 		RunE: func(command *cobra.Command, arguments []string) error {
 			name = strings.TrimSpace(name)
 			if command.Flags().Changed("name") {
@@ -64,10 +69,11 @@ func (app *App) proxyCreateCommand() *cobra.Command {
 					return err
 				}
 			}
-			return app.createProxy(command.Context(), strings.Join(arguments, " "), name, asJSON)
+			return app.createProxy(command.Context(), strings.Join(arguments, " "), name, residentialOnly, asJSON)
 		},
 	}
 	command.Flags().StringVarP(&name, "name", "n", "", "What to call the proxy (default: its location)")
+	command.Flags().BoolVar(&residentialOnly, "residential", false, "Only use home and mobile connections (needs a Pro plan)")
 	addJSONFlag(command, &asJSON)
 	return command
 }
@@ -84,7 +90,7 @@ func checkName(name string) error {
 	return nil
 }
 
-func (app *App) createProxy(ctx context.Context, query, name string, asJSON bool) error {
+func (app *App) createProxy(ctx context.Context, query, name string, residentialOnly, asJSON bool) error {
 	client, existing, err := app.listProxies(ctx)
 	if err != nil {
 		return err
@@ -98,7 +104,12 @@ func (app *App) createProxy(ctx context.Context, query, name string, asJSON bool
 	}
 	name = cmp.Or(name, proxy.DefaultName(place, existing))
 
-	record, err := client.CreateProxy(ctx, api.NewProxy{Name: name, Spec: proxy.SpecFor(place), Location: place})
+	record, err := client.CreateProxy(ctx, api.NewProxy{
+		Name:            name,
+		Spec:            proxy.SpecFor(place, residentialOnly),
+		Location:        place,
+		ResidentialOnly: residentialOnly,
+	})
 	if err != nil {
 		return failedChange(err, fmt.Sprintf("create %q", name), fmt.Sprintf("the proxy %q was created", name))
 	}
@@ -110,7 +121,7 @@ func (app *App) createProxy(ctx context.Context, query, name string, asJSON bool
 	if place != nil {
 		label = location.Label(*place)
 	}
-	app.note("Created %q. Location: %s.", created.Name, label)
+	app.note("Created %q. Location: %s.", created.Name, describeExits(label, residentialOnly))
 	return app.showURLs(created, asJSON)
 }
 
@@ -122,7 +133,8 @@ func (app *App) proxyListCommand() *cobra.Command {
 		Short:   "List your proxies",
 		Long: "List your proxies, the oldest first.\n\n" +
 			"URnetwork doesn't say where a proxy is, so ur keeps a record of it. " +
-			"A proxy that was made without ur is shown as unknown, unless it has an exit of its own.",
+			"A proxy that was made without ur is shown as unknown, unless it has an exit of its own. " +
+			"The same goes for whether it is residential only.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return app.showProxies(command.Context(), asJSON)
@@ -157,7 +169,8 @@ func (app *App) showProxies(ctx context.Context, asJSON bool) error {
 	}
 	rows := make([][]string, 0, len(proxies))
 	for _, listed := range proxies {
-		row := []string{cmp.Or(listed.Name, "-"), cmp.Or(listed.Location, unknownLocation), formatDate(listed.Created)}
+		exits := describeExits(cmp.Or(listed.Location, unknownLocation), listed.ResidentialOnly)
+		row := []string{cmp.Or(listed.Name, "-"), exits, formatDate(listed.Created)}
 		if needIDs {
 			row = append(row, text.Printable(listed.ID))
 		}
@@ -261,7 +274,16 @@ func proxyChoices(proxies []proxy.Proxy, labels map[string]string) []string {
 }
 
 func describeProxy(described proxy.Proxy) string {
-	return fmt.Sprintf("%s (%s)", cmp.Or(described.Name, text.Printable(described.ID)), cmp.Or(described.Location, "location unknown"))
+	exits := describeExits(cmp.Or(described.Location, "location unknown"), described.ResidentialOnly)
+	return fmt.Sprintf("%s (%s)", cmp.Or(described.Name, text.Printable(described.ID)), exits)
+}
+
+// describeExits says where a proxy comes out, and through what.
+func describeExits(place string, residentialOnly bool) string {
+	if residentialOnly {
+		return place + ", residential only"
+	}
+	return place
 }
 
 func (app *App) printURL(chosen proxy.Proxy, kind, address string) error {
@@ -300,7 +322,9 @@ func (app *App) showURLs(chosen proxy.Proxy, asJSON bool) error {
 }
 
 func newProxyOutput(converted proxy.Proxy) proxyOutput {
-	output := proxyOutput{ID: converted.ID, Name: converted.Name, Location: converted.Location}
+	output := proxyOutput{
+		ID: converted.ID, Name: converted.Name, Location: converted.Location, ResidentialOnly: converted.ResidentialOnly,
+	}
 	if !converted.Created.IsZero() {
 		output.Created = &converted.Created
 	}
