@@ -290,13 +290,7 @@ func (server *Server) route(response http.ResponseWriter, request *http.Request,
 		}
 		refuse(response, "This token can't be renewed.")
 	case "GET " + PathCountries:
-		var countries []api.Location
-		for _, place := range server.places {
-			if place.Type == api.LocationTypeCountry {
-				countries = append(countries, place)
-			}
-		}
-		answer(response, map[string]any{"locations": countries})
+		answer(response, map[string]any{"locations": server.places})
 	case "POST " + PathSearch:
 		server.search(response, body)
 	case "GET " + PathListProxies:

@@ -19,6 +19,7 @@ func TestConversions(test *testing.T) {
 	check(test, "Fold", text.Fold, map[string]string{
 		"  São   Paulo ": "sao paulo", "TÜRKIYE": "turkiye", "": "", "東京": "東京",
 		"Peißenberg": "peissenberg", "PEISSENBERG": "peissenberg", "Πάτρας": "πατρασ", "ΠΑΤΡΑΣ": "πατρασ",
+		"がか": "がか", "हिन्दी": "हिन्दी", "Е\u0301й": "е\u0301й",
 	})
 	check(test, "Slug", text.Slug, map[string]string{
 		"New York": "new-york", "São Paulo": "sao-paulo", "Bosnia & Herzegovina": "bosnia-herzegovina",
@@ -30,6 +31,7 @@ func TestConversions(test *testing.T) {
 	check(test, "EscapeInJSON", text.EscapeInJSON, map[string]string{
 		"{\n  \"name\": \"São Paulo\"\n}": "{\n  \"name\": \"São Paulo\"\n}",
 		"\"a\u202eb\u009b2J\"":            `"a\u202eb\u009b2J"`,
+		"{\r\n\t\"tabs\": true\r\n}":      "{\r\n\t\"tabs\": true\r\n}",
 	})
 	check(test, "Truncate", func(long string) string { return text.Truncate(long, 5) }, map[string]string{
 		"short": "short", "longer": "long…", "four more": "four…", "ééééé": "ééééé",

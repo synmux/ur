@@ -7,8 +7,6 @@ import (
 	"unicode"
 
 	"golang.org/x/text/cases"
-	"golang.org/x/text/runes"
-	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -16,13 +14,23 @@ import (
 // single spaces, so that "sao paulo" finds "São Paulo" and "giessen" finds
 // "Gießen".
 func Fold(name string) string {
-	withoutAccents, _, err := transform.String(
-		transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC), name,
-	)
-	if err != nil {
-		withoutAccents = name
+	return strings.Join(strings.Fields(cases.Fold().String(withoutAccents(name))), " ")
+}
+
+// withoutAccents removes the accents from Latin and Greek letters. In other
+// scripts such a mark can make another letter, as it does for か and が.
+func withoutAccents(name string) string {
+	var plain strings.Builder
+	accentsAreOptional := false
+	for _, character := range norm.NFD.String(name) {
+		if !unicode.Is(unicode.Mn, character) {
+			accentsAreOptional = unicode.In(character, unicode.Latin, unicode.Greek)
+		} else if accentsAreOptional {
+			continue
+		}
+		plain.WriteRune(character)
 	}
-	return strings.Join(strings.Fields(cases.Fold().String(withoutAccents)), " ")
+	return norm.NFC.String(plain.String())
 }
 
 // Slug turns a name into one that is easy to type: "New York" becomes
@@ -65,7 +73,8 @@ func Printable(untrusted string) string {
 func EscapeInJSON(encoded string) string {
 	var escaped strings.Builder
 	for _, character := range encoded {
-		if character != '\n' && disturbsTerminals(character) {
+		isWhitespace := strings.ContainsRune("\n\r\t", character) // which JSON allows only between values
+		if !isWhitespace && disturbsTerminals(character) {
 			fmt.Fprintf(&escaped, `\u%04x`, character)
 			continue
 		}
