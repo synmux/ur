@@ -1,0 +1,44 @@
+{
+  "locations": [
+    {
+      "location_id": "018c965a-b5ea-1c71-d0b4-6e9cc1321cb4",
+      "location_type": "city",
+      "name": "São Paulo",
+      "city": "São Paulo",
+      "region": "São Paulo",
+      "country": "Brazil",
+      "city_location_id": "018c965a-b5ea-1c71-d0b4-6e9cc1321cb4",
+      "region_location_id": "018c965a-b56b-423d-7e0e-b838ecf46ec8",
+      "country_location_id": "018bab1d-6d7a-aa78-e7ef-960cf3d2e5bc",
+      "country_code": "br",
+      "provider_count": 545,
+      "stable": true,
+      "strong_privacy": true
+    },
+    {
+      "location_id": "018bab1d-6d7a-aa78-e7ef-960cf3d2e5bc",
+      "location_type": "country",
+      "name": "Brazil",
+      "country": "Brazil",
+      "country_location_id": "018bab1d-6d7a-aa78-e7ef-960cf3d2e5bc",
+      "country_code": "br",
+      "provider_count": 545,
+      "match_distance": 3,
+      "stable": true,
+      "strong_privacy": true
+    },
+    {
+      "location_id": "018c965a-b56b-423d-7e0e-b838ecf46ec8",
+      "location_type": "region",
+      "name": "São Paulo",
+      "region": "São Paulo",
+      "country": "Brazil",
+      "region_location_id": "018c965a-b56b-423d-7e0e-b838ecf46ec8",
+      "country_location_id": "018bab1d-6d7a-aa78-e7ef-960cf3d2e5bc",
+      "country_code": "br",
+      "provider_count": 545,
+      "stable": true,
+      "strong_privacy": true
+    }
+  ]
+}

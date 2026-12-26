@@ -1,0 +1,98 @@
+{
+  "locations": [
+    {
+      "location_id": "0196883d-8e89-362a-16d2-d02c222267a0",
+      "location_type": "city",
+      "name": "Marietta",
+      "city": "Marietta",
+      "region": "Georgia",
+      "country": "United States",
+      "city_location_id": "0196883d-8e89-362a-16d2-d02c222267a0",
+      "region_location_id": "018bb856-a05e-9fbf-1f1e-d34c5ed75960",
+      "country_location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "country_code": "us",
+      "provider_count": 7,
+      "stable": true,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "location_type": "country",
+      "name": "United States",
+      "country": "United States",
+      "country_location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "country_code": "us",
+      "provider_count": 25703,
+      "match_distance": 3,
+      "stable": true,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "018efe95-7bbb-b2ca-d66d-1a045e4baf5d",
+      "location_type": "region",
+      "name": "Tbilisi",
+      "region": "Tbilisi",
+      "country": "Georgia",
+      "region_location_id": "018efe95-7bbb-b2ca-d66d-1a045e4baf5d",
+      "country_location_id": "018bab1d-74d6-89a0-2de5-d78834f01a1a",
+      "country_code": "ge",
+      "provider_count": 1,
+      "stable": false,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "018bab1d-74d6-89a0-2de5-d78834f01a1a",
+      "location_type": "country",
+      "name": "Georgia",
+      "country": "Georgia",
+      "country_location_id": "018bab1d-74d6-89a0-2de5-d78834f01a1a",
+      "country_code": "ge",
+      "provider_count": 1,
+      "stable": false,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "018bb856-a05e-9fbf-1f1e-d34c5ed75960",
+      "location_type": "region",
+      "name": "Georgia",
+      "region": "Georgia",
+      "country": "United States",
+      "region_location_id": "018bb856-a05e-9fbf-1f1e-d34c5ed75960",
+      "country_location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "country_code": "us",
+      "provider_count": 49,
+      "stable": true,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "018bb856-a0b6-76d1-0fc7-dc6ccaa10853",
+      "location_type": "city",
+      "name": "Atlanta",
+      "city": "Atlanta",
+      "region": "Georgia",
+      "country": "United States",
+      "city_location_id": "018bb856-a0b6-76d1-0fc7-dc6ccaa10853",
+      "region_location_id": "018bb856-a05e-9fbf-1f1e-d34c5ed75960",
+      "country_location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "country_code": "us",
+      "provider_count": 42,
+      "stable": true,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "018efe95-7bd7-fe6f-99b4-c50e5600824f",
+      "location_type": "city",
+      "name": "Tbilisi",
+      "city": "Tbilisi",
+      "region": "Tbilisi",
+      "country": "Georgia",
+      "city_location_id": "018efe95-7bd7-fe6f-99b4-c50e5600824f",
+      "region_location_id": "018efe95-7bbb-b2ca-d66d-1a045e4baf5d",
+      "country_location_id": "018bab1d-74d6-89a0-2de5-d78834f01a1a",
+      "country_code": "ge",
+      "provider_count": 1,
+      "stable": false,
+      "strong_privacy": false
+    }
+  ]
+}
