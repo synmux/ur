@@ -1,0 +1,277 @@
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/api/apitest"
+)
+
+const goodToken = "good-token"
+
+func newClient(test *testing.T, server *apitest.Server) *api.Client {
+	test.Helper()
+	server.Accept(goodToken)
+	client, err := api.New(server.URL, goodToken, api.WithRetryDelay(time.Millisecond))
+	if err != nil {
+		test.Fatal(err)
+	}
+	return client
+}
+
+func TestNewRefusesAddressesThatWouldLeakTheToken(test *testing.T) {
+	for _, address := range []string{"http://api.example", "ftp://localhost", "api.example", "", "://"} {
+		if _, err := api.New(address, ""); err == nil {
+			test.Errorf("New(%q) succeeded, want an error", address)
+		}
+	}
+	for _, address := range []string{api.DefaultBaseURL, "http://localhost:1234", "http://127.0.0.1:1", "http://[::1]:1"} {
+		if _, err := api.New(address, ""); err != nil {
+			test.Errorf("New(%q) = %v", address, err)
+		}
+	}
+}
+
+func TestRedeemAuthCodeSurvivesALostAnswer(test *testing.T) {
+	server := apitest.NewServer(test)
+	server.AddAuthCode("the-code", "the-token")
+	// The code is spent by the first request, so only the request ID makes the
+	// second one work.
+	server.Fail(apitest.PathCodeLogin, apitest.Fault{Drop: true, AfterActing: true})
+	token, err := newClient(test, server).RedeemAuthCode(context.Background(), "the-code")
+	if err != nil || token != "the-token" {
+		test.Fatalf("RedeemAuthCode = %q, %v", token, err)
+	}
+	if sent := len(server.Requests(apitest.PathCodeLogin)); sent != 2 {
+		test.Errorf("sent %d requests, want 2", sent)
+	}
+}
+
+func TestRedeemAuthCodeReportsRefusal(test *testing.T) {
+	server := apitest.NewServer(test)
+	_, err := newClient(test, server).RedeemAuthCode(context.Background(), "wrong")
+	var refusal *api.RefusalError
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.Message, "incomplete") {
+		test.Fatalf("error = %v, want URnetwork's own refusal", err)
+	}
+}
+
+func TestCreateProxySendsOneKeyForEveryTry(test *testing.T) {
+	server := apitest.NewServer(test)
+	client := newClient(test, server)
+	server.Fail(
+		apitest.PathCreateProxy,
+		apitest.Fault{Drop: true, AfterActing: true},
+		apitest.Fault{Status: http.StatusConflict, Body: `{"error":{"code":"idempotency_in_progress","message":"Still running."}}`},
+	)
+	place := apitest.Places()[0]
+	record, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "munich", Spec: "ur: Munich", Location: &place})
+	if err != nil {
+		test.Fatal(err)
+	}
+	proxies := server.Proxies()
+	if len(proxies) != 1 || proxies[0].ClientID != record.ClientID {
+		test.Fatalf("server has %d proxies, want only the one returned", len(proxies))
+	}
+	requests := server.Requests(apitest.PathCreateProxy)
+	if len(requests) != 3 {
+		test.Fatalf("sent %d requests, want 3", len(requests))
+	}
+	key := requests[0].Header.Get("Idempotency-Key")
+	for _, request := range requests {
+		if request.Header.Get("Idempotency-Key") != key || len(key) < 16 {
+			test.Errorf("idempotency key = %q, want %q", request.Header.Get("Idempotency-Key"), key)
+		}
+	}
+
+	if _, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "second"}); err != nil {
+		test.Fatal(err)
+	}
+	if next := server.Requests(apitest.PathCreateProxy)[3].Header.Get("Idempotency-Key"); next == key {
+		test.Error("a new proxy reused the key of an earlier one")
+	}
+}
+
+func TestCreateProxyLocation(test *testing.T) {
+	munich := apitest.Places()[0]
+	cases := map[string]struct {
+		place *api.Location
+		want  map[string]any
+	}{
+		"a place": {place: &munich, want: map[string]any{
+			"connect_location_id": map[string]any{"location_id": munich.ID},
+			"name":                "Munich", "location_type": "city", "city": "Munich", "region": "Bavaria",
+			"country": "Germany", "country_code": "de", "city_location_id": munich.CityLocationID,
+			"region_location_id": munich.RegionLocationID, "country_location_id": munich.CountryLocationID,
+		}},
+		"best available": {want: map[string]any{"connect_location_id": map[string]any{"best_available": true}}},
+	}
+	for name, testCase := range cases {
+		test.Run(name, func(test *testing.T) {
+			server := apitest.NewServer(test)
+			if _, err := newClient(test, server).CreateProxy(
+				context.Background(), api.NewProxy{Name: "name", Spec: "spec", Location: testCase.place},
+			); err != nil {
+				test.Fatal(err)
+			}
+			want, err := json.Marshal(map[string]any{
+				"description": "name", "device_spec": "spec",
+				"proxy_config": map[string]any{"initial_device_state": map[string]any{"location": testCase.want}},
+			})
+			if err != nil {
+				test.Fatal(err)
+			}
+			if got := server.Requests(apitest.PathCreateProxy)[0].Body; !sameJSON(test, got, string(want)) {
+				test.Errorf("body = %s\nwant %s", got, want)
+			}
+		})
+	}
+}
+
+func sameJSON(test *testing.T, first, second string) bool {
+	test.Helper()
+	var decodedFirst, decodedSecond any
+	if err := errors.Join(json.Unmarshal([]byte(first), &decodedFirst), json.Unmarshal([]byte(second), &decodedSecond)); err != nil {
+		test.Fatal(err)
+	}
+	canonicalFirst, _ := json.Marshal(decodedFirst)
+	canonicalSecond, _ := json.Marshal(decodedSecond)
+	return string(canonicalFirst) == string(canonicalSecond)
+}
+
+func TestCreateProxyRefusalIsFinal(test *testing.T) {
+	server := apitest.NewServer(test)
+	server.Refuse(apitest.PathCreateProxy, "Your plan's limit is reached.")
+	_, err := newClient(test, server).CreateProxy(context.Background(), api.NewProxy{Name: "one"})
+	var refusal *api.RefusalError
+	var unknown *api.UnknownOutcomeError
+	if !errors.As(err, &refusal) || errors.As(err, &unknown) {
+		test.Fatalf("error = %v, want a refusal with a known outcome", err)
+	}
+	if sent := len(server.Requests(apitest.PathCreateProxy)); sent != 1 {
+		test.Errorf("sent %d requests, want 1", sent)
+	}
+}
+
+func TestFailuresThatLeaveDoubt(test *testing.T) {
+	cases := map[string]struct {
+		fault    apitest.Fault
+		attempts int
+		doubt    bool
+		message  string
+	}{
+		"dropped connections":   {fault: apitest.Fault{Drop: true}, attempts: 3, doubt: true, message: "couldn't reach URnetwork"},
+		"server error":          {fault: apitest.Fault{Status: 500, Body: "Internal."}, attempts: 1, doubt: true, message: "HTTP 500): Internal."},
+		"unavailable":           {fault: apitest.Fault{Status: 503, Body: "Busy."}, attempts: 3, doubt: true, message: "Busy."},
+		"web page from between": {fault: apitest.Fault{Status: 502, Body: "<html>secret-ish</html>"}, attempts: 3, doubt: true, message: "(HTTP 502)"},
+		"agent key":             {fault: apitest.Fault{Status: 403, Body: "An agent key cannot call this route."}, attempts: 1, message: "agent key"},
+		"too many requests":     {fault: apitest.Fault{Status: 429, Body: "Slow down."}, attempts: 1, message: "Slow down."},
+	}
+	for name, testCase := range cases {
+		test.Run(name, func(test *testing.T) {
+			server := apitest.NewServer(test)
+			client := newClient(test, server)
+			server.Fail(apitest.PathCreateProxy, testCase.fault, testCase.fault, testCase.fault)
+			_, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "one"})
+			if err == nil || !strings.Contains(err.Error(), testCase.message) || strings.Contains(err.Error(), "<") {
+				test.Errorf("error = %v, want it to mention %q", err, testCase.message)
+			}
+			var unknown *api.UnknownOutcomeError
+			if errors.As(err, &unknown) != testCase.doubt {
+				test.Errorf("error leaves doubt = %v, want %v", !testCase.doubt, testCase.doubt)
+			}
+			if sent := len(server.Requests(apitest.PathCreateProxy)); sent != testCase.attempts {
+				test.Errorf("sent %d requests, want %d", sent, testCase.attempts)
+			}
+		})
+	}
+}
+
+func TestUnreachableServerLeavesNoDoubt(test *testing.T) {
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stopped.Close()
+	client, err := api.New(stopped.URL, goodToken, api.WithRetryDelay(time.Millisecond))
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, err = client.CreateProxy(context.Background(), api.NewProxy{Name: "one"})
+	var unknown *api.UnknownOutcomeError
+	if err == nil || errors.As(err, &unknown) {
+		test.Fatalf("error = %v, want a failure with a known outcome", err)
+	}
+}
+
+func TestRemoveProxyIsNotRepeated(test *testing.T) {
+	server := apitest.NewServer(test)
+	client := newClient(test, server)
+	record := server.AddProxy("one", "", time.Now())
+	server.Fail(apitest.PathRemoveProxy, apitest.Fault{Drop: true, AfterActing: true})
+	err := client.RemoveProxy(context.Background(), record.ClientID)
+	var unknown *api.UnknownOutcomeError
+	if !errors.As(err, &unknown) {
+		test.Errorf("error = %v, want an unknown outcome", err)
+	}
+	if sent := len(server.Requests(apitest.PathRemoveProxy)); sent != 1 {
+		test.Errorf("sent %d requests, want 1", sent)
+	}
+	var refusal *api.RefusalError
+	if err := client.RemoveProxy(context.Background(), record.ClientID); !errors.As(err, &refusal) {
+		test.Errorf("second removal = %v, want a refusal", err)
+	}
+}
+
+func TestRejectedSignIn(test *testing.T) {
+	server := apitest.NewServer(test)
+	client, err := api.New(server.URL, "unknown-token")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := client.ListProxies(context.Background()); !errors.Is(err, api.ErrSignInRejected) {
+		test.Errorf("error = %v, want ErrSignInRejected", err)
+	}
+}
+
+func TestCancelledRequestStops(test *testing.T) {
+	server := apitest.NewServer(test)
+	client := newClient(test, server)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.ListProxies(cancelled); !errors.Is(err, context.Canceled) {
+		test.Errorf("error = %v, want context.Canceled", err)
+	}
+}
+
+func TestRedirectsAreNotFollowed(test *testing.T) {
+	followed := false
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))
+	defer elsewhere.Close()
+	redirecting := httptest.NewServer(http.RedirectHandler(elsewhere.URL, http.StatusTemporaryRedirect))
+	defer redirecting.Close()
+	client, err := api.New(redirecting.URL, goodToken)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := client.ListProxies(context.Background()); err == nil || followed {
+		test.Errorf("error = %v, followed = %v, want an error and no second request", err, followed)
+	}
+}
+
+func TestCountriesLeavesOutSmallerPlaces(test *testing.T) {
+	server := apitest.NewServer(test)
+	countries, err := newClient(test, server).Countries(context.Background())
+	if err != nil || len(countries) == 0 {
+		test.Fatalf("Countries = %d places, %v", len(countries), err)
+	}
+	for _, country := range countries {
+		if country.Type != api.LocationTypeCountry {
+			test.Errorf("%s is a %s", country.Name, country.Type)
+		}
+	}
+}

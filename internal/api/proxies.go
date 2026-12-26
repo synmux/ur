@@ -1,0 +1,163 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+)
+
+// Limits that URnetwork's database puts on what a proxy is stored with, in
+// characters.
+const (
+	MaximumProxyNameLength = 256
+	MaximumProxySpecLength = 64
+)
+
+// ProxyRecord is a hosted proxy as URnetwork lists it.
+type ProxyRecord struct {
+	ClientID    string       `json:"client_id"`
+	Description string       `json:"description"`
+	DeviceName  string       `json:"device_name"`
+	DeviceSpec  string       `json:"device_spec"`
+	CreateTime  time.Time    `json:"create_time"`
+	Access      *ProxyAccess `json:"proxy_client"`
+	Exit        *ProxyExit   `json:"exit"`
+}
+
+// ProxyAccess is how to connect to a hosted proxy. The addresses do not always
+// include the token that they need.
+type ProxyAccess struct {
+	Token    string `json:"auth_token"`
+	HTTPSURL string `json:"https_proxy_url"`
+	SOCKSURL string `json:"socks_proxy_url"`
+}
+
+// ProxyExit is where a proxy that has an exit of its own comes out.
+type ProxyExit struct {
+	CountryCode string `json:"country_code"`
+	Region      string `json:"region"`
+	City        string `json:"city"`
+}
+
+// NewProxy describes a hosted proxy to create.
+type NewProxy struct {
+	Name string
+	// Spec is free text, stored with the proxy and returned when listing.
+	Spec string
+	// Location is where the proxy comes out. Nil means the best available.
+	Location *Location
+}
+
+type connectLocationID struct {
+	LocationID    string `json:"location_id,omitempty"`
+	BestAvailable bool   `json:"best_available,omitempty"`
+}
+
+type connectLocation struct {
+	ConnectLocationID connectLocationID `json:"connect_location_id"`
+	Name              string            `json:"name,omitempty"`
+	Type              LocationType      `json:"location_type,omitempty"`
+	City              string            `json:"city,omitempty"`
+	Region            string            `json:"region,omitempty"`
+	Country           string            `json:"country,omitempty"`
+	CountryCode       string            `json:"country_code,omitempty"`
+	CityLocationID    string            `json:"city_location_id,omitempty"`
+	RegionLocationID  string            `json:"region_location_id,omitempty"`
+	CountryLocationID string            `json:"country_location_id,omitempty"`
+}
+
+type deviceState struct {
+	Location connectLocation `json:"location"`
+}
+
+type proxyConfig struct {
+	InitialDeviceState deviceState `json:"initial_device_state"`
+}
+
+type createProxyBody struct {
+	Description string      `json:"description"`
+	DeviceSpec  string      `json:"device_spec"`
+	ProxyConfig proxyConfig `json:"proxy_config"`
+}
+
+func newConnectLocation(place *Location) connectLocation {
+	if place == nil {
+		return connectLocation{ConnectLocationID: connectLocationID{BestAvailable: true}}
+	}
+	return connectLocation{
+		ConnectLocationID: connectLocationID{LocationID: place.ID},
+		Name:              place.Name,
+		Type:              place.Type,
+		City:              place.City,
+		Region:            place.Region,
+		Country:           place.Country,
+		CountryCode:       place.CountryCode,
+		CityLocationID:    place.CityLocationID,
+		RegionLocationID:  place.RegionLocationID,
+		CountryLocationID: place.CountryLocationID,
+	}
+}
+
+// ListProxies returns every hosted proxy on the account.
+func (client *Client) ListProxies(ctx context.Context) ([]ProxyRecord, error) {
+	var answer struct {
+		Proxies []ProxyRecord `json:"clients"`
+	}
+	err := client.do(ctx, call{method: http.MethodGet, path: "/network/proxies", repeatable: true}, &answer)
+	return answer.Proxies, err
+}
+
+// CreateProxy creates a hosted proxy. The record it returns has what the answer
+// holds, which leaves out the create time.
+func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRecord, error) {
+	var answer struct {
+		ClientID string       `json:"client_id"`
+		Access   *ProxyAccess `json:"proxy_config_result"`
+		Error    *answerError `json:"error"`
+	}
+	err := client.do(ctx, call{
+		method: http.MethodPost,
+		path:   "/network/auth-client",
+		body: createProxyBody{
+			Description: wanted.Name,
+			DeviceSpec:  wanted.Spec,
+			ProxyConfig: proxyConfig{InitialDeviceState: deviceState{Location: newConnectLocation(wanted.Location)}},
+		},
+		repeatable:     true,
+		idempotencyKey: newIdempotencyKey(),
+	}, &answer)
+	if err != nil {
+		return ProxyRecord{}, err
+	}
+	if err := answer.Error.refusal(); err != nil {
+		return ProxyRecord{}, err
+	}
+	if answer.ClientID == "" || answer.Access == nil {
+		return ProxyRecord{}, &UnknownOutcomeError{Cause: errors.New("URnetwork's answer has no proxy in it")}
+	}
+	return ProxyRecord{
+		ClientID:    answer.ClientID,
+		Description: wanted.Name,
+		DeviceName:  wanted.Name,
+		DeviceSpec:  wanted.Spec,
+		Access:      answer.Access,
+	}, nil
+}
+
+// RemoveProxy removes a hosted proxy for good. It is not retried, because a
+// second try would report a proxy that the first one removed as missing.
+func (client *Client) RemoveProxy(ctx context.Context, clientID string) error {
+	var answer struct {
+		Error *answerError `json:"error"`
+	}
+	err := client.do(ctx, call{
+		method: http.MethodPost,
+		path:   "/network/remove-client",
+		body:   map[string]string{"client_id": clientID},
+	}, &answer)
+	if err != nil {
+		return err
+	}
+	return answer.Error.refusal()
+}

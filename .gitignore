@@ -1,0 +1,3 @@
+# The program, when built with `go build ./cmd/ur`
+/ur
+/ur.exe

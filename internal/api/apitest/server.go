@@ -1,0 +1,422 @@
+// Package apitest is a stand-in for the URnetwork API, for tests only. It keeps
+// proxies in memory and answers in the shapes that the real API uses.
+package apitest
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/text"
+)
+
+// The API's paths, for naming the route that a Fault applies to.
+const (
+	PathCodeLogin   = "/auth/code-login"
+	PathRenew       = "/auth/network-refresh"
+	PathCountries   = "/network/provider-locations"
+	PathSearch      = "/network/find-provider-locations"
+	PathCreateProxy = "/network/auth-client"
+	PathListProxies = "/network/proxies"
+	PathRemoveProxy = "/network/remove-client"
+)
+
+const (
+	proxyHost  = "connect.proxy.example"
+	httpsPort  = 8443
+	socksPort  = 1080
+	networkFor = "example-network"
+)
+
+// Fault makes the server fail a request on purpose.
+type Fault struct {
+	// Status, Body and Header are what to answer with.
+	Status int
+	Body   string
+	Header http.Header
+	// Drop closes the connection instead of answering.
+	Drop bool
+	// AfterActing handles the request before failing, as when an answer is lost
+	// on its way back.
+	AfterActing bool
+}
+
+// Request is a request that the server received.
+type Request struct {
+	Method string
+	Path   string
+	Header http.Header
+	Body   string
+}
+
+// Server is a running stand-in.
+type Server struct {
+	URL string
+
+	mutex     sync.Mutex
+	tokens    map[string]bool
+	authCodes map[string]string
+	redeemed  map[string]string
+	renewals  map[string]string
+	places    []api.Location
+	proxies   []api.ProxyRecord
+	answers   map[string]json.RawMessage
+	refusals  map[string]string
+	faults    map[string][]Fault
+	requests  []Request
+	noSOCKS   bool
+}
+
+// NewServer starts a stand-in that has a few real places and no proxies. It
+// stops when the test ends.
+func NewServer(test testing.TB) *Server {
+	test.Helper()
+	server := &Server{
+		tokens:    map[string]bool{},
+		authCodes: map[string]string{},
+		redeemed:  map[string]string{},
+		renewals:  map[string]string{},
+		places:    Places(),
+		answers:   map[string]json.RawMessage{},
+		refusals:  map[string]string{},
+		faults:    map[string][]Fault{},
+	}
+	listener := httptest.NewServer(http.HandlerFunc(server.serve))
+	test.Cleanup(listener.Close)
+	server.URL = listener.URL
+	return server
+}
+
+// Token makes a sign-in token in the real format, with a signature that means
+// nothing.
+func Token(expires time.Time) string {
+	encode := func(value any) string {
+		contents, err := json.Marshal(value)
+		if err != nil {
+			panic(err)
+		}
+		return base64.RawURLEncoding.EncodeToString(contents)
+	}
+	header := encode(map[string]string{"alg": "RS256", "typ": "JWT"})
+	claims := encode(map[string]any{"network_name": networkFor, "exp": expires.Unix(), "jti": uuid.NewString()})
+	return header + "." + claims + "." + base64.RawURLEncoding.EncodeToString([]byte("signature"))
+}
+
+// Accept makes the server accept a token or API key.
+func (server *Server) Accept(token string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.tokens[token] = true
+}
+
+// AddAuthCode makes an auth code that signs in with the token.
+func (server *Server) AddAuthCode(code, token string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.authCodes[code] = token
+	server.tokens[token] = true
+}
+
+// RenewWith exchanges one accepted token for another.
+func (server *Server) RenewWith(token, renewed string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.tokens[token] = true
+	server.tokens[renewed] = true
+	server.renewals[token] = renewed
+}
+
+// WithoutSOCKS makes the account's plan leave SOCKS out.
+func (server *Server) WithoutSOCKS() {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.noSOCKS = true
+}
+
+// Refuse makes every request to a path answer with a refusal message.
+func (server *Server) Refuse(path, message string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.refusals[path] = message
+}
+
+// Fail queues faults for the next requests to a path.
+func (server *Server) Fail(path string, faults ...Fault) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.faults[path] = append(server.faults[path], faults...)
+}
+
+// AddProxy adds a proxy as another app would have made it.
+func (server *Server) AddProxy(name, spec string, created time.Time) api.ProxyRecord {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	return server.addProxy(name, spec, created)
+}
+
+// Proxies returns the proxies that exist now.
+func (server *Server) Proxies() []api.ProxyRecord {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	return append([]api.ProxyRecord(nil), server.proxies...)
+}
+
+// Requests returns the requests to a path, in order.
+func (server *Server) Requests(path string) []Request {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	var matching []Request
+	for _, received := range server.requests {
+		if received.Path == path {
+			matching = append(matching, received)
+		}
+	}
+	return matching
+}
+
+func (server *Server) addProxy(name, spec string, created time.Time) api.ProxyRecord {
+	token := "Token" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	record := api.ProxyRecord{
+		ClientID:    uuid.NewString(),
+		Description: name,
+		DeviceName:  name,
+		DeviceSpec:  spec,
+		CreateTime:  created,
+		Access: &api.ProxyAccess{
+			Token:    token,
+			HTTPSURL: fmt.Sprintf("https://%s.%s:%d", strings.ToLower(token), proxyHost, httpsPort),
+			SOCKSURL: fmt.Sprintf("socks5h://%s:%d", proxyHost, socksPort),
+		},
+	}
+	if server.noSOCKS {
+		record.Access.SOCKSURL = ""
+	}
+	server.proxies = append(server.proxies, record)
+	return record
+}
+
+func (server *Server) serve(response http.ResponseWriter, request *http.Request) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+
+	var body json.RawMessage
+	if request.ContentLength != 0 {
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			http.Error(response, "Bad request.", http.StatusBadRequest)
+			return
+		}
+	}
+	path := request.URL.Path
+	server.requests = append(server.requests, Request{
+		Method: request.Method, Path: path, Header: request.Header.Clone(), Body: string(body),
+	})
+	if queued := server.faults[path]; len(queued) > 0 {
+		server.faults[path] = queued[1:]
+		if queued[0].AfterActing {
+			server.route(httptest.NewRecorder(), request, body)
+		}
+		fail(response, queued[0])
+		return
+	}
+	server.route(response, request, body)
+}
+
+func fail(response http.ResponseWriter, fault Fault) {
+	if fault.Drop {
+		connection, _, err := http.NewResponseController(response).Hijack()
+		if err != nil {
+			panic(err)
+		}
+		_ = connection.Close()
+		return
+	}
+	for name, values := range fault.Header {
+		response.Header()[name] = values
+	}
+	http.Error(response, fault.Body, fault.Status)
+}
+
+func (server *Server) route(response http.ResponseWriter, request *http.Request, body json.RawMessage) {
+	token := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")
+	path := request.URL.Path
+	switch path {
+	case PathCodeLogin, PathCountries, PathSearch:
+	default:
+		if !server.tokens[token] {
+			http.Error(response, "Not authorized.", http.StatusUnauthorized)
+			return
+		}
+	}
+	if message, refused := server.refusals[path]; refused {
+		answer(response, map[string]any{"error": map[string]any{"message": message, "client_limit_exceeded": true}})
+		return
+	}
+	switch request.Method + " " + path {
+	case "POST " + PathCodeLogin:
+		server.codeLogin(response, body)
+	case "POST " + PathRenew:
+		if renewed, found := server.renewals[token]; found {
+			answer(response, map[string]string{"by_jwt": renewed})
+			return
+		}
+		refuse(response, "This token can't be renewed.")
+	case "GET " + PathCountries:
+		var countries []api.Location
+		for _, place := range server.places {
+			if place.Type == api.LocationTypeCountry {
+				countries = append(countries, place)
+			}
+		}
+		answer(response, map[string]any{"locations": countries})
+	case "POST " + PathSearch:
+		server.search(response, body)
+	case "GET " + PathListProxies:
+		answer(response, map[string]any{"clients": server.proxies, "plan": map[string]bool{"pro": !server.noSOCKS}})
+	case "POST " + PathCreateProxy:
+		server.createProxy(response, request, body)
+	case "POST " + PathRemoveProxy:
+		server.removeProxy(response, body)
+	default:
+		http.NotFound(response, request)
+	}
+}
+
+func (server *Server) codeLogin(response http.ResponseWriter, body json.RawMessage) {
+	var arguments struct {
+		AuthCode  string `json:"auth_code"`
+		RequestID string `json:"request_id"`
+	}
+	decode(body, &arguments)
+	if token, found := server.redeemed[arguments.RequestID]; found {
+		answer(response, map[string]string{"by_jwt": token})
+		return
+	}
+	token, found := server.authCodes[arguments.AuthCode]
+	if !found {
+		refuse(response, "This auth code is incomplete. Copy the whole code and try again.")
+		return
+	}
+	delete(server.authCodes, arguments.AuthCode)
+	server.redeemed[arguments.RequestID] = token
+	answer(response, map[string]string{"by_jwt": token})
+}
+
+// search finds places by any part of their name or surroundings. Like the real
+// search, it gives a distance to places that are only close.
+func (server *Server) search(response http.ResponseWriter, body json.RawMessage) {
+	var arguments struct {
+		Query string `json:"query"`
+	}
+	decode(body, &arguments)
+	query := text.Fold(arguments.Query)
+	var found []api.Location
+	for _, place := range server.places {
+		surroundings := text.Fold(strings.Join([]string{place.Name, place.Region, place.Country}, "|"))
+		switch {
+		case strings.Contains(surroundings, query):
+			found = append(found, place)
+		case len(query) > 4 && strings.Contains(surroundings, query[:4]):
+			place.MatchDistance = 1
+			found = append(found, place)
+		}
+	}
+	answer(response, map[string]any{"locations": found})
+}
+
+func (server *Server) createProxy(response http.ResponseWriter, request *http.Request, body json.RawMessage) {
+	key := request.Header.Get("Idempotency-Key")
+	if kept, found := server.answers[key]; found && key != "" {
+		answer(response, kept)
+		return
+	}
+	var arguments struct {
+		Description string `json:"description"`
+		DeviceSpec  string `json:"device_spec"`
+		ProxyConfig struct {
+			InitialDeviceState struct {
+				Location struct {
+					ConnectLocationID struct {
+						LocationID    string `json:"location_id"`
+						BestAvailable bool   `json:"best_available"`
+					} `json:"connect_location_id"`
+				} `json:"location"`
+			} `json:"initial_device_state"`
+		} `json:"proxy_config"`
+	}
+	decode(body, &arguments)
+	wanted := arguments.ProxyConfig.InitialDeviceState.Location.ConnectLocationID
+	if !wanted.BestAvailable && !server.hasPlace(wanted.LocationID) {
+		refuse(response, "Invalid location")
+		return
+	}
+	// The real database rejects text that is too long, which ends as a 500.
+	if len([]rune(arguments.Description)) > api.MaximumProxyNameLength ||
+		len([]rune(arguments.DeviceSpec)) > api.MaximumProxySpecLength {
+		http.Error(response, "Internal server error.", http.StatusInternalServerError)
+		return
+	}
+	record := server.addProxy(arguments.Description, arguments.DeviceSpec, time.Now())
+	created := encode(map[string]any{
+		"client_id":           record.ClientID,
+		"by_client_jwt":       "unused",
+		"proxy_config_result": record.Access,
+	})
+	server.answers[key] = created
+	answer(response, created)
+}
+
+func (server *Server) hasPlace(identifier string) bool {
+	for _, place := range server.places {
+		if place.ID == identifier {
+			return true
+		}
+	}
+	return false
+}
+
+func (server *Server) removeProxy(response http.ResponseWriter, body json.RawMessage) {
+	var arguments struct {
+		ClientID string `json:"client_id"`
+	}
+	decode(body, &arguments)
+	for index, record := range server.proxies {
+		if record.ClientID == arguments.ClientID {
+			server.proxies = append(server.proxies[:index:index], server.proxies[index+1:]...)
+			answer(response, struct{}{})
+			return
+		}
+	}
+	refuse(response, "Client does not exist.")
+}
+
+func decode(body json.RawMessage, arguments any) {
+	if err := json.Unmarshal(body, arguments); err != nil {
+		panic(err)
+	}
+}
+
+func encode(value any) json.RawMessage {
+	contents, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	return contents
+}
+
+func answer(response http.ResponseWriter, value any) {
+	response.Header().Set("Content-Type", "application/json")
+	_, _ = response.Write(encode(value))
+}
+
+func refuse(response http.ResponseWriter, message string) {
+	answer(response, map[string]any{"error": map[string]string{"message": message}})
+}
