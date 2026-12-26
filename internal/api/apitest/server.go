@@ -316,7 +316,7 @@ func (server *Server) codeLogin(response http.ResponseWriter, body json.RawMessa
 		RequestID string `json:"request_id"`
 	}
 	decode(body, &arguments)
-	if token, found := server.redeemed[arguments.RequestID]; found {
+	if token, found := server.redeemed[arguments.RequestID]; found && arguments.RequestID != "" {
 		answer(response, map[string]string{"by_jwt": token})
 		return
 	}

@@ -121,7 +121,7 @@ func (app *App) proxyListCommand() *cobra.Command {
 		Short:   "List your proxies",
 		Long: "List your proxies, the oldest first.\n\n" +
 			"URnetwork doesn't say where a proxy is, so ur keeps a record of it. " +
-			"The location of a proxy that was made without ur is shown as unknown.",
+			"A proxy that was made without ur is shown as unknown, unless it has an exit of its own.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return app.showProxies(command.Context(), asJSON)

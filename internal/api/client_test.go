@@ -160,6 +160,28 @@ func TestCreateProxyRefusalIsFinal(test *testing.T) {
 	}
 }
 
+func TestEveryCallReportsRefusals(test *testing.T) {
+	calls := map[string]func(*api.Client) error{
+		apitest.PathListProxies: func(client *api.Client) error { _, err := client.ListProxies(context.Background()); return err },
+		apitest.PathCountries:   func(client *api.Client) error { _, err := client.Countries(context.Background()); return err },
+		apitest.PathSearch: func(client *api.Client) error {
+			_, err := client.SearchLocations(context.Background(), "germany")
+			return err
+		},
+		apitest.PathRemoveProxy: func(client *api.Client) error { return client.RemoveProxy(context.Background(), "one") },
+		apitest.PathRenew:       func(client *api.Client) error { _, err := client.RenewToken(context.Background()); return err },
+	}
+	for path, send := range calls {
+		server := apitest.NewServer(test)
+		client := newClient(test, server)
+		server.Refuse(path, "Not today.")
+		var refusal *api.RefusalError
+		if err := send(client); !errors.As(err, &refusal) || refusal.Message != "Not today." {
+			test.Errorf("%s: error = %v, want the refusal", path, err)
+		}
+	}
+}
+
 func TestFailuresThatLeaveDoubt(test *testing.T) {
 	cases := map[string]struct {
 		fault    apitest.Fault

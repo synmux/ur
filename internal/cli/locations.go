@@ -70,6 +70,9 @@ func (app *App) showLocations(ctx context.Context, query string, asJSON bool) er
 		}
 		return writeJSON(app.Stdout, converted)
 	}
+	if len(places) == 0 && strings.TrimSpace(query) == "" {
+		return errors.New("URnetwork lists no countries right now. Try again in a few minutes")
+	}
 	if len(places) == 0 {
 		return &location.NotFoundError{Query: query}
 	}
