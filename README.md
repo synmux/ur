@@ -1,3 +1,86 @@
 # `ur`
 
-An URnetwork CLI.
+Make and manage your [URnetwork](https://ur.io) proxies from the command line.
+
+`ur` creates hosted proxies: URnetwork runs them, and you paste a URL into your browser, script or app to come out in another country. There is nothing to configure and nothing to keep running.
+
+```console
+$ ur proxy create germany
+Created "germany". Location: Germany.
+HTTP   https://<token>.<host>:<port>
+SOCKS  socks5h://<token>:x@<host>:<port>
+```
+
+## Install
+
+You need [Go](https://go.dev/dl/) 1.27.5 or later.
+
+```bash
+go install github.com/synmux/ur/cmd/ur@latest
+```
+
+## Sign in
+
+Get an auth code from [your URnetwork account settings](https://ur.io/app/account/settings), then run this and paste it in:
+
+```bash
+ur login
+```
+
+A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by itself as long as you use it at least once every two weeks. `ur logout` forgets it.
+
+## Use
+
+| Command                   | What it does                                                  |
+| ------------------------- | ------------------------------------------------------------- |
+| `ur locations [search]`   | Lists countries, or searches for a country, region or city    |
+| `ur proxy create [place]` | Makes a proxy and prints its URLs. `--name` chooses its name  |
+| `ur proxy list`           | Lists your proxies                                            |
+| `ur proxy url [name]`     | Prints a proxy's URLs, or only one with `--http` or `--socks` |
+| `ur proxy remove [name]…` | Removes proxies for good, after asking. `--yes` doesn't ask   |
+
+Leave out a place or a name and `ur` lets you pick from a list.
+
+### Places
+
+A place can be a country, a country code, a region or a city: `germany`, `de`, `bavaria`, `new york`. Add the surroundings when several places share a name, as in `"georgia, us"`. Use `best` to let URnetwork choose.
+
+URnetwork doesn't report where a proxy is, so `ur` stores the place with each proxy that it makes. Proxies that you made elsewhere are listed with an unknown location.
+
+### URLs
+
+**Treat a proxy's URL like a password.** Anyone who has it can use the proxy.
+
+- **HTTP** starts with `https://` because the connection to the proxy is encrypted. Use it wherever it works.
+- **SOCKS** is for programs that don't accept an `https://` proxy. The part after the token (`x`) is a filler, because many programs refuse an empty password. The connection to the proxy itself isn't encrypted.
+
+To check that a proxy works, ask URnetwork where you appear to be:
+
+```bash
+curl --proxy "$(ur proxy url germany --http)" https://api.bringyour.com/my-ip-info
+```
+
+### Scripts
+
+- `--json` works on `locations`, `proxy create`, `proxy list` and `proxy url`.
+- Results go to standard output. Everything else goes to standard error.
+- Send an auth code or API key to `ur login` on standard input, or set `UR_TOKEN` to an API key to skip signing in.
+- The exit code is 0 for success, 1 for a failure and 130 if you cancel.
+
+## Where your sign-in is kept
+
+In `credentials.json`, readable only by you, in `$XDG_CONFIG_HOME/ur` or `~/.config/ur` (`%AppData%\ur` on Windows).
+
+## Develop
+
+```bash
+go build ./cmd/ur
+go test ./...
+trunk check
+```
+
+[AGENTS.md](AGENTS.md) describes how the code is laid out and what to know about URnetwork's API.
+
+## Licence
+
+[MIT](LICENSE)
