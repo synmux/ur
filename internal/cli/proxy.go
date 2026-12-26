@@ -355,7 +355,8 @@ func (app *App) removeProxies(ctx context.Context, references []string, skipConf
 		failures = append(failures,
 			failedChange(err, fmt.Sprintf("remove %q", name), fmt.Sprintf("the proxy %q was removed", name)))
 		var refusal *api.RefusalError
-		if !errors.As(err, &refusal) {
+		var unknownOutcome *api.UnknownOutcomeError
+		if !errors.As(err, &refusal) || errors.As(err, &unknownOutcome) {
 			break
 		}
 		// This one can't be removed, which says nothing about the others.

@@ -165,6 +165,28 @@ func TestChangesGiveUpOnAStuckLock(test *testing.T) {
 	}
 }
 
+func TestPrepareNoticesAFolderThatCannotBeWrittenTo(test *testing.T) {
+	directory := test.TempDir()
+	store := credentials.NewStore(directory)
+	if err := store.Prepare(); err != nil {
+		test.Fatal(err)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "credentials.lock" {
+		test.Errorf("Prepare left %v, %v, want only the lock", entries, err)
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		test.Skip("a folder can't be made read-only for this user")
+	}
+	if err := os.Chmod(directory, 0o500); err != nil {
+		test.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(directory, 0o700) }() // so that it can be deleted
+	if err := store.Prepare(); !errors.Is(err, fs.ErrPermission) {
+		test.Errorf("Prepare = %v, want a permission error", err)
+	}
+}
+
 func TestSigningOutWithoutASignInLeavesNoFolder(test *testing.T) {
 	directory := filepath.Join(test.TempDir(), "ur")
 	if deleted, err := credentials.NewStore(directory).Delete(); deleted || err != nil {
