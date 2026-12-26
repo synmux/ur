@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/synmux/ur/internal/text"
 )
 
 // DefaultBaseURL is URnetwork's public API.
@@ -65,7 +68,7 @@ func WithUserAgent(userAgent string) Option {
 func New(baseURL, token string, options ...Option) (*Client, error) {
 	parsedURL, err := url.Parse(baseURL)
 	if err != nil {
-		return nil, fmt.Errorf("read the API address: %w", err)
+		return nil, fmt.Errorf("couldn't read the API address: %w", err)
 	}
 	if parsedURL.Host == "" {
 		return nil, fmt.Errorf("the API address %q has no host", baseURL)
@@ -117,17 +120,19 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 	if operation.body != nil {
 		var err error
 		if encodedBody, err = json.Marshal(operation.body); err != nil {
-			return fmt.Errorf("encode the request: %w", err)
+			return fmt.Errorf("couldn't encode the request: %w", err)
 		}
 	}
 	operationContext, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
 	wait := client.retryDelay
-	everSent := false
+	// One attempt that may have made the change is enough for doubt, whatever a
+	// later one is told.
+	inDoubt := false
 	for attempt := 1; ; attempt++ {
-		answer, sent, err := client.attempt(operationContext, operation, encodedBody)
-		everSent = everSent || sent
+		answer, mayHaveActed, err := client.attempt(operationContext, operation, encodedBody)
+		inDoubt = inDoubt || mayHaveActed
 		if err == nil {
 			if err := refusalIn(answer); err != nil {
 				return err
@@ -139,25 +144,39 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 		}
 		retryAfter, temporary := temporaryFailure(err)
 		if !temporary || !operation.repeatable || attempt == maximumAttempts || operationContext.Err() != nil {
-			return describeFailure(ctx, err, everSent)
+			return describeFailure(ctx, err, inDoubt)
 		}
 		if err := sleep(operationContext, min(max(wait, retryAfter), longestRetryWait)); err != nil {
-			return describeFailure(ctx, err, everSent)
+			return describeFailure(ctx, err, inDoubt)
 		}
 		wait *= 2
 	}
 }
 
-// attempt sends the request once. It reports whether the request reached the
-// server, which decides whether a failure leaves the outcome in doubt.
-func (client *Client) attempt(ctx context.Context, operation call, body []byte) (answer []byte, sent bool, err error) {
-	var wroteHeaders atomic.Bool // the hook can run at the same time as this function
-	trace := &httptrace.ClientTrace{WroteHeaders: func() { wroteHeaders.Store(true) }}
+// attempt sends the request and returns the answer. When it fails, it reports
+// whether the server may have acted on the request anyway.
+func (client *Client) attempt(
+	ctx context.Context, operation call, body []byte,
+) (answer []byte, mayHaveActed bool, err error) {
+	var timesSent atomic.Int32 // the hook can run at the same time as this function
+	trace := &httptrace.ClientTrace{WroteHeaders: func() { timesSent.Add(1) }}
+	answer, err = client.send(httptrace.WithClientTrace(ctx, trace), operation, body)
+	if err == nil {
+		return answer, false, nil
+	}
+	// net/http by itself resends a request that has an idempotency key when a
+	// connection that it was reusing breaks. The error is then only about the
+	// last time.
+	resent := timesSent.Load() > 1
+	return nil, resent || leavesDoubt(err, timesSent.Load() > 0), err
+}
+
+func (client *Client) send(ctx context.Context, operation call, body []byte) ([]byte, error) {
 	request, err := http.NewRequestWithContext(
-		httptrace.WithClientTrace(ctx, trace), operation.method, client.baseURL+operation.path, bytes.NewReader(body),
+		ctx, operation.method, client.baseURL+operation.path, bytes.NewReader(body),
 	)
 	if err != nil {
-		return nil, false, fmt.Errorf("build the request: %w", err)
+		return nil, fmt.Errorf("couldn't build the request: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", client.userAgent)
@@ -173,20 +192,20 @@ func (client *Client) attempt(ctx context.Context, operation call, body []byte) 
 
 	response, err := client.httpClient.Do(request)
 	if err != nil {
-		return nil, wroteHeaders.Load(), &transportError{cause: err}
+		return nil, &transportError{cause: err}
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer, err = io.ReadAll(io.LimitReader(response.Body, maximumResponseBytes+1))
+	answer, err := io.ReadAll(io.LimitReader(response.Body, maximumResponseBytes+1))
 	if err != nil {
-		return nil, true, &transportError{cause: err}
+		return nil, &transportError{cause: err}
 	}
 	if len(answer) > maximumResponseBytes {
-		return nil, true, errors.New("URnetwork sent an answer that is too large to read")
+		return nil, errors.New("URnetwork sent an answer that is too large to read")
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, true, newStatusError(response, answer)
+		return nil, newStatusError(response, answer)
 	}
-	return answer, true, nil
+	return answer, nil
 }
 
 // refusalIn returns the refusal that URnetwork can put in an otherwise
@@ -200,10 +219,9 @@ func refusalIn(answer []byte) error {
 	if err := json.Unmarshal(answer, &refused); err != nil || refused.Error == nil {
 		return nil // an answer that can't be read is reported when it is decoded
 	}
-	if refused.Error.Message == "" {
-		return &RefusalError{Message: "URnetwork refused the request without saying why"}
+	return &RefusalError{
+		Message: cmp.Or(tidyMessage(refused.Error.Message), "URnetwork refused the request without saying why"),
 	}
-	return &RefusalError{Message: refused.Error.Message}
 }
 
 func newStatusError(response *http.Response, body []byte) *StatusError {
@@ -211,7 +229,7 @@ func newStatusError(response *http.Response, body []byte) *StatusError {
 	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
 		statusError.RetryAfter = time.Duration(seconds) * time.Second
 	}
-	message := strings.Join(strings.Fields(string(body)), " ")
+	message := string(body)
 	// Failures are plain text, except those about an idempotency key, which are
 	// an IdempotencyRefusal.
 	var refusal struct {
@@ -222,14 +240,18 @@ func newStatusError(response *http.Response, body []byte) *StatusError {
 		statusError.Code = refusal.Code
 		message = refusal.Message
 	}
-	if strings.HasPrefix(message, "<") {
-		message = "" // a web page from something in between, not from the API
-	}
-	if runes := []rune(message); len(runes) > maximumErrorLength {
-		message = string(runes[:maximumErrorLength]) + "…"
-	}
-	statusError.Message = message
+	statusError.Message = tidyMessage(message)
 	return statusError
+}
+
+// tidyMessage makes one short line of a message from the server. A web page
+// comes from something in between, not from the API, and says nothing useful.
+func tidyMessage(message string) string {
+	message = strings.Join(strings.Fields(message), " ")
+	if strings.HasPrefix(message, "<") {
+		return ""
+	}
+	return text.Truncate(message, maximumErrorLength)
 }
 
 // temporaryFailure reports whether a failure can pass by itself, and how long
