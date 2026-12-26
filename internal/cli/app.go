@@ -1,0 +1,161 @@
+// Package cli is ur's command line: its commands, prompts and output.
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+
+	"charm.land/fang/v2"
+	"golang.org/x/term"
+
+	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/credentials"
+	"github.com/synmux/ur/internal/proxy"
+)
+
+const (
+	tokenVariable  = "UR_TOKEN"
+	apiURLVariable = "UR_API_URL"
+
+	exitFailure   = 1
+	exitCancelled = 130 // what shells report for a program that Ctrl-C ended
+)
+
+// App holds what the commands need from the outside world.
+type App struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	// Interactive says that a person is there to answer prompts.
+	Interactive bool
+	Prompter    Prompter
+	Store       *credentials.Store
+	// EnvironmentToken is used instead of the saved sign-in when it is set.
+	EnvironmentToken string
+	APIURL           string
+	APIOptions       []api.Option
+	Version          string
+	Now              func() time.Time
+}
+
+// NewApp connects an App to the terminal, the environment and the user's saved
+// sign-in.
+func NewApp(version string) (*App, error) {
+	directory, err := credentials.DefaultDirectory()
+	if err != nil {
+		return nil, err
+	}
+	apiURL := os.Getenv(apiURLVariable)
+	if apiURL == "" {
+		apiURL = api.DefaultBaseURL
+	}
+	return &App{
+		Stdin:  os.Stdin,
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
+		// Prompts are drawn on stderr, which leaves stdout for results.
+		Interactive:      term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())),
+		Prompter:         &terminalPrompter{input: os.Stdin, output: os.Stderr},
+		Store:            credentials.NewStore(directory),
+		EnvironmentToken: strings.TrimSpace(os.Getenv(tokenVariable)),
+		APIURL:           apiURL,
+		Version:          version,
+		Now:              time.Now,
+	}, nil
+}
+
+// Run runs one command line and returns the exit code.
+func (app *App) Run(ctx context.Context, arguments []string) int {
+	root := app.rootCommand()
+	root.SetArgs(arguments)
+	root.SetIn(app.Stdin)
+	root.SetOut(app.Stdout)
+	root.SetErr(app.Stderr)
+	options := []fang.Option{
+		fang.WithErrorHandler(app.printError),
+		fang.WithNotifySignal(os.Interrupt, syscall.SIGTERM),
+	}
+	if app.Version != "" {
+		options = append(options, fang.WithVersion(app.Version))
+	}
+	err := fang.Execute(ctx, root, options...)
+	switch {
+	case err == nil:
+		return 0
+	case isCancelled(err):
+		return exitCancelled
+	default:
+		return exitFailure
+	}
+}
+
+// anonymousClient returns a client for calls that need no sign-in.
+func (app *App) anonymousClient() (*api.Client, error) {
+	return api.New(app.APIURL, "", app.APIOptions...)
+}
+
+// signedInClient returns a client that acts for the user. It renews a saved
+// sign-in that is getting old.
+func (app *App) signedInClient(ctx context.Context) (*api.Client, error) {
+	if app.EnvironmentToken != "" {
+		return api.New(app.APIURL, app.EnvironmentToken, app.APIOptions...)
+	}
+	token, err := app.Store.Load()
+	if err != nil {
+		return nil, err
+	}
+	client, err := api.New(app.APIURL, token.Secret, app.APIOptions...)
+	if err != nil || !token.NeedsRenewal(app.Now()) {
+		return client, err
+	}
+	renewed, err := app.renew(ctx, client)
+	switch {
+	case err == nil:
+		return api.New(app.APIURL, renewed.Secret, app.APIOptions...)
+	case errors.Is(err, api.ErrSignInRejected), isCancelled(err):
+		return nil, err
+	case token.Expired(app.Now()):
+		return nil, fmt.Errorf("your sign-in has expired and couldn't be renewed: %w", err)
+	default:
+		// The old token still works, so the command can go ahead.
+		app.note("Warning: couldn't renew your sign-in, which works until %s: %v", formatDate(token.Expires), err)
+		return client, nil
+	}
+}
+
+func (app *App) renew(ctx context.Context, client *api.Client) (credentials.Token, error) {
+	secret, err := client.RenewToken(ctx)
+	if err != nil {
+		return credentials.Token{}, err
+	}
+	renewed, err := credentials.ParseToken(secret)
+	if err != nil {
+		return credentials.Token{}, fmt.Errorf("read the renewed sign-in: %w", err)
+	}
+	return renewed, app.Store.Save(renewed)
+}
+
+// listProxies returns the user's proxies with a client that can change them.
+func (app *App) listProxies(ctx context.Context) (*api.Client, []proxy.Proxy, error) {
+	client, err := app.signedInClient(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	records, err := client.ListProxies(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	proxies, err := proxy.FromRecords(records)
+	return client, proxies, err
+}
+
+// note writes a line about what is happening to stderr.
+func (app *App) note(format string, arguments ...any) {
+	_, _ = fmt.Fprintf(app.Stderr, format+"\n", arguments...)
+}

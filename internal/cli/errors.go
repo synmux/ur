@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"charm.land/fang/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/credentials"
+)
+
+// errCancelled means that the user backed out of a prompt.
+var errCancelled = errors.New("cancelled")
+
+func isCancelled(err error) bool {
+	return errors.Is(err, errCancelled) || errors.Is(err, context.Canceled)
+}
+
+// printError shows an error as one plain sentence, with what to do about it
+// where ur knows.
+func (app *App) printError(output io.Writer, _ fang.Styles, err error) {
+	message := app.explain(err)
+	if isCancelled(err) {
+		_, _ = lipgloss.Fprintln(output, message)
+		return
+	}
+	label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Red).Render("Error:")
+	_, _ = lipgloss.Fprintln(output, label, message)
+}
+
+func (app *App) explain(err error) string {
+	var unknownOutcome *unconfirmedChangeError
+	switch {
+	case errors.As(err, &unknownOutcome):
+		return sentences(err.Error())
+	case isCancelled(err):
+		return "Cancelled."
+	case errors.Is(err, credentials.ErrNotSignedIn):
+		return "You're not signed in. Run `ur login` first."
+	case errors.Is(err, api.ErrSignInRejected) && app.EnvironmentToken != "":
+		return "URnetwork didn't accept the token in " + tokenVariable + ". Replace it, or unset it to use your saved sign-in."
+	case errors.Is(err, api.ErrSignInRejected):
+		return "Your sign-in no longer works. Run `ur login` to sign in again."
+	}
+	return sentences(err.Error())
+}
+
+// sentences treats every line of a message as a sentence. An error that joins
+// several others has one on each line.
+func sentences(message string) string {
+	lines := strings.Split(strings.TrimSpace(message), "\n")
+	for index, line := range lines {
+		lines[index] = sentence(line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// sentence gives an error message a capital letter and a full stop.
+func sentence(message string) string {
+	message = strings.TrimSpace(message)
+	first, size := utf8.DecodeRuneInString(message)
+	if size == 0 {
+		return ""
+	}
+	message = string(unicode.ToUpper(first)) + message[size:]
+	if strings.ContainsRune(".!?", rune(message[len(message)-1])) {
+		return message
+	}
+	return message + "."
+}
+
+// unconfirmedChangeError is a change that URnetwork may or may not have made.
+type unconfirmedChangeError struct {
+	change string
+	cause  error
+}
+
+func (unconfirmed *unconfirmedChangeError) Error() string {
+	cause := strings.TrimRight(unconfirmed.cause.Error(), ".")
+	if isCancelled(unconfirmed.cause) {
+		cause = "you cancelled before URnetwork answered"
+	}
+	return "it isn't clear whether " + unconfirmed.change + ": " + cause + ". Check with `ur proxy list`"
+}
+
+func (unconfirmed *unconfirmedChangeError) Unwrap() error { return unconfirmed.cause }
+
+// confirmChange marks an error after which a change may have been made anyway.
+func confirmChange(err error, change string) error {
+	var unknownOutcome *api.UnknownOutcomeError
+	if errors.As(err, &unknownOutcome) {
+		return &unconfirmedChangeError{change: change, cause: err}
+	}
+	return err
+}
