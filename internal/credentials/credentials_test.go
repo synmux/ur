@@ -2,12 +2,15 @@ package credentials_test
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/credentials"
@@ -72,9 +75,9 @@ func TestStoreKeepsTheSignInPrivate(test *testing.T) {
 	if loaded, err := store.Load(); err != nil || loaded != second {
 		test.Errorf("Load = %+v, %v, want the last sign-in saved", loaded, err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil || len(entries) != 1 {
-		test.Errorf("the folder holds %d files, %v, want 1", len(entries), err)
+	leftovers, err := filepath.Glob(filepath.Join(directory, "credentials.json.*"))
+	if err != nil || len(leftovers) != 0 {
+		test.Errorf("saving left %q behind, %v", leftovers, err)
 	}
 	if runtime.GOOS != "windows" {
 		for path, want := range map[string]os.FileMode{store.Path(): 0o600, directory: 0o700} {
@@ -90,6 +93,74 @@ func TestStoreKeepsTheSignInPrivate(test *testing.T) {
 	for _, want := range []bool{true, false} {
 		if deleted, err := store.Delete(); err != nil || deleted != want {
 			test.Errorf("Delete = %v, %v, want %v", deleted, err, want)
+		}
+	}
+}
+
+func TestReplaceWaitsForOtherChanges(test *testing.T) {
+	directory := test.TempDir()
+	store := credentials.NewStore(directory)
+	old, renewed := parse(test, "urn_old"), parse(test, "urn_renewed")
+	if err := store.Save(old); err != nil {
+		test.Fatal(err)
+	}
+	// Another ur is in the middle of signing in.
+	otherLock := flock.New(filepath.Join(directory, "credentials.lock"))
+	if err := otherLock.Lock(); err != nil {
+		test.Fatal(err)
+	}
+	type outcome struct {
+		replaced bool
+		err      error
+	}
+	finished := make(chan outcome, 1)
+	go func() {
+		replaced, err := store.Replace(old, renewed)
+		finished <- outcome{replaced, err}
+	}()
+	select {
+	case early := <-finished:
+		test.Fatalf("Replace = %+v while another ur held the lock", early)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if err := os.WriteFile(store.Path(), []byte(`{"token":"urn_newer"}`), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if err := otherLock.Unlock(); err != nil {
+		test.Fatal(err)
+	}
+	if got := <-finished; got.replaced || got.err != nil {
+		test.Errorf("Replace = %+v, want nothing replaced", got)
+	}
+	if loaded, err := store.Load(); err != nil || loaded.Secret != "urn_newer" {
+		test.Errorf("the sign-in is now %q, %v, want the newer one", loaded.Secret, err)
+	}
+}
+
+func TestSigningOutWithoutASignInLeavesNoFolder(test *testing.T) {
+	directory := filepath.Join(test.TempDir(), "ur")
+	if deleted, err := credentials.NewStore(directory).Delete(); deleted || err != nil {
+		test.Errorf("Delete = %v, %v", deleted, err)
+	}
+	if _, err := os.Stat(directory); !errors.Is(err, fs.ErrNotExist) {
+		test.Errorf("Stat = %v, want no folder", err)
+	}
+}
+
+func TestStoreWithoutAHomeFolder(test *testing.T) {
+	if runtime.GOOS == "windows" {
+		test.Skip("the folder is chosen differently on Windows")
+	}
+	test.Setenv("HOME", "")
+	test.Setenv("XDG_CONFIG_HOME", "")
+	store := credentials.DefaultStore()
+	_, loadError := store.Load()
+	_, deleteError := store.Delete()
+	for action, err := range map[string]error{
+		"Load": loadError, "Save": store.Save(parse(test, "urn_example")), "Delete": deleteError,
+	} {
+		if err == nil || !strings.Contains(err.Error(), "home folder") {
+			test.Errorf("%s = %v, want it to say that there is no home folder", action, err)
 		}
 	}
 }
