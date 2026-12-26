@@ -69,6 +69,7 @@ type Server struct {
 	renewals  map[string]string
 	places    []api.Location
 	proxies   []api.ProxyRecord
+	removed   map[string]bool
 	answers   map[string]json.RawMessage
 	refusals  map[string]string
 	faults    map[string][]Fault
@@ -86,6 +87,7 @@ func NewServer(test testing.TB) *Server {
 		redeemed:  map[string]string{},
 		renewals:  map[string]string{},
 		places:    Places(),
+		removed:   map[string]bool{},
 		answers:   map[string]json.RawMessage{},
 		refusals:  map[string]string{},
 		faults:    map[string][]Fault{},
@@ -391,9 +393,14 @@ func (server *Server) removeProxy(response http.ResponseWriter, body json.RawMes
 	for index, record := range server.proxies {
 		if record.ClientID == arguments.ClientID {
 			server.proxies = append(server.proxies[:index:index], server.proxies[index+1:]...)
-			answer(response, struct{}{})
-			return
+			server.removed[record.ClientID] = true
 		}
+	}
+	// The real API keeps a removed proxy for a while, and removing it again
+	// succeeds.
+	if server.removed[arguments.ClientID] {
+		answer(response, struct{}{})
+		return
 	}
 	refuse(response, "Client does not exist.")
 }

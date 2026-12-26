@@ -145,16 +145,17 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 	}, nil
 }
 
-// RemoveProxy removes a hosted proxy for good. It is not retried, because a
-// second try would report a proxy that the first one removed as missing.
+// RemoveProxy removes a hosted proxy for good. URnetwork accepts a second
+// removal for about two days, so a try whose answer was lost can be repeated.
 func (client *Client) RemoveProxy(ctx context.Context, clientID string) error {
 	var answer struct {
 		Error *answerError `json:"error"`
 	}
 	err := client.do(ctx, call{
-		method: http.MethodPost,
-		path:   "/network/remove-client",
-		body:   map[string]string{"client_id": clientID},
+		method:     http.MethodPost,
+		path:       "/network/remove-client",
+		body:       map[string]string{"client_id": clientID},
+		repeatable: true,
 	}, &answer)
 	if err != nil {
 		return err
