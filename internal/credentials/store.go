@@ -104,10 +104,16 @@ func (store *Store) Save(token Token) error {
 	return store.whileLocked(func() error { return store.write(token) })
 }
 
-// Prepare reports what would stop Save, as far as that can be told beforehand.
-// An auth code works only once, so it is worth checking before using one.
+// Prepare reports what would stop Save. An auth code works only once, so it is
+// worth checking before using one.
 func (store *Store) Prepare() error {
-	return store.whileLocked(func() error { return nil })
+	return store.whileLocked(func() error {
+		trial, err := os.CreateTemp(store.directory, fileName+".*")
+		if err != nil {
+			return fmt.Errorf("couldn't save a sign-in: %w", err)
+		}
+		return errors.Join(trial.Close(), os.Remove(trial.Name()))
+	})
 }
 
 // whileLocked makes a change to the saved sign-in while no other ur can.
