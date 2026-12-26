@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,9 +43,9 @@ func TestNewChecksTheAddress(test *testing.T) {
 }
 
 func TestAddressCanHaveAPath(test *testing.T) {
-	var asked []string
+	asked := make(chan string, 1)
 	gateway := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		asked = append(asked, request.URL.Path)
+		asked <- request.URL.Path
 		_, _ = response.Write([]byte(`{"locations":[]}`))
 	}))
 	defer gateway.Close()
@@ -58,10 +57,9 @@ func TestAddressCanHaveAPath(test *testing.T) {
 		if _, err := client.Countries(context.Background()); err != nil {
 			test.Fatal(err)
 		}
-	}
-	want := "/api" + apitest.PathCountries
-	if !slices.Equal(asked, []string{want, want, want}) {
-		test.Errorf("asked for %q, want %q every time", asked, want)
+		if got, want := <-asked, "/api"+apitest.PathCountries; got != want {
+			test.Errorf("with %q at the end, asked for %q, want %q", ending, got, want)
+		}
 	}
 }
 
@@ -257,10 +255,15 @@ func TestALaterAnswerDoesNotEndTheDoubt(test *testing.T) {
 			http.StatusUnauthorized:    api.ErrSignInRejected.Error(),
 			http.StatusForbidden:       "Not here.",
 			http.StatusTooManyRequests: "Not here.",
+			http.StatusOK:              "Not here.",
 		} {
 			// The first request opens a connection and the later ones reuse it.
 			// net/http resends those by itself when the connection breaks.
-			server.Fail(apitest.PathCreateProxy, first, apitest.Fault{Status: status, Body: "Not here."})
+			body := "Not here."
+			if status == http.StatusOK {
+				body = `{"error":{"message":"Not here."}}`
+			}
+			server.Fail(apitest.PathCreateProxy, first, apitest.Fault{Status: status, Body: body})
 			_, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "one"})
 			var unknown *api.UnknownOutcomeError
 			if !errors.As(err, &unknown) || !strings.Contains(err.Error(), message) {

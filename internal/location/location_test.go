@@ -109,14 +109,14 @@ func TestResolveSuggestsNearMisses(test *testing.T) {
 	}
 }
 
-func TestTwoByteLetterIsNotACountryCode(test *testing.T) {
+func TestOnlyTwoLettersAreACountryCode(test *testing.T) {
 	finder := &countingFinder{}
-	for _, query := range []string{"ж", "12"} {
+	for _, query := range []string{"ж", "12", "ß", "ﬁ"} {
 		_, _ = location.Resolve(context.Background(), finder, query)
 		_, _ = location.Search(context.Background(), finder, query)
 	}
-	if finder.searches != 4 || finder.lists != 0 {
-		test.Errorf("searched %d times and listed countries %d times, want 4 and 0", finder.searches, finder.lists)
+	if finder.searches != 8 || finder.lists != 0 {
+		test.Errorf("searched %d times and listed countries %d times, want 8 and 0", finder.searches, finder.lists)
 	}
 }
 

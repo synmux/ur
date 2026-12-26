@@ -78,6 +78,13 @@ func describeFailure(callerContext context.Context, err error, inDoubt bool) err
 	case errors.As(err, &statusError) && statusError.StatusCode == http.StatusUnauthorized:
 		err = ErrSignInRejected
 	}
+	return withDoubt(err, inDoubt)
+}
+
+// withDoubt marks an error after which a change may have been made anyway. The
+// API normally answers a repeated request like the first one, but not when it
+// couldn't keep that answer, so even a refusal can leave doubt.
+func withDoubt(err error, inDoubt bool) error {
 	if inDoubt {
 		return &UnknownOutcomeError{Cause: err}
 	}

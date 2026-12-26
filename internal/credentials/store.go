@@ -31,6 +31,7 @@ type Store struct {
 	directory string
 	// unavailable says why there is no directory to keep the sign-in in.
 	unavailable error
+	lockWait    time.Duration
 }
 
 type savedCredentials struct {
@@ -39,13 +40,17 @@ type savedCredentials struct {
 
 // NewStore returns a store in the given directory, which it creates on the
 // first save.
-func NewStore(directory string) *Store { return &Store{directory: directory} }
+func NewStore(directory string) *Store {
+	return &Store{directory: directory, lockWait: longestLockWait}
+}
 
 // DefaultStore returns the store in DefaultDirectory. Not every command needs a
 // sign-in, so a missing directory is reported when the store is first used.
 func DefaultStore() *Store {
 	directory, err := DefaultDirectory()
-	return &Store{directory: directory, unavailable: err}
+	store := NewStore(directory)
+	store.unavailable = err
+	return store
 }
 
 // DefaultDirectory is where ur keeps its files: $XDG_CONFIG_HOME/ur or
@@ -99,6 +104,12 @@ func (store *Store) Save(token Token) error {
 	return store.whileLocked(func() error { return store.write(token) })
 }
 
+// Prepare reports what would stop Save, as far as that can be told beforehand.
+// An auth code works only once, so it is worth checking before using one.
+func (store *Store) Prepare() error {
+	return store.whileLocked(func() error { return nil })
+}
+
 // whileLocked makes a change to the saved sign-in while no other ur can.
 func (store *Store) whileLocked(change func() error) error {
 	if store.unavailable != nil {
@@ -107,7 +118,7 @@ func (store *Store) whileLocked(change func() error) error {
 	if err := os.MkdirAll(store.directory, directoryMode); err != nil {
 		return fmt.Errorf("couldn't create the settings folder: %w", err)
 	}
-	waiting, cancel := context.WithTimeout(context.Background(), longestLockWait)
+	waiting, cancel := context.WithTimeout(context.Background(), store.lockWait)
 	defer cancel()
 	lock := flock.New(filepath.Join(store.directory, lockName), flock.SetPermissions(credentialsMode))
 	if _, err := lock.TryLockContext(waiting, lockRetryDelay); errors.Is(err, context.DeadlineExceeded) {

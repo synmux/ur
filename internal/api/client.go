@@ -139,7 +139,7 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 		inDoubt = inDoubt || mayHaveActed
 		if err == nil {
 			if err := refusalIn(answer); err != nil {
-				return err
+				return withDoubt(err, inDoubt)
 			}
 			if err := json.Unmarshal(answer, result); err != nil {
 				return &UnknownOutcomeError{Cause: fmt.Errorf("URnetwork sent an answer that ur can't read: %w", err)}
@@ -157,22 +157,19 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 	}
 }
 
-// attempt sends the request and returns the answer. When it fails, it reports
-// whether the server may have acted on the request anyway.
+// attempt sends the request and returns the answer. It also reports whether the
+// server may have acted on the request without this answer saying so.
 func (client *Client) attempt(
 	ctx context.Context, operation call, body []byte,
 ) (answer []byte, mayHaveActed bool, err error) {
 	var timesSent atomic.Int32 // the hook can run at the same time as this function
 	trace := &httptrace.ClientTrace{WroteHeaders: func() { timesSent.Add(1) }}
 	answer, err = client.send(httptrace.WithClientTrace(ctx, trace), operation, body)
-	if err == nil {
-		return answer, false, nil
-	}
 	// net/http by itself resends a request that has an idempotency key when a
-	// connection that it was reusing breaks. The error is then only about the
+	// connection that it was reusing breaks. The answer is then only about the
 	// last time.
 	resent := timesSent.Load() > 1
-	return nil, resent || leavesDoubt(err, timesSent.Load() > 0), err
+	return answer, resent || leavesDoubt(err, timesSent.Load() > 0), err
 }
 
 func (client *Client) send(ctx context.Context, operation call, body []byte) ([]byte, error) {
