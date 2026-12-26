@@ -208,22 +208,20 @@ func TestUnreachableServerLeavesNoDoubt(test *testing.T) {
 	}
 }
 
-func TestRemoveProxyIsNotRepeated(test *testing.T) {
+func TestRemoveProxySurvivesALostAnswer(test *testing.T) {
 	server := apitest.NewServer(test)
 	client := newClient(test, server)
 	record := server.AddProxy("one", "", time.Now())
 	server.Fail(apitest.PathRemoveProxy, apitest.Fault{Drop: true, AfterActing: true})
-	err := client.RemoveProxy(context.Background(), record.ClientID)
-	var unknown *api.UnknownOutcomeError
-	if !errors.As(err, &unknown) {
-		test.Errorf("error = %v, want an unknown outcome", err)
+	if err := client.RemoveProxy(context.Background(), record.ClientID); err != nil {
+		test.Fatal(err)
 	}
-	if sent := len(server.Requests(apitest.PathRemoveProxy)); sent != 1 {
-		test.Errorf("sent %d requests, want 1", sent)
+	if sent := len(server.Requests(apitest.PathRemoveProxy)); sent != 2 || len(server.Proxies()) != 0 {
+		test.Errorf("sent %d requests and left %d proxies, want 2 and none", sent, len(server.Proxies()))
 	}
 	var refusal *api.RefusalError
-	if err := client.RemoveProxy(context.Background(), record.ClientID); !errors.As(err, &refusal) {
-		test.Errorf("second removal = %v, want a refusal", err)
+	if err := client.RemoveProxy(context.Background(), "unknown"); !errors.As(err, &refusal) {
+		test.Errorf("removing an unknown proxy = %v, want a refusal", err)
 	}
 }
 

@@ -508,10 +508,11 @@ func TestRemove(test *testing.T) {
 		}
 		expect(test, fixture, "one", "three")
 	})
-	test.Run("stops when the answer is lost", func(test *testing.T) {
+	test.Run("stops when no answer comes", func(test *testing.T) {
 		fixture := newSignedInFixture(test)
 		addThree(fixture)
-		fixture.server.Fail(apitest.PathRemoveProxy, apitest.Fault{Drop: true, AfterActing: true})
+		lost := apitest.Fault{Drop: true, AfterActing: true}
+		fixture.server.Fail(apitest.PathRemoveProxy, lost, lost, lost)
 		fixture.mustFail(`It isn't clear whether the proxy "one" was removed`, "proxy", "remove", "one", "two", "--yes")
 		expect(test, fixture, "two", "three")
 	})

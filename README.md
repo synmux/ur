@@ -41,6 +41,8 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 
 Leave out a place or a name and `ur` lets you pick from a list.
 
+A proxy keeps working until you remove it, but URnetwork retires one that nobody uses for 30 days.
+
 ### Places
 
 A place can be a country, a country code, a region or a city: `germany`, `de`, `bavaria`, `new york`. Add the surroundings when several places share a name, as in `"georgia, us"`. Use `best` to let URnetwork choose.

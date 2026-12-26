@@ -49,10 +49,11 @@ trunk check
 The specification is at <https://ur.io/openapi.yml>. These points are easy to get wrong:
 
 - A refusal is an HTTP 200 with an `error` object. Other failures are plain text.
-- `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, so it isn't retried.
+- `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
 - `/network/proxies` doesn't return a proxy's location. `ur` stores `ur: <place>` in `device_spec` when it creates one. The database allows 64 characters there and 256 in `description`, and more than that is a 500.
 - `https_proxy_url` usually has the token in its host name. `socks_proxy_url` never has it, and is empty when the plan leaves SOCKS out. `internal/proxy` adds what is missing.
 - Location search is fuzzy, unsorted, and returns the surroundings of each match.
+- URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 
 `UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine.

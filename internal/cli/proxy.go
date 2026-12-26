@@ -54,7 +54,8 @@ func (app *App) proxyCreateCommand() *cobra.Command {
 		Short:   "Make a proxy and print its URLs",
 		Long: "Make a proxy in a country, region or city, and print its URLs.\n\n" +
 			"Leave the location out to pick a country from a list, or use `best` to let URnetwork choose. " +
-			"Anyone who has a proxy's URL can use the proxy, so treat it like a password.",
+			"Anyone who has a proxy's URL can use the proxy, so treat it like a password.\n\n" +
+			"URnetwork retires a proxy that nobody uses for 30 days.",
 		Example: "ur proxy create germany\nur proxy create new york --name work\nur proxy create \"atlanta, georgia\"\nur proxy create best",
 		RunE: func(command *cobra.Command, arguments []string) error {
 			if command.Flags().Changed("name") {
