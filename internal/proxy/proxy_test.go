@@ -24,6 +24,16 @@ func TestFromRecordURLs(test *testing.T) {
 			private: "https://AbC:@proxy.example:8443",
 			socks:   "socks5h://AbC:x@proxy.example:1080",
 		},
+		"token with a full stop in the host name": {
+			access:  api.ProxyAccess{Token: "Ab.C", HTTPSURL: "https://ab.c.proxy.example:8443"},
+			http:    "https://ab.c.proxy.example:8443",
+			private: "https://Ab.C:@proxy.example:8443",
+		},
+		"host name that only starts like the token": {
+			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abcd.proxy.example:8443"},
+			http:    "https://AbC:@abcd.proxy.example:8443",
+			private: "https://AbC:@abcd.proxy.example:8443",
+		},
 		"token sent apart": {
 			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://proxy.example:8443"},
 			http:    "https://AbC:@proxy.example:8443",

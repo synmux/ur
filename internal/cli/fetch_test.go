@@ -424,6 +424,9 @@ func TestFetchNeverShowsTheProxysToken(test *testing.T) {
 	if exitCode != 1 || !strings.HasSuffix(stderr, "Error: Couldn't connect to the proxy: lookup the proxy for the proxy: no route.\n") {
 		test.Errorf("exit %d, stderr = %q", exitCode, stderr)
 	}
+	if strings.Contains(strings.ToLower(stderr), strings.ToLower(token)) {
+		test.Errorf("stderr shows the token: %q", stderr)
+	}
 }
 
 func TestCancelledFetch(test *testing.T) {

@@ -148,11 +148,12 @@ func withToken(address, token, password string, wanted tokenPlace) (string, erro
 	if token == "" {
 		return "", fmt.Errorf("URnetwork sent no access token")
 	}
-	if start, rest, _ := strings.Cut(parsedAddress.Host, "."); strings.EqualFold(start, token) {
+	start := token + "."
+	if host := parsedAddress.Host; len(host) > len(start) && strings.EqualFold(host[:len(start)], start) {
 		if wanted == tokenAnywhere {
 			return address, nil
 		}
-		parsedAddress.Host = rest
+		parsedAddress.Host = host[len(start):]
 	}
 	parsedAddress.User = url.UserPassword(token, password)
 	return parsedAddress.String(), nil
