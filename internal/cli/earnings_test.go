@@ -61,6 +61,16 @@ func localDate(year int, month time.Month, date int) string {
 	return time.Date(year, month, date, 12, 0, 0, 0, time.UTC).Local().Format("2 Jan 2006")
 }
 
+// localTime has the date only when that isn't the date of earningsNow, which
+// depends on the time zone that the tests run in.
+func localTime(moment time.Time) string {
+	moment = moment.Local()
+	if moment.YearDay() == earningsNow.Local().YearDay() {
+		return moment.Format("15:04:05")
+	}
+	return moment.Format("2 Jan 15:04:05")
+}
+
 const deviceTable = `
 DEVICE    STATUS                SHARED (24 H)  CONNECTED (24 H)  OFFERED (1 H)
 Attic     sharing               2.50 GiB       24.0 h            42 times
@@ -70,7 +80,7 @@ phone-id  not connected         0 B            0.0 h             unknown
 
 func weekTable() string {
 	return "SETTLEMENT   DATA SHARED  EARNED\n" +
-		localDate(2027, 1, 8) + "   3.00 GiB     still counting, up to " + earningsNow.Add(-3*time.Hour).Local().Format(time.TimeOnly) + "\n" +
+		localDate(2027, 1, 8) + "   3.00 GiB     still counting, up to " + localTime(earningsNow.Add(-3*time.Hour)) + "\n" +
 		localDate(2027, 1, 1) + "   80.00 GiB    not settled yet\n" +
 		localDate(2026, 12, 25) + "  75.00 GiB    1.2345 SN25α\n" +
 		localDate(2026, 12, 18) + "  0 B          nothing\n" +
@@ -246,7 +256,7 @@ func TestEarningsOfManyDevices(test *testing.T) {
 		test.Errorf("want the 20 busiest devices, got:\n%s", stdout)
 	}
 	want := "The list leaves out 5 devices. `ur earnings --json` has them all.\n" +
-		"URnetwork last looked at your devices at " + old.Local().Format(time.TimeOnly) + ".\n"
+		"URnetwork last looked at your devices at " + localTime(old) + ".\n"
 	if stderr != want {
 		test.Errorf("stderr is %q, want %q", stderr, want)
 	}

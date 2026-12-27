@@ -203,7 +203,7 @@ Shed    limited by URnetwork  256.00 MiB     12.5 h            1 time
 
 ### Scripts
 
-- `--json` works on `account`, `locations`, `proxy create`, `proxy list` and `proxy url`.
+- `--json` works on `account`, `earnings`, `locations`, `proxy create`, `proxy list` and `proxy url`.
 - Results go to standard output. Everything else goes to standard error.
 - Send an auth code or API key to `ur login` on standard input, or set `UR_TOKEN` to an API key to skip signing in.
 - The exit code is 0 for success, 1 for a failure and 130 if you cancel.
