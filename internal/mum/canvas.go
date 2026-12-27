@@ -76,6 +76,9 @@ func (drawn *canvas) paint(column, pixelRow int, shade colour) {
 	if target == nil {
 		return
 	}
+	if target.glyph == fullBlock {
+		target.paper, target.hasPaper = target.ink, true // for the other half
+	}
 	isUpper := pixelRow%2 == 0
 	switch {
 	case isUpper && target.glyph == lowerHalf:

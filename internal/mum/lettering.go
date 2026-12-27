@@ -164,7 +164,7 @@ func (font *lettering) pose(scale int, isMirrored bool) *pose {
 }
 
 // mirrorPairs are characters that look like each other in a mirror.
-const mirrorPairs = `/\()[]{}<>bdqp▐▌╔╗╚╝`
+const mirrorPairs = "/\\()[]{}<>bdqp`'▐▌╔╗╚╝"
 
 func mirrored(glyph rune) rune {
 	pairs := []rune(mirrorPairs)

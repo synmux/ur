@@ -89,13 +89,14 @@ func (show *show) moveCards(seconds float64) {
 }
 
 const (
-	logoWidth       = len(logoText) + 4
-	logoHeight      = 3
-	logoColumnSpeed = 17
-	logoRowSpeed    = 5.5
+	logoWidth         = len(logoText) + 4
+	logoHeight        = 3
+	logoColumnSpeed   = 17
+	usualLogoRowSpeed = 5.5
 	// It heads for a corner this often. Waiting for it to happen by itself
 	// would take too long.
 	bouncesToCorner = 6
+	cornerReach     = 0.5 // rows, because it is drawn in whole ones
 	cornerPrize     = 1000
 	cornerBursts    = 7
 )
@@ -112,10 +113,16 @@ func (show *show) logoRoom() vector {
 	return vector{float64(show.width - logoWidth), float64(show.height - logoHeight - topRows - bottomRows)}
 }
 
+// logoRowSpeed varies, or a logo would go from corner to corner for ever in
+// some sizes of terminal.
+func (show *show) logoRowSpeed() float64 {
+	return usualLogoRowSpeed * (0.75 + 0.5*show.random.Float64())
+}
+
 // addLogo starts from another corner each time.
 func (show *show) addLogo() {
 	room, count := show.logoRoom(), len(show.logos)
-	added := logo{speed: vector{logoColumnSpeed, logoRowSpeed}, turn: float64(count) * 0.21, bounces: count}
+	added := logo{speed: vector{logoColumnSpeed, show.logoRowSpeed()}, turn: float64(count) * 0.21, bounces: count}
 	if count%2 == 1 {
 		added.at.column, added.speed.column = room.column, -added.speed.column
 	}
@@ -146,13 +153,12 @@ func (show *show) moveLogo(bouncing *logo, seconds float64) {
 	bouncing.speed.column = -bouncing.speed.column
 	bouncing.turn += 0.29
 	bouncing.bounces++
-	if bouncing.isAiming {
+	switch isInCorner := min(bouncing.at.row, room.row-bouncing.at.row) < cornerReach; {
+	case isInCorner:
 		bouncing.isAiming = false
-		bouncing.speed.row = math.Copysign(logoRowSpeed, room.row/2-bouncing.at.row)
+		bouncing.speed.row = math.Copysign(show.logoRowSpeed(), room.row/2-bouncing.at.row)
 		show.celebrateCorner()
-		return
-	}
-	if bouncing.bounces%bouncesToCorner == 0 {
+	case bouncing.isAiming || bouncing.bounces%bouncesToCorner == 0: // it misses after a resize
 		target := 0.0
 		if bouncing.at.row < room.row/2 {
 			target = room.row
@@ -193,21 +199,19 @@ func (show *show) answer(what string) {
 			break
 		}
 	}
-	text := []rune(what + "? no u")
+	said := bubble{text: what + "? no u"}
+	if !show.isTiny() {
+		spareColumns := show.width - len([]rune(said.text)) - 4
+		spareRows := show.height - bubbleHeight - topRows - bottomRows
+		if spareColumns < 0 || spareRows < 0 {
+			return
+		}
+		said.column, said.row = show.random.IntN(spareColumns+1), topRows+show.random.IntN(spareRows+1)
+	}
 	if len(show.bubbles) >= mostBubbles {
 		show.bubbles = show.bubbles[1:]
 	}
-	if show.isTiny() {
-		show.bubbles = append(show.bubbles, bubble{text: string(text)})
-		return
-	}
-	spare := vector{float64(show.width - len(text) - 4), float64(show.height - bubbleHeight - topRows - bottomRows)}
-	if spare.column < 0 || spare.row < 0 {
-		return
-	}
-	show.bubbles = append(show.bubbles, bubble{
-		column: show.random.IntN(int(spare.column) + 1), row: topRows + show.random.IntN(int(spare.row)+1), text: string(text),
-	})
+	show.bubbles = append(show.bubbles, said)
 }
 
 func (show *show) moveBubbles(seconds float64) {

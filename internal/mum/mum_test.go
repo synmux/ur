@@ -37,7 +37,9 @@ func TestEverySizeIsFilled(test *testing.T) {
 				show.hasColours = hasColours
 				for _, clock := range []float64{0, 1.5, 2.25, 2.8, 5, 9, 16.8, 20} {
 					show.advanceTo(clock)
-					show.press("x", "x")
+					if show.hasBegun() { // a key would end the opening
+						show.press("x", "x")
+					}
 					show.point(width/2, height/2)
 					show.click(width-1, height-1)
 					drawn := show.draw().String()
@@ -54,6 +56,32 @@ func TestEverySizeIsFilled(test *testing.T) {
 						}
 					}
 				}
+			}
+		}
+	}
+}
+
+// Each half of a cell keeps its colour until something else is painted there,
+// whatever the cell showed before.
+func TestHalvesOfACell(test *testing.T) {
+	const upper, lower = 0, 1
+	for before, want := range map[rune][2]colour{
+		fullBlock: {failureRed, failureRed}, upperHalf: {failureRed, black}, lowerHalf: {black, failureRed},
+	} {
+		for _, painted := range [][]int{{upper}, {lower}, {upper, lower}, {lower, upper}} {
+			drawn, wanted := newCanvas(1, 1), want
+			*drawn.at(0, 0) = cell{glyph: before, ink: failureRed, paper: black, hasPaper: true}
+			for _, half := range painted {
+				drawn.paint(0, half, white)
+				wanted[half] = white
+			}
+			shown := *drawn.at(0, 0)
+			got := [2]colour{shown.ink, shown.paper}
+			if shown.glyph == lowerHalf {
+				got = [2]colour{shown.paper, shown.ink}
+			}
+			if got != wanted || !shown.hasPaper || shown.glyph != upperHalf && shown.glyph != lowerHalf {
+				test.Errorf("after painting %v on %q, the cell is %q with %v, want %v", painted, before, shown.glyph, got, wanted)
 			}
 		}
 	}
@@ -123,6 +151,9 @@ func TestLetterings(test *testing.T) {
 				}
 			}
 		}
+	}
+	if got := string([]rune{mirrored('`'), mirrored('/'), mirrored('b'), mirrored('█')}); got != `'\d█` {
+		test.Errorf("a mirror shows %q", got)
 	}
 	for _, glyph := range mirrorPairs + "no u█" {
 		if again := mirrored(mirrored(glyph)); again != glyph {
@@ -197,6 +228,19 @@ func TestEveryKeyIsAnswered(test *testing.T) {
 	}
 }
 
+func TestAnAnswerWithoutRoomReplacesNothing(test *testing.T) {
+	show := newTestShow(fewestColumns, fewestRows)
+	show.advanceTo(4)
+	for range mostBubbles {
+		show.press("x", "x")
+	}
+	before := slices.Clone(show.bubbles)
+	show.press("ctrl+shift+alt+pgdown", "")
+	if !slices.Equal(before, show.bubbles) {
+		test.Errorf("the answers were %v, and now they are %v", before, show.bubbles)
+	}
+}
+
 func TestSmallTerminalsAnswerToo(test *testing.T) {
 	show := newTestShow(fewestColumns-1, fewestRows-1)
 	show.advanceTo(4)
@@ -258,6 +302,45 @@ func TestLogoHitsTheCorner(test *testing.T) {
 		}) {
 			test.Errorf("%dx%d: no logo is in a corner after %.0f s: %v", size.width, size.height, show.clock, show.logos)
 		}
+	}
+}
+
+// Every corner counts, also when the logo wasn't aiming for it, and nothing else
+// does, also when the terminal changes while it is on its way.
+func TestOnlyCornersAreCelebrated(test *testing.T) {
+	sizes := []struct{ width, height int }{{80, 24}, {100, 34}, {40, 12}, {120, 41}, {32, 12}}
+	show := newTestShow(sizes[0].width, sizes[0].height)
+	show.addLogo()
+	bouncing := &show.logos[0]
+	var aimed, lucky, missed int
+	for range 50_000 {
+		if show.random.IntN(200) == 0 {
+			size := sizes[show.random.IntN(len(sizes))]
+			show.resize(size.width, size.height)
+		}
+		wasAiming, bounces, comebacks := bouncing.isAiming, bouncing.bounces, show.comebacks
+		show.moveLogo(bouncing, testStep)
+		show.rockets = nil
+
+		shownRow, lastRow := math.Round(bouncing.at.row), show.logoRoom().row
+		isInCorner := bouncing.bounces > bounces && (shownRow == 0 || shownRow == lastRow)
+		if isCelebrated := show.comebacks > comebacks; isCelebrated != isInCorner {
+			test.Fatalf("%dx%d: at %v of %v, celebrated is %t", show.width, show.height, bouncing.at, show.logoRoom(), isCelebrated)
+		}
+		switch {
+		case isInCorner && wasAiming:
+			aimed++
+		case isInCorner:
+			lucky++
+		case wasAiming && bouncing.bounces > bounces:
+			missed++
+			if !bouncing.isAiming {
+				test.Fatal("it gives up after a miss")
+			}
+		}
+	}
+	if aimed == 0 || lucky == 0 || missed == 0 {
+		test.Errorf("this tested %d corners that it aimed for, %d others and %d misses", aimed, lucky, missed)
 	}
 }
 
