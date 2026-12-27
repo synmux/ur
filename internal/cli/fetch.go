@@ -47,7 +47,7 @@ func (app *App) fetchCommand() *cobra.Command {
 			"That needs a Pro plan, and fails if the place has no such connection.\n\n" +
 			"With --out, a file that is already there is only replaced once the whole page has arrived. " +
 			"Only the page goes to standard output. Everything else goes to standard error.\n\n" +
-			"If the website answers with an error, such as 404, ur prints its page, saves nothing and exits with 1.",
+			"If the website answers with an error, such as 404, ur exits with 1. It still prints the page that came with the error, but --out doesn't save it.",
 		Example: "ur fetch example.com\nur fetch https://example.com/photo.jpg --out photo.jpg\n" +
 			"ur fetch example.com --location \"new york\"\nur fetch example.com --location japan --residential",
 		Args: func(_ *cobra.Command, arguments []string) error {

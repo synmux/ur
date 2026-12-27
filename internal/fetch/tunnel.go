@@ -205,6 +205,7 @@ func (tunnel *tunneller) failure(callerContext, limited context.Context, what st
 
 // redact makes one short line of a message and takes the proxy's token out.
 func (tunnel *tunneller) redact(message string) string {
-	message = tunnel.secrets.ReplaceAllString(message, hiddenProxy)
-	return text.Truncate(strings.Join(strings.Fields(text.Printable(message)), " "), maximumMessageLength)
+	// Cleaning the message can put a token together, so that comes first.
+	message = strings.Join(strings.Fields(text.Printable(message)), " ")
+	return text.Truncate(tunnel.secrets.ReplaceAllString(message, hiddenProxy), maximumMessageLength)
 }

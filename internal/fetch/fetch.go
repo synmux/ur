@@ -20,6 +20,10 @@ const (
 	// The proxy closes a connection that is quiet for 30 seconds, so a longer
 	// silence means that the end of it got lost on the way.
 	longestSilence = time.Minute
+	// How much of the page that comes with a redirect to wait for, and how long.
+	// Nobody sees it, but a connection can only be used again after all of it.
+	redirectPageBytes   = 2 << 10
+	longestRedirectPage = time.Second
 	// Some websites, such as Wikipedia, refuse the name that Go gives. This one
 	// only says that a program is asking, because a name of ur's own would tell
 	// every website that the visitor uses URnetwork.
@@ -83,7 +87,7 @@ func New(proxyURL string, options ...Option) (*Client, error) {
 		longestSilence: configured.longestSilence,
 		httpClient: &http.Client{
 			CheckRedirect: checkRedirect,
-			Transport: &http.Transport{
+			Transport: &redirectSkipper{&http.Transport{
 				// Every connection goes through the tunnel, so nothing can reach
 				// a website from the user's own address.
 				DialContext:       tunnel.DialContext,
@@ -94,9 +98,39 @@ func New(proxyURL string, options ...Option) (*Client, error) {
 				DisableCompression:    true,
 				TLSHandshakeTimeout:   handshakeTimeout,
 				ResponseHeaderTimeout: configured.longestSilence,
-			},
+			}},
 		},
 	}, nil
+}
+
+// redirectSkipper finishes with the page that comes with a redirect before
+// net/http sees it. net/http would wait for the start of that page, however long
+// it takes.
+type redirectSkipper struct{ transport http.RoundTripper }
+
+// RoundTrip sends one request.
+func (skipper *redirectSkipper) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := skipper.transport.RoundTrip(request)
+	if err != nil || !isRedirect(response) {
+		return response, err
+	}
+	page := response.Body
+	response.Body = http.NoBody
+	enough := time.AfterFunc(longestRedirectPage, func() { _ = page.Close() })
+	defer enough.Stop()
+	_, _ = io.CopyN(io.Discard, page, redirectPageBytes) // without all of it, the next request makes a connection
+	_ = page.Close()
+	return response, nil
+}
+
+// isRedirect reports whether net/http follows an answer to another address. A
+// redirect to nowhere is an ordinary page.
+func isRedirect(response *http.Response) bool {
+	switch response.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return response.Header.Get("Location") != ""
+	}
+	return false
 }
 
 // describedError is an error that needs nothing added to it.

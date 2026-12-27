@@ -140,6 +140,48 @@ func TestRedirects(test *testing.T) {
 	}
 }
 
+func TestRedirectsWithAPageThatNeverEnds(test *testing.T) {
+	network := fetchtest.New(test)
+	network.AddSite("final.example", write("arrived"))
+	network.AddSite("start.example", func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Location", "https://final.example/")
+		response.WriteHeader(http.StatusFound)
+		_, _ = io.WriteString(response, "part")
+		_ = http.NewResponseController(response).Flush()
+		<-request.Context().Done()
+	})
+	network.AddSite("nowhere.example", func(response http.ResponseWriter, _ *http.Request) {
+		response.WriteHeader(http.StatusFound) // without a Location, so this page is the answer
+		_, _ = io.WriteString(response, "lost")
+	})
+	ctx, cancel := context.WithTimeout(test.Context(), 10*time.Second)
+	defer cancel()
+	client := newClient(test, network, hostProxy)
+	for address, want := range map[string]string{
+		"https://start.example/": "arrived", "http://start.example/": "arrived",
+		"https://nowhere.example/": "lost", "http://nowhere.example/": "lost",
+	} {
+		if contents, _, err := get(ctx, client, address); err != nil || contents != want {
+			test.Errorf("%s gave %q, %v, want %q", address, contents, err, want)
+		}
+	}
+}
+
+func TestRedirectsUseTheSameConnection(test *testing.T) {
+	network := fetchtest.New(test)
+	network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/start" {
+			http.Redirect(response, request, "/end", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(response, "arrived")
+	})
+	contents, _, err := get(test.Context(), newClient(test, network, hostProxy), "http://site.example/start")
+	if tunnels := network.Tunnels(); err != nil || contents != "arrived" || len(tunnels) != 1 {
+		test.Errorf("the page is %q, %v, over %d connections, want 1", contents, err, len(tunnels))
+	}
+}
+
 func TestLocalAddressesNeverReachTheProxy(test *testing.T) {
 	network := fetchtest.New(test)
 	client := newClient(test, network, hostProxy)
@@ -253,6 +295,13 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 			address: "http://site.example/",
 			want:    "the website at site.example took too long to answer",
 		},
+		"silence before an encrypted answer": { // which comes over HTTP/2
+			prepare: func(network *fetchtest.Network, _ string) {
+				network.AddSite("site.example", func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() })
+			},
+			address: "https://site.example/",
+			want:    "the website at site.example took too long to answer",
+		},
 		"silence in the middle": {
 			prepare: func(network *fetchtest.Network, _ string) {
 				network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
@@ -312,6 +361,15 @@ func TestEndlessRefusal(test *testing.T) {
 	}
 	if waited := time.Since(started); waited > 3*time.Second {
 		test.Errorf("the refusal took %s, so ur read all of it", waited)
+	}
+}
+
+func TestTokenIsSecretInAMessageWithControlCharacters(test *testing.T) {
+	network := fetchtest.New(test)
+	network.Refuse("site.example:443", http.StatusForbidden, "Secret\x1bToken and Secret\u202eToken may not")
+	_, _, err := get(test.Context(), newClient(test, network, hostProxy), "https://site.example/")
+	if err == nil || !strings.HasSuffix(err.Error(), "(HTTP 403): the proxy and the proxy may not") {
+		test.Errorf("error = %v, want one without the token", err)
 	}
 }
 
@@ -418,7 +476,8 @@ func TestParseAddress(test *testing.T) {
 		}
 	}
 	for _, host := range []string{
-		"localhost", "LocalHost.", "app.localhost:3000", "router", "printer.local", "nas.home.arpa", "metadata.google.internal",
+		"localhost", "LocalHost.", "localhost..", "localhost.localdomain", "localhost4.localdomain4", "localhost6.localdomain6",
+		"app.localhost:3000", "router", "127.0.0.1..", "printer.local", "nas.home.arpa", "metadata.google.internal",
 		"１２７.0.0.１", "printer.ｌocal", "127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.1.1:8080", "169.254.169.254", "100.100.100.100", "0.0.0.0", "255.255.255.255",
 		"[::1]", "[::]", "[::ffff:192.168.1.1]", "[fe80::1%25en0]", "[fd00::1]", "[64:ff9b::a00:1]",
 	} {
@@ -428,7 +487,7 @@ func TestParseAddress(test *testing.T) {
 			test.Errorf("http://%s/ = %v, want LocalHostError", host, err)
 		}
 	}
-	for _, host := range []string{"127.1", "2130706433", "0x7f.0.0.1", "0x7f000001", "10.0.0.0x1"} {
+	for _, host := range []string{"127.1", "2130706433", "0x7f.0.0.1", "0x7f000001", "10.0.0.0x1", "127.0.0.08", "127.0.0.0x", "99999999999999999999"} {
 		if _, err := fetch.ParseAddress("http://" + host + "/"); err == nil || !strings.Contains(err.Error(), "isn't a complete IP address") {
 			test.Errorf("http://%s/ = %v, want a complaint about the IP address", host, err)
 		}

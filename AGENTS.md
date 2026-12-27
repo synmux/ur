@@ -45,7 +45,7 @@ trunk check
 - UK English in text, comments and names. No single-letter names.
 - Results go to stdout. Prompts, progress and errors go to stderr. A secret is only printed by a command that was asked for it, so `proxy list` never shows a URL.
 - Error text starts in lower case. `internal/cli/errors.go` turns it into a sentence and adds what to do next.
-- Text that comes from the API goes through `text.Printable` before it reaches a terminal, because other apps can write it. A fetched page goes through `text.NewTerminalWriter`, but only when standard output is a terminal. A pipe or a file gets the exact bytes.
+- Text that comes from the API goes through `text.Printable` before it reaches a terminal, because other apps can write it. A fetched page goes through `text.NewTerminalWriter`, but only when it goes to a terminal, including one that `--out` names, such as `/dev/tty`. A pipe or a file gets the exact bytes.
 - A proxy's host name can hold its token, and Go puts host names in its errors. `internal/fetch` takes them out, so don't show an error from a proxy connection in any other way.
 - Prompts go through the `Prompter` interface. Tests answer them from a script. After changing `prompt.go`, try the prompts in a real terminal, because the tests don't cover huh itself.
 - Every command that prompts must also work without a terminal, either from its arguments or by failing with what to add.

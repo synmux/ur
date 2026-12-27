@@ -90,7 +90,7 @@ ur fetch https://example.com/photo.jpg --out photo.jpg
 - The first fetch from a place makes a proxy for it, such as `ur-fetch-germany`, and later fetches use that again. `--residential` has a proxy of its own for each place, and needs a UR Pro plan. You can remove these proxies whenever you like, because the next fetch makes a new one. On the Free plan, one of them takes up your only proxy.
 - The IP address isn't always the same, and isn't always a new one either.
 - With `--out`, a file that is already there is only replaced once the whole page has arrived.
-- If the website answers with an error, such as 404, `ur` prints its page, saves nothing and exits with 1.
+- If the website answers with an error, such as 404, `ur` exits with 1. It still prints the page that came with the error, but `--out` doesn't save it.
 - A terminal only shows text. In a pipe or a file, you get exactly what the website sent.
 - An `http://` page isn't encrypted, so URnetwork and the person whose connection you come out of can read and change it. With `https://`, they only see which website you visit.
 - Addresses on your computer or your own network don't work, because a proxy can't reach them.

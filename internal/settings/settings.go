@@ -101,5 +101,8 @@ func (directory Directory) WhileLocked(
 		return &LockError{Cause: fmt.Errorf("couldn't lock %s: %w", lockName, err)}
 	}
 	defer func() { _ = lock.Unlock() }() // the lock also ends with the program
+	// A strict umask can take away the permission to open the file again. If this
+	// fails, the lock still holds.
+	_ = os.Chmod(lock.Path(), lockMode)
 	return action()
 }

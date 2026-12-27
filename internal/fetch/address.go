@@ -22,6 +22,9 @@ var (
 	// typedScheme matches the start of an address such as "mailto:someone", but
 	// not the host and port of "example.com:8080".
 	typedScheme = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):(?:[^0-9]|$)`)
+	// numericLabel matches the last part of a host that some systems read as an IP
+	// address, whether or not it is a good one. No public name ends in a number.
+	numericLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
 )
 
 // localPrefixes are the addresses that mean something only inside one network
@@ -36,7 +39,10 @@ var localPrefixes = parsePrefixes(
 )
 
 // localDomains hold names that exist only inside one network or one computer.
-var localDomains = []string{"localhost", "local", "internal", "home.arpa"}
+var localDomains = []string{
+	"localhost", "local", "internal", "home.arpa",
+	"localdomain", "localdomain4", "localdomain6", // "localhost.localdomain" is this computer on many Linux systems
+}
 
 func parsePrefixes(texts ...string) []netip.Prefix {
 	prefixes := make([]netip.Prefix, 0, len(texts))
@@ -93,7 +99,7 @@ func checkAddress(address *url.URL) error {
 		return errors.New("the address has no website in it")
 	}
 	if port := address.Port(); port != "" {
-		if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
+		if parsedPort, err := strconv.ParseUint(port, 10, 16); err != nil || parsedPort == 0 {
 			return fmt.Errorf("%s isn't a port. Ports go from 1 to 65535", port)
 		}
 	}
@@ -106,7 +112,7 @@ func checkAddress(address *url.URL) error {
 func checkHost(host string) error {
 	// net/http reads "１２７.0.0.１" as 127.0.0.1. This finds most such names before
 	// ur makes a proxy, and the tunnel checks what net/http made of the rest.
-	name := strings.TrimSuffix(strings.ToLower(norm.NFKC.String(host)), ".")
+	name := strings.TrimRight(strings.ToLower(norm.NFKC.String(host)), ".")
 	if address, err := netip.ParseAddr(name); err == nil {
 		address = address.Unmap().WithZone("")
 		if slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) }) {
@@ -115,8 +121,8 @@ func checkHost(host string) error {
 		return nil
 	}
 	labels := strings.Split(name, ".")
-	if isNumber(labels[len(labels)-1]) {
-		// Some systems read "127.1" or "2130706433" as an IP address.
+	if numericLabel.MatchString(labels[len(labels)-1]) {
+		// Such as "127.1", "127.0.0.08" or "2130706433".
 		return fmt.Errorf("%q isn't a complete IP address", host)
 	}
 	isLocal := len(labels) == 1 || slices.ContainsFunc(localDomains, func(domain string) bool {
@@ -126,9 +132,4 @@ func checkHost(host string) error {
 		return &LocalHostError{Host: host}
 	}
 	return nil
-}
-
-func isNumber(label string) bool {
-	_, err := strconv.ParseUint(label, 0, 64) // with a base of 0, that includes 0x7f
-	return err == nil
 }
