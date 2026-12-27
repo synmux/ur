@@ -118,7 +118,7 @@ ur mux --port 1080 --fresh
 
 `ur mux` runs a proxy on your computer until you press `q` or Ctrl-C. Point a program at the URL that it shows, and each new connection comes out of another place. The order is random, but every place gets its turn before one gets another.
 
-- Without `--locations`, everything comes out of the best available place. Put double quotes around a name that has a comma in it.
+- Without `--locations`, everything comes out of the best available place. If a name has a comma in it, put double quotes around the name and single quotes around the whole list, as in `--locations 'berlin,"atlanta, georgia"'`.
 - Press `n` to remove its proxies and make new ones. That interrupts every connection until the new proxies are ready, which takes a few seconds. If URnetwork can't be reached, the old ones stay in use.
 - It listens on port 6800, or on 6880 with `--http`. If that port is taken, it uses the next free one, and says so.
 - It makes a proxy for each place, such as `ur-mux-germany`, and uses it again the next time. `--fresh` removes all of those at the start and makes new ones. On the Free plan, you can only have one proxy, so you can only use one place, and need `--fresh` to change it.
