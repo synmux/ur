@@ -8,7 +8,7 @@
 2. Account stats: plan, data used and data left. **Done.**
 3. `ur fetch`: get a page through a proxy that `ur` keeps for the purpose. **Done.**
 4. `ur mux`: a SOCKS or HTTP proxy on localhost that takes turns between places, with a live display. **Done.** It also does what `ur socks` was planned for.
-5. Provider earnings. Secondary.
+5. `ur earnings`: what sharing a connection earned, and how the devices that share it are doing. It prints once. **Done.**
 
 WireGuard and OpenVPN are out of scope.
 
@@ -28,6 +28,7 @@ WireGuard and OpenVPN are out of scope.
 | `internal/tunnel`            | Connections through a hosted proxy, over HTTPS or SOCKS, and UDP over SOCKS. Refuses local addresses and port 25 |
 | `internal/tunnel/tunneltest` | A stand-in for both kinds of proxy and for websites, for tests only                                              |
 | `internal/socks5`            | Reads and writes the messages of SOCKS 5                                                                         |
+| `internal/earnings`          | Joins what the API says about weeks, wallets and devices that share a connection                                 |
 | `internal/fetch`             | Gets pages through a tunnel                                                                                      |
 | `internal/mux`               | The proxy on localhost: whose turn it is, live connections and failures                                          |
 | `internal/text`              | Comparing names, and cleaning untrusted text for the terminal                                                    |
@@ -81,6 +82,11 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - `ur fetch` finds its proxies by `ur fetch: <place>` or `ur fetch residential: <place>` as the `principal`. `ur mux` uses `ur mux: <place>`, and `ur mux 2: <place>` when another one is already running on the same computer. A lock in the settings folder, `mux-<number>.lock`, says which numbers are taken.
 - `plan_label` is the plan's name for people: `Free`, `Pro` or `Pro (Founder)`. The `plan` fields say `supporter` for both kinds of Pro. The account's proxy limit isn't in the answer.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
+- Providers earn SN25α, not dollars. URnetwork stopped paying USDC in November 2026, so every `payout` field in dollars and `unpaid_bytes_provided` are always 0, and `/account/payout-wallet` refuses. No route has a price for SN25α. Amounts are in rao, a billionth of one, as strings of digits.
+- An epoch lasts about 7 days and ends on a Friday evening (UTC). Data is counted in blocks from Sunday 00:00 UTC, and a block belongs to the epoch in which it ends. So from Sunday to Friday, `/account/epochs` has two weeks that aren't settled: `current_epoch`, which hardly grows any more, and `current_block`, which belongs to the next epoch. From Friday to Sunday, `current_block` is part of `current_epoch`. An epoch that has ended but isn't settled is in neither list, and `internal/earnings` adds it. The first epochs have no `amount_rao`.
+- What can be claimed is `cumulative` less `claimed` in `/sn/ledger/account`, which is about a wallet, not an account. `/sn/wallet` lists the wallets, often the same one several times, and only those with a `consent_scope` are paid. Wallet addresses are private, so `ur` never prints them.
+- `/stats/providers` takes several seconds and can be up to 6 hours old when URnetwork is busy (`created_time`). Its data is in GiB, for whole hours up to one or two hours ago. `/network/provider-status` looks at 32 devices at most. Its `reason_code` `withheld` is a check against abuse, and such a device can still be offered, so don't call it blocked.
+- There is no live stream of statistics, and byte counts in real time exist only inside the program that shares the connection. For the last 24 hours, `/stats/providers-overview-last-n` gives new figures about once a minute. For 3, 7 and 30 days it answered with a 503 or not at all on 2026-12-27, and so did `/stats/providers-overview-last-90`. That is why `ur earnings` has no chart and no live view.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 
 `UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine.
