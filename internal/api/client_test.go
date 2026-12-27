@@ -217,6 +217,7 @@ func TestEveryCallReportsRefusals(test *testing.T) {
 		},
 		apitest.PathRemoveProxy: func(client *api.Client) error { return client.RemoveProxy(context.Background(), "one") },
 		apitest.PathRenew:       func(client *api.Client) error { _, err := client.RenewToken(context.Background()); return err },
+		apitest.PathBalance:     func(client *api.Client) error { _, err := client.Balance(context.Background()); return err },
 	}
 	for path, send := range calls {
 		server := apitest.NewServer(test)

@@ -19,7 +19,9 @@ func (app *App) rootCommand() *cobra.Command {
 	})
 	// No command takes a file, so shells shouldn't offer any.
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
-	root.AddCommand(app.loginCommand(), app.logoutCommand(), app.locationsCommand(), app.proxyCommand())
+	root.AddCommand(
+		app.loginCommand(), app.logoutCommand(), app.accountCommand(), app.locationsCommand(), app.proxyCommand(),
+	)
 	return root
 }
 

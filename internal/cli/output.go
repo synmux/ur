@@ -62,6 +62,25 @@ func writeJSON(output io.Writer, value any) error {
 	return nil
 }
 
+// formatBytes shows an amount of data in the units that URnetwork sells it in,
+// where a TiB is 1,024 GiB.
+func formatBytes(count int64) string {
+	const step = 1024
+	// From here on, two decimals would round up to 1024.00 of the smaller unit.
+	const roundsUpToStep = step - 0.005
+	if count < step {
+		return fmt.Sprintf("%d B", count)
+	}
+	amount, unit := float64(count), ""
+	for _, unit = range []string{"KiB", "MiB", "GiB", "TiB", "PiB"} {
+		amount /= step
+		if amount < roundsUpToStep {
+			break
+		}
+	}
+	return fmt.Sprintf("%.2f %s", amount, unit)
+}
+
 func formatDate(moment time.Time) string {
 	if moment.IsZero() {
 		return "unknown"

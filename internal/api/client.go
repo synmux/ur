@@ -1,5 +1,6 @@
 // Package api is a small client for the parts of the URnetwork API that ur
-// uses: signing in, finding locations and managing hosted proxies.
+// uses: signing in, reading the balance, finding locations and managing hosted
+// proxies.
 package api
 
 import (
