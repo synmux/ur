@@ -128,26 +128,26 @@ ur mux --port 1080 --fresh
 
 There are two kinds:
 
-|                                     | SOCKS                                           | `--http`                |
-| ----------------------------------- | ----------------------------------------------- | ----------------------- |
-| The URL for your programs           | `socks5h://127.0.0.1:6800`                      | `http://127.0.0.1:6880` |
-| The connection to URnetwork         | **Not encrypted**                               | Encrypted               |
-| What your own network can see       | Which websites you visit, and the proxy's token | That you use URnetwork  |
-| UDP, which some apps and games need | Yes                                             | No                      |
-| Plan                                | UR Pro                                          | Any                     |
+|                                     | SOCKS                                           | `--http`                                      |
+| ----------------------------------- | ----------------------------------------------- | --------------------------------------------- |
+| The URL for your programs           | `socks5h://127.0.0.1:6800`                      | `http://127.0.0.1:6880`                       |
+| The connection to URnetwork         | **Not encrypted**                               | Encrypted                                     |
+| What your own network can see       | Which websites you visit, and the proxy's token | That you use URnetwork, and the proxy's token |
+| UDP, which some apps and games need | Yes                                             | No                                            |
+| Plan                                | UR Pro                                          | Any                                           |
 
-The connection between your computer and an `https://` website is encrypted in both cases.
+The connection between your computer and an `https://` website is encrypted in both cases. With `--http`, the token shows because it is part of the proxy's address, such as `<token>.<host>`, and looking up an address isn't encrypted.
 
 Some things don't work through URnetwork, whichever kind you use:
 
 - A website that remembers your IP address, such as while you are signed in, can object to a visitor who moves around. Use a single place for those, though its IP address can change too.
 - URnetwork ends a connection that has been silent for 30 seconds.
-- Sending mail over port 25 is refused by `ur` itself, because URnetwork suspends accounts for it. People who share their connection also block most other ports below 1024, apart from those for websites and encrypted mail, and the usual ports for BitTorrent.
+- Sending mail over port 25 is refused by `ur` itself, because URnetwork suspends accounts for it. People who share their connection also block the usual ports for BitTorrent and most ports below 1024. Those for websites, encrypted mail and looking up names work.
 - Addresses on your computer or your own network don't work, because a proxy can't reach them.
 
 ### URLs
 
-**Treat a proxy's URL like a password.** Anyone who has it can use the proxy.
+**Treat a proxy's URL like a password.** Anyone who has it can use the proxy. Your own network can see the token in it whenever you use the proxy, so remove proxies that you used on a network that you don't trust.
 
 - **HTTP** starts with `https://` because the connection to the proxy is encrypted. Use it wherever it works.
 - **SOCKS** is for programs that don't accept an `https://` proxy. The part after the token (`x`) is a filler, because many programs refuse an empty password. The connection to the proxy itself isn't encrypted.
