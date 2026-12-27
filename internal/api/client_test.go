@@ -221,6 +221,22 @@ func TestRefusalSaysWhenToTryAgain(test *testing.T) {
 	}
 }
 
+func TestRefusalsWithOddDelays(test *testing.T) {
+	for sent, want := range map[string]time.Duration{
+		`60`: time.Minute, `"60"`: time.Minute, `-1`: 0, `null`: 0, `"soon"`: 0, `"NaN"`: 0, `{}`: 0, `1e300`: 24 * time.Hour, `1e999`: 24 * time.Hour,
+	} {
+		server := apitest.NewServer(test)
+		server.Fail(apitest.PathRemoveProxy, apitest.Fault{
+			Status: http.StatusOK, Body: `{"error": {"message": "Not now.", "retry_after_seconds": ` + sent + `}}`,
+		})
+		err := newClient(test, server).RemoveProxy(context.Background(), "some-proxy")
+		var refusal *api.RefusalError
+		if !errors.As(err, &refusal) || refusal.Message != "Not now." || refusal.RetryAfter != want {
+			test.Errorf("a delay of %s = %#v, want a refusal for %s", sent, err, want)
+		}
+	}
+}
+
 func TestEveryCallReportsRefusals(test *testing.T) {
 	calls := map[string]func(*api.Client) error{
 		apitest.PathListProxies: func(client *api.Client) error { _, err := client.ListProxies(context.Background()); return err },
