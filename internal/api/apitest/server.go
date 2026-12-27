@@ -78,6 +78,7 @@ type Server struct {
 	refusals  map[string]string
 	faults    map[string][]Fault
 	before    map[string]func()
+	after     map[string]func()
 	requests  []Request
 	noSOCKS   bool
 	balance   map[string]any
@@ -98,6 +99,7 @@ func NewServer(test testing.TB) *Server {
 		refusals:  map[string]string{},
 		faults:    map[string][]Fault{},
 		before:    map[string]func(){},
+		after:     map[string]func(){},
 	}
 	listener := httptest.NewServer(http.HandlerFunc(server.serve))
 	test.Cleanup(listener.Close)
@@ -189,6 +191,14 @@ func (server *Server) Before(path string, action func()) {
 	server.before[path] = action
 }
 
+// After runs a function whenever the answer to a request to a path is ready, and
+// sends the answer when that returns.
+func (server *Server) After(path string, action func()) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.after[path] = action
+}
+
 // AddProxy adds a proxy as another app would have made it.
 func (server *Server) AddProxy(name, note string, created time.Time) api.ProxyRecord {
 	server.mutex.Lock()
@@ -266,7 +276,18 @@ func (server *Server) serve(response http.ResponseWriter, request *http.Request)
 		fail(response, queued[0])
 		return
 	}
-	server.route(response, request, body)
+	delayed := server.after[path]
+	if delayed == nil {
+		server.route(response, request, body)
+		return
+	}
+	ready := httptest.NewRecorder()
+	server.route(ready, request, body)
+	server.mutex.Unlock()
+	delayed() // without the lock, like the action before
+	server.mutex.Lock()
+	response.WriteHeader(ready.Code)
+	_, _ = response.Write(ready.Body.Bytes())
 }
 
 func fail(response http.ResponseWriter, fault Fault) {

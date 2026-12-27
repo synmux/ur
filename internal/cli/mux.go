@@ -245,6 +245,7 @@ func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
 		count int
 		at    time.Time
 	}
+	started := app.Now() // times without a date are from this day
 	printed := map[string]printedFailure{}
 	hasPlaceFailed := make([]bool, len(session.places))
 	ticker := time.NewTicker(failureCheckInterval)
@@ -260,7 +261,7 @@ func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
 			key := failure.Place + "\n" + failure.Message
 			last, isKnown := printed[key]
 			if !isKnown || failure.Count > last.count && app.Now().Sub(last.at) >= failureRepeatInterval {
-				app.note("%s%s%s", formatTime(failure.Last), columnGap, describeMuxFailure(failure))
+				app.note("%s%s%s", formatTime(failure.Last, started), columnGap, describeMuxFailure(failure))
 				last = printedFailure{count: failure.Count, at: app.Now()}
 			}
 			remembered[key] = last

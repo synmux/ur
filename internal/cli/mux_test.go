@@ -474,6 +474,61 @@ func TestMuxStaysWithItsAccount(test *testing.T) {
 	}
 }
 
+// startMuxWithClock runs `ur mux` with its display, and with a clock that is ahead
+// by what elapsed holds.
+func startMuxWithClock(test *testing.T, elapsed *atomic.Int64) *runningMux {
+	test.Helper()
+	fixture, network := newFetchFixture(test)
+	fixture.app.Interactive = true
+	fixture.app.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
+	running.waitForScreen("SOCKS proxy listening on port ")
+	return running
+}
+
+// failOnce has a website fail, which makes `ur mux` look at the account's proxies.
+func (running *runningMux) failOnce() {
+	running.fixture.test.Helper()
+	if page, err := running.get("https://missing.example"); err == nil {
+		running.fixture.test.Errorf("got %q from a website that doesn't exist", page)
+	}
+}
+
+func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
+	var elapsed atomic.Int64
+	running := startMuxWithClock(test, &elapsed)
+	var asked atomic.Int64
+	running.fixture.server.After(apitest.PathListProxies, func() {
+		if asked.Add(1) == 1 {
+			_, _ = io.WriteString(running.keys, "n")
+			running.waitForScreen("The proxies are new since ")
+			elapsed.Store(int64(time.Minute))
+		}
+	})
+	running.failOnce()
+	running.eventually("another request for the proxies", func() bool { return asked.Load() == 2 })
+	running.mustGet("https://site.example") // the new proxy is still in use
+}
+
+func TestMuxRenewsItsSignInOnce(test *testing.T) {
+	var elapsed, renewals atomic.Int64
+	running := startMuxWithClock(test, &elapsed)
+	running.fixture.server.RenewWith(running.fixture.savedToken(), apitest.Token(time.Now().Add(60*day)))
+	running.fixture.server.After(apitest.PathRenew, func() {
+		if renewals.Add(1) == 1 {
+			_, _ = io.WriteString(running.keys, "n")
+			running.waitForScreen("Making new proxies")
+			time.Sleep(100 * time.Millisecond) // for a second renewal, which mustn't come
+		}
+	})
+	elapsed.Store(int64(20 * day))
+	running.failOnce()
+	running.waitForScreen("The proxies are new since ")
+	if count := renewals.Load(); count != 1 {
+		test.Errorf("ur mux renewed its sign-in %d times", count)
+	}
+}
+
 func TestMuxScreenMakesNewProxies(test *testing.T) {
 	fixture, network := newFetchFixture(test)
 	fixture.app.Interactive = true

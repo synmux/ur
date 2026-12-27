@@ -219,7 +219,7 @@ func (screen *muxScreen) failures() screenSection {
 		section.heading += screenIndent + "none"
 	}
 	for _, failure := range slices.Backward(screen.shown.traffic.Failures) {
-		moment := screenIndent + formatTime(failure.Last) + columnGap
+		moment := screenIndent + formatTime(failure.Last, screen.shown.now) + columnGap
 		section.items = append(section.items, moment+screen.wrap(describeMuxFailure(failure), len(moment)))
 	}
 	return section
@@ -237,7 +237,7 @@ func (screen *muxScreen) describeNews() string {
 	case slices.ContainsFunc(screen.shown.places, func(place mux.PlaceStatus) bool { return place.State == mux.Failed }):
 		return failedStyle.Render(screen.wrap("A location is out of use. Press n to make new proxies.", 0))
 	case !screen.shown.replacedAt.IsZero():
-		return readyStyle.Render("The proxies are new since " + formatTime(screen.shown.replacedAt) + ".")
+		return readyStyle.Render("The proxies are new since " + formatTime(screen.shown.replacedAt, screen.shown.now) + ".")
 	}
 	return ""
 }

@@ -37,7 +37,11 @@ const (
 	shortestProxyCheckInterval = 30 * time.Second
 )
 
-var errProxyRemoved = errors.New("somebody removed its proxy")
+var (
+	errProxyRemoved = errors.New("somebody removed its proxy")
+	// errListOutdated means that a list of proxies is from before a replacement.
+	errListOutdated = errors.New("the proxies were replaced in the meantime")
+)
 
 // muxSession is a running `ur mux`: a hosted proxy in each place, and the proxy
 // on this computer in front of them.
@@ -56,10 +60,13 @@ type muxSession struct {
 	// background is the work to wait for at the end.
 	background sync.WaitGroup
 
-	mutex sync.Mutex
 	// signIn is for the account that the proxies are on. The user may sign in to
-	// another one in the meantime.
-	signIn credentials.Token
+	// another one in the meantime. Its mutex is held during a renewal, so that there
+	// is only one at a time.
+	signInMutex sync.Mutex
+	signIn      credentials.Token
+
+	mutex sync.Mutex
 	// While isReplacing is set, only the replacement uses proxies.
 	isReplacing bool
 	// replacements counts how often a replacement has started.
@@ -260,17 +267,11 @@ func (session *muxSession) dialer(through proxy.Proxy) (tunnel.Dialer, error) {
 func (session *muxSession) quietClient(ctx context.Context) (*api.Client, error) {
 	quiet := *session.app
 	quiet.Stderr = io.Discard
-	session.mutex.Lock()
-	signIn := session.signIn
-	session.mutex.Unlock()
-	client, signIn, err := quiet.clientFor(ctx, signIn)
-	if err != nil {
-		return nil, err
-	}
-	session.mutex.Lock()
-	defer session.mutex.Unlock()
+	session.signInMutex.Lock()
+	defer session.signInMutex.Unlock()
+	client, signIn, err := quiet.clientFor(ctx, session.signIn)
 	session.signIn = signIn
-	return client, nil
+	return client, err
 }
 
 // startReplacing gives every place a new proxy in the background, unless that is
@@ -381,11 +382,14 @@ func (session *muxSession) watchProxies(ctx context.Context) {
 }
 
 // dropRemovedProxies takes places out of use whose proxies aren't on the account
-// any more.
+// any more. An error means that it couldn't tell.
 func (session *muxSession) dropRemovedProxies(ctx context.Context) error {
 	session.mutex.Lock()
-	replacements := session.replacements
+	isReplacing, replacements := session.isReplacing, session.replacements
 	session.mutex.Unlock()
+	if isReplacing {
+		return errListOutdated // or it would be soon
+	}
 	client, err := session.quietClient(ctx)
 	if err != nil {
 		return err
@@ -397,7 +401,7 @@ func (session *muxSession) dropRemovedProxies(ctx context.Context) error {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
 	if session.isReplacing || session.replacements != replacements {
-		return nil // the list is out of date
+		return errListOutdated
 	}
 	for index, status := range session.rotation.Status() {
 		isThere := slices.ContainsFunc(records, func(record api.ProxyRecord) bool {

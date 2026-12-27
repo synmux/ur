@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,28 @@ func linesOf(screen *muxScreen) []string {
 		lines[index] = strings.TrimRight(line, " ")
 	}
 	return lines
+}
+
+func TestTimesHaveADateOnOtherDays(test *testing.T) {
+	now := time.Date(2026, time.December, 27, 0, 0, 5, 0, time.Local)
+	for moment, want := range map[time.Time]string{
+		now:                         "00:00:05",
+		now.UTC():                   "00:00:05",
+		now.Add(-10 * time.Second):  "26 Dec 23:59:55",
+		now.AddDate(0, 0, 1):        "28 Dec 00:00:05",
+		now.AddDate(-1, 0, 0).UTC(): "27 Dec 00:00:05",
+	} {
+		if shown := formatTime(moment, now); shown != want {
+			test.Errorf("%s is shown as %q, want %q", moment, shown, want)
+		}
+	}
+	screen := newTestScreen(now)
+	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 25})
+	if want := "  26 Dec 23:59:05  Germany: first.example:443 refused the connection"; !slices.ContainsFunc(linesOf(screen), func(line string) bool {
+		return strings.HasPrefix(line, want)
+	}) {
+		test.Errorf("no line starts with %q:\n%s", want, strings.Join(linesOf(screen), "\n"))
+	}
 }
 
 func TestMuxScreenShowsEverything(test *testing.T) {

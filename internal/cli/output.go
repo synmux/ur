@@ -94,5 +94,12 @@ func formatDate(moment time.Time) string {
 	return moment.Local().Format("2 Jan 2006")
 }
 
-// formatTime shows when something happened today.
-func formatTime(moment time.Time) string { return moment.Local().Format(time.TimeOnly) }
+// formatTime shows when something happened, with the date unless that is a given
+// day.
+func formatTime(moment, day time.Time) string {
+	moment = moment.Local()
+	if formatDate(moment) == formatDate(day) {
+		return moment.Format(time.TimeOnly)
+	}
+	return moment.Format("2 Jan " + time.TimeOnly)
+}
