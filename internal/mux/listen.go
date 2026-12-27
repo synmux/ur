@@ -31,13 +31,13 @@ var takenErrors = []error{syscall.EADDRINUSE, syscall.Errno(10048), syscall.Errn
 func Listen(ctx context.Context, wanted int) ([]net.Listener, int, error) {
 	for port := wanted; port <= highestPort; port++ {
 		listeners, err := listenOn(ctx, port)
-		if err == nil {
-			return listeners, port, nil
-		}
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
+			closeAll(listeners)
 			return nil, 0, ctx.Err()
-		}
-		if !isTaken(err) {
+		case err == nil:
+			return listeners, port, nil
+		case !isTaken(err):
 			return nil, 0, fmt.Errorf("couldn't listen on port %d: %w", port, err)
 		}
 	}
@@ -64,7 +64,8 @@ func listenOn(ctx context.Context, port int) ([]net.Listener, error) {
 		case err == nil:
 			listeners = append(listeners, listener)
 		case len(listeners) > 0 && !isTaken(err):
-			// This computer has no IPv6.
+			// This computer has no IPv6, for which systems have various errors.
+			// The proxy works without it, whatever the reason is.
 		default:
 			closeAll(listeners)
 			return nil, err

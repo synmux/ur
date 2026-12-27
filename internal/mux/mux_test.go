@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -612,6 +613,86 @@ func TestAConnectionBeingMadeMovesToTheNewProxy(test *testing.T) {
 	fixture.expectFailures()
 }
 
+func TestAProgramThatSendsEverythingAtOnce(test *testing.T) {
+	// Go's HTTP server doesn't allow this, so it is only for SOCKS.
+	fixture := newFixture(test, false, "Germany")
+	fixture.network.AddServer("server.example:993", "", func(connection net.Conn) {
+		received, _ := io.ReadAll(connection)
+		_, _ = fmt.Fprintf(connection, "got %s", received)
+	})
+	program := fixture.connect()
+	_ = socks5.WriteMethods(program, socks5.NoSignIn)
+	_ = socks5.WriteCommand(program, socks5.Connect, socks5.Address{Host: "server.example", Port: 993})
+	_, _ = io.WriteString(program, "everything")
+	_ = program.(*net.TCPConn).CloseWrite() // but it still waits for the answer
+	if received, err := io.ReadAll(program); err != nil || !strings.HasSuffix(string(received), "got everything") {
+		test.Errorf("received %q, %v", received, err)
+	}
+	fixture.expectFailures()
+}
+
+func TestTheServerEndsItsConnections(test *testing.T) {
+	forBothKinds(test, func(test *testing.T, useHTTP bool) {
+		fixture := newFixture(test, useHTTP, "Germany")
+		fixture.network.AddServer("echo.example:7", "", echo)
+		server := mux.NewSOCKS(fixture.rotation, fixture.monitor)
+		if useHTTP {
+			server = mux.NewHTTP(fixture.rotation, fixture.monitor)
+		}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			test.Fatal(err)
+		}
+		fixture.address = listener.Addr().String()
+		// The places outlast this server.
+		ctx, stop := context.WithCancel(test.Context())
+		defer stop()
+		ended := make(chan error, 1)
+		go func() { ended <- server.Serve(ctx, []net.Listener{listener}) }()
+		program := fixture.connect()
+		if useHTTP {
+			_, _ = io.WriteString(program, "CONNECT echo.example:7 HTTP/1.1\r\nHost: echo.example:7\r\n\r\n")
+		} else {
+			_ = socks5.WriteMethods(program, socks5.NoSignIn)
+			_ = socks5.WriteCommand(program, socks5.Connect, socks5.Address{Host: "echo.example", Port: 7})
+		}
+		fixture.eventually("an open connection", func() bool {
+			live := fixture.monitor.Status().Connections
+			return len(live) == 1 && live[0].Open
+		}, func() any { return fixture.monitor.Status().Connections })
+		stop()
+		select {
+		case err := <-ended:
+			if err != nil {
+				test.Errorf("Serve = %v", err)
+			}
+		case <-time.After(longestWait):
+			test.Fatal("the server didn't stop")
+		}
+		if live := fixture.monitor.Status().Connections; len(live) != 0 {
+			test.Errorf("%+v outlasted the server", live)
+		}
+		if _, err := io.ReadAll(program); errors.Is(err, os.ErrDeadlineExceeded) {
+			test.Error("the program still has its connection")
+		}
+	})
+}
+
+func TestSuspendingReturnsWhatWasBefore(test *testing.T) {
+	fixture := newFixture(test, false, "Germany", "Japan")
+	problem := errors.New("not today")
+	fixture.rotation.Fail(1, problem)
+	want := []mux.PlaceStatus{{Name: "Germany", State: mux.Ready}, {Name: "Japan", State: mux.Failed, Problem: problem}}
+	if before := fixture.rotation.Suspend(); !slices.Equal(before, want) {
+		test.Errorf("Suspend = %+v, want %+v", before, want)
+	}
+	for _, place := range fixture.rotation.Status() {
+		if place.State != mux.Changing {
+			test.Errorf("%s is in state %d after Suspend", place.Name, place.State)
+		}
+	}
+}
+
 func TestAProgramThatGivesUp(test *testing.T) {
 	ask := map[string]func(io.Writer){
 		"SOCKS": func(program io.Writer) {
@@ -897,6 +978,15 @@ func TestListenSkipsTakenPorts(test *testing.T) {
 func closeListeners(listeners []net.Listener) {
 	for _, listener := range listeners {
 		_ = listener.Close()
+	}
+}
+
+func TestListenStopsWithItsContext(test *testing.T) {
+	ctx, cancel := context.WithCancel(test.Context())
+	cancel()
+	if listeners, _, err := mux.Listen(ctx, 20000); !errors.Is(err, context.Canceled) || len(listeners) != 0 {
+		closeListeners(listeners)
+		test.Errorf("Listen = %v, %v, want no listeners", listeners, err)
 	}
 }
 

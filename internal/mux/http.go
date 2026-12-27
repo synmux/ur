@@ -62,11 +62,28 @@ func NewHTTP(rotation *Rotation, monitor *Monitor) *Server {
 func silentLog() *log.Logger { return log.New(io.Discard, "", 0) }
 
 func (server *Server) serveHTTP(ctx context.Context, listeners []net.Listener) error {
+	defer server.working.Wait()
+	ctx, cancel := context.WithCancel(ctx)
 	httpServer := &http.Server{
-		Handler:           http.HandlerFunc(server.answerHTTP),
+		// working counts each request, and each connection that httpServer has. So
+		// it covers a request that takes over its connection.
+		Handler: http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			server.working.Add(1)
+			defer server.working.Done()
+			server.answerHTTP(response, request)
+		}),
 		ReadHeaderTimeout: handshakeTimeout,
 		ErrorLog:          silentLog(),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			switch state {
+			case http.StateNew:
+				server.working.Add(1)
+			case http.StateClosed, http.StateHijacked:
+				server.working.Done()
+			case http.StateActive, http.StateIdle:
+			}
+		},
 	}
 	var serving sync.WaitGroup
 	defer serving.Wait()
@@ -75,6 +92,7 @@ func (server *Server) serveHTTP(ctx context.Context, listeners []net.Listener) e
 		serving.Go(func() { ended <- httpServer.Serve(&mistakeListener{Listener: listener, monitor: server.monitor}) })
 	}
 	defer func() { _ = httpServer.Close() }()
+	defer cancel() // which ends the connections that httpServer has handed over
 	select {
 	case <-ctx.Done():
 		return nil
@@ -154,6 +172,8 @@ func (server *Server) connectHTTP(response http.ResponseWriter, request *http.Re
 		_ = website.Close()
 		return
 	}
+	stop := context.AfterFunc(request.Context(), func() { _ = connection.Close() })
+	defer stop()
 	// The program can have sent something before the answer.
 	early, _ := buffers.Peek(buffers.Reader.Buffered())
 	client := &clientConnection{Conn: connection, reader: io.MultiReader(bytes.NewReader(bytes.Clone(early)), connection)}

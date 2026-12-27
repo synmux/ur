@@ -301,8 +301,7 @@ func (session *muxSession) replaceAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	before := session.rotation.Status()
-	session.rotation.Suspend()
+	before := session.rotation.Suspend()
 	waiting := make(chan int, len(session.places))
 	for index := range session.places {
 		waiting <- index

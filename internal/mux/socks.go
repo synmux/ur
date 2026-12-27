@@ -146,7 +146,8 @@ func (client *socksClient) reply(reply socks5.Reply, address socks5.Address) {
 }
 
 // whileThere returns a context that ends when the program hangs up. Call the
-// function before reading from the program again.
+// function before reading from the program again. A program that has already sent
+// more isn't watched, because it can have finished sending and wait for an answer.
 func (client *socksClient) whileThere(ctx context.Context) (context.Context, func()) {
 	watching, cancel := context.WithCancel(ctx)
 	watched := make(chan struct{})

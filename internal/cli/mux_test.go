@@ -110,6 +110,13 @@ func (running *runningMux) waitForScreen(wanted string) {
 	})
 }
 
+func (running *runningMux) press(key string) {
+	running.fixture.test.Helper()
+	if _, err := io.WriteString(running.keys, key); err != nil {
+		running.fixture.test.Fatalf("pressing %q: %v", key, err)
+	}
+}
+
 // expectEnd stops `ur mux`, unless it has already ended.
 func (running *runningMux) expectEnd(want int) {
 	running.fixture.test.Helper()
@@ -395,6 +402,16 @@ func TestMuxPrintsFailures(test *testing.T) {
 	}
 }
 
+func TestMuxPrintsAFailureJustBeforeTheEnd(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
+	running.failOnce()
+	running.expectEnd(0)
+	if want := "  Germany: URnetwork couldn't reach missing.example:443."; !strings.Contains(running.stderr.String(), want) {
+		test.Errorf("stderr = %q, want %q", running.stderr.String(), want)
+	}
+}
+
 func TestMuxNoticesAProxyThatWasRemoved(test *testing.T) {
 	fixture, network := newFetchFixture(test)
 	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany,berlin")
@@ -494,37 +511,52 @@ func (running *runningMux) failOnce() {
 	}
 }
 
+// holdNext holds back the answer to the next request to a path. It returns
+// whether there is one, and a function that lets it go.
+func (running *runningMux) holdNext(path string) (isHeld func() bool, release func()) {
+	var requests atomic.Int64
+	released := make(chan struct{})
+	release = sync.OnceFunc(func() { close(released) })
+	running.fixture.test.Cleanup(release)
+	running.fixture.server.After(path, func() {
+		if requests.Add(1) == 1 {
+			<-released
+		}
+	})
+	return func() bool { return requests.Load() > 0 }, release
+}
+
 func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
 	var elapsed atomic.Int64
 	running := startMuxWithClock(test, &elapsed)
-	var asked atomic.Int64
-	running.fixture.server.After(apitest.PathListProxies, func() {
-		if asked.Add(1) == 1 {
-			_, _ = io.WriteString(running.keys, "n")
-			running.waitForScreen("The proxies are new since ")
-			elapsed.Store(int64(time.Minute))
-		}
-	})
+	isHeld, release := running.holdNext(apitest.PathListProxies)
 	running.failOnce()
-	running.eventually("another request for the proxies", func() bool { return asked.Load() == 2 })
+	running.eventually("a request for the proxies", isHeld)
+	running.press("n")
+	running.waitForScreen("The proxies are new since ")
+	asked := len(running.fixture.server.Requests(apitest.PathListProxies))
+	elapsed.Store(int64(time.Minute))
+	release()
+	running.eventually("another request for the proxies", func() bool {
+		return len(running.fixture.server.Requests(apitest.PathListProxies)) > asked
+	})
 	running.mustGet("https://site.example") // the new proxy is still in use
 }
 
 func TestMuxRenewsItsSignInOnce(test *testing.T) {
-	var elapsed, renewals atomic.Int64
+	var elapsed atomic.Int64
 	running := startMuxWithClock(test, &elapsed)
 	running.fixture.server.RenewWith(running.fixture.savedToken(), apitest.Token(time.Now().Add(60*day)))
-	running.fixture.server.After(apitest.PathRenew, func() {
-		if renewals.Add(1) == 1 {
-			_, _ = io.WriteString(running.keys, "n")
-			running.waitForScreen("Making new proxies")
-			time.Sleep(100 * time.Millisecond) // for a second renewal, which mustn't come
-		}
-	})
+	isHeld, release := running.holdNext(apitest.PathRenew)
 	elapsed.Store(int64(20 * day))
 	running.failOnce()
+	running.eventually("a renewal", isHeld)
+	running.press("n")
+	running.waitForScreen("Making new proxies")
+	time.Sleep(100 * time.Millisecond) // for a second renewal, which mustn't come
+	release()
 	running.waitForScreen("The proxies are new since ")
-	if count := renewals.Load(); count != 1 {
+	if count := len(running.fixture.server.Requests(apitest.PathRenew)); count != 1 {
 		test.Errorf("ur mux renewed its sign-in %d times", count)
 	}
 }
@@ -555,13 +587,7 @@ func TestMuxScreenMakesNewProxies(test *testing.T) {
 	}
 
 	before := fixture.proxyIDs()
-	press := func(key string) {
-		test.Helper()
-		if _, err := io.WriteString(running.keys, key); err != nil {
-			test.Fatalf("pressing %q: %v", key, err)
-		}
-	}
-	press("n")
+	running.press("n")
 	if _, err := io.ReadAll(connection); err != nil && !strings.Contains(err.Error(), "reset") {
 		test.Errorf("the old connection ended with %v", err)
 	}
@@ -583,7 +609,7 @@ func TestMuxScreenMakesNewProxies(test *testing.T) {
 	before = fixture.proxyIDs()
 	refusal := apitest.Fault{Refusal: "Not today."}
 	fixture.server.Fail(apitest.PathRemoveProxy, refusal, refusal)
-	press("n")
+	running.press("n")
 	running.waitForScreen("Some proxies are still the old ones. Couldn't remove the old proxy \"ur-mux-germany\": Not today. Press n")
 	running.mustGet("https://site.example")
 	if after := fixture.proxyIDs(); !slices.Equal(after, before) {
@@ -592,16 +618,16 @@ func TestMuxScreenMakesNewProxies(test *testing.T) {
 
 	// When it goes wrong later, another press repairs it.
 	fixture.server.Fail(apitest.PathCreateProxy, refusal, refusal)
-	press("n")
+	running.press("n")
 	running.waitForScreen("A location is out of use.")
 	if page, err := running.get("https://site.example"); err == nil || len(fixture.proxyIDs()) != 0 {
 		test.Errorf("got %q without a proxy, and the account has %q", page, fixture.proxyNames())
 	}
-	press("N")
+	running.press("N")
 	running.eventually("two proxies again", func() bool { return len(fixture.proxyIDs()) == 2 })
 	running.mustGet("https://site.example")
 
-	press("q")
+	running.press("q")
 	select {
 	case exitCode := <-running.ended:
 		running.hasQuit = true

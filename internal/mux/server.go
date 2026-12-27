@@ -26,11 +26,13 @@ type Server struct {
 	rotation *Rotation
 	monitor  *Monitor
 	serve    func(ctx context.Context, listeners []net.Listener) error
-	// forwarder is only for HTTP.
+	// These are only for HTTP. working is what to wait for at the end.
 	forwarder *httputil.ReverseProxy
+	working   sync.WaitGroup
 }
 
-// Serve accepts connections until the context ends, and closes the listeners.
+// Serve accepts connections until the context ends. Then it closes the listeners
+// and every connection, and returns when that is done. Call it only once.
 func (server *Server) Serve(ctx context.Context, listeners []net.Listener) error {
 	return server.serve(ctx, listeners)
 }

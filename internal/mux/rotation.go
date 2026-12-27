@@ -100,19 +100,26 @@ func (rotation *Rotation) Fail(index int, problem error) {
 	rotation.changeLocked(rotation.places[index], nil, problem)
 }
 
-// Suspend ends every connection. New ones wait until a place gets a proxy again.
-func (rotation *Rotation) Suspend() {
+// Suspend ends every connection, and returns what the places were like just
+// before. New connections wait until a place gets a proxy again.
+func (rotation *Rotation) Suspend() []PlaceStatus {
 	rotation.mutex.Lock()
 	defer rotation.mutex.Unlock()
+	before := rotation.statusLocked()
 	for _, suspended := range rotation.places {
 		rotation.changeLocked(suspended, nil, nil)
 	}
+	return before
 }
 
 // Status describes the places in their first order.
 func (rotation *Rotation) Status() []PlaceStatus {
 	rotation.mutex.Lock()
 	defer rotation.mutex.Unlock()
+	return rotation.statusLocked()
+}
+
+func (rotation *Rotation) statusLocked() []PlaceStatus {
 	statuses := make([]PlaceStatus, 0, len(rotation.places))
 	for _, listed := range rotation.places {
 		statuses = append(statuses, PlaceStatus{Name: listed.name, State: listed.state(), Problem: listed.problem})

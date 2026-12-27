@@ -239,7 +239,7 @@ func (app *App) showMux(ctx context.Context, session *muxSession) error {
 }
 
 // printMuxFailures prints each failure when it is new, and now and then while it
-// goes on.
+// goes on. At the end, it looks once more, for what has just happened.
 func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
 	type printedFailure struct {
 		count int

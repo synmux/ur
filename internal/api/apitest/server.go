@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -249,13 +250,10 @@ func (server *Server) addProxy(name, note string, created time.Time) api.ProxyRe
 
 func (server *Server) serve(response http.ResponseWriter, request *http.Request) {
 	server.mutex.Lock()
-	action := server.before[request.URL.Path]
-	server.mutex.Unlock()
-	if action != nil {
-		action() // without the lock, because it can call the server's methods
-	}
-	server.mutex.Lock()
 	defer server.mutex.Unlock()
+	if action := server.before[request.URL.Path]; action != nil {
+		server.withoutLock(action)
+	}
 
 	var body json.RawMessage
 	if request.ContentLength != 0 {
@@ -283,11 +281,18 @@ func (server *Server) serve(response http.ResponseWriter, request *http.Request)
 	}
 	ready := httptest.NewRecorder()
 	server.route(ready, request, body)
-	server.mutex.Unlock()
-	delayed() // without the lock, like the action before
-	server.mutex.Lock()
+	server.withoutLock(delayed)
+	maps.Copy(response.Header(), ready.Header())
 	response.WriteHeader(ready.Code)
 	_, _ = response.Write(ready.Body.Bytes())
+}
+
+// withoutLock calls a function that can call the server's methods. It takes the
+// lock again even when the function panics.
+func (server *Server) withoutLock(action func()) {
+	server.mutex.Unlock()
+	defer server.mutex.Lock()
+	action()
 }
 
 func fail(response http.ResponseWriter, fault Fault) {
