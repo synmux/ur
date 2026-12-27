@@ -33,6 +33,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 
 | Command                   | What it does                                                                                                                                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ur account`              | Shows your plan, [data used and data left](#plan-and-data)                                                                                      |
 | `ur locations [search]`   | Lists countries, or searches for a country, region or city                                                                                      |
 | `ur proxy create [place]` | Makes a proxy and prints its URLs. `--name` chooses its name, and `--residential` limits it to [home and mobile connections](#residential-only) |
 | `ur proxy list`           | Lists your proxies                                                                                                                              |
@@ -79,9 +80,23 @@ To check that a proxy works, ask URnetwork where you appear to be:
 curl --proxy "$(ur proxy url germany --http)" https://api.bringyour.com/my-ip-info
 ```
 
+### Plan and data
+
+```console
+$ ur account
+Plan       Pro
+Data used  1.25 TiB of 30.00 TiB
+Data left  28.50 TiB
+Reserved   256.00 GiB for open connections
+```
+
+- This counts the data that you have now: your plan's data, your free data and any that you bought. When URnetwork renews some of it, that part starts again from nothing used, so this isn't a record of everything you have ever used.
+- URnetwork reserves some data for each open connection. What a connection doesn't use comes back when it closes. The line is left out when nothing is reserved.
+- With `--json`, the amounts are in bytes.
+
 ### Scripts
 
-- `--json` works on `locations`, `proxy create`, `proxy list` and `proxy url`.
+- `--json` works on `account`, `locations`, `proxy create`, `proxy list` and `proxy url`.
 - Results go to standard output. Everything else goes to standard error.
 - Send an auth code or API key to `ur login` on standard input, or set `UR_TOKEN` to an API key to skip signing in.
 - The exit code is 0 for success, 1 for a failure and 130 if you cancel.

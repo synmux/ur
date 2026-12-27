@@ -191,6 +191,10 @@ func TestTextFromTheAPICannotDisturbTheTerminal(test *testing.T) {
 	if _, stderr, _ := fixture.run("proxy", "create", "best"); stderr != "Error: Couldn't create \"best-available\": No]0;title more.\n" {
 		test.Errorf("create printed %q", stderr)
 	}
+	fixture.server.SetBalance("Pro\x1b[2J\nplan", 0, 0, 0)
+	if stdout, _ := fixture.mustRun("account"); !strings.HasPrefix(stdout, "Plan       Pro[2J plan\n") {
+		test.Errorf("account printed %q", stdout)
+	}
 	fixture.server.Fail(apitest.PathSearch, apitest.Fault{
 		Status: http.StatusOK,
 		Body:   `{"locations":[{"name":"A","location_type":"ci\u001b[2Jty","country_code":"d\u202ee"}]}`,
@@ -399,6 +403,76 @@ func TestEnvironmentTokenWins(test *testing.T) {
 	}
 	fixture.app.EnvironmentToken = "urn_wrong"
 	fixture.mustFail("didn't accept the token in UR_TOKEN", "proxy", "list")
+}
+
+func TestAccount(test *testing.T) {
+	const gibibyte = int64(1) << 30
+	const tebibyte = 1024 * gibibyte
+	for name, account := range map[string]struct {
+		plan                  string
+		total, left, reserved int64
+		want                  string
+	}{
+		"a founder with connections open": {
+			"Pro (Founder)", 30 * tebibyte, 28*tebibyte + 512*gibibyte, 256 * gibibyte,
+			"Plan       Pro (Founder)\nData used  1.25 TiB of 30.00 TiB\nData left  28.50 TiB\nReserved   256.00 GiB for open connections\n",
+		},
+		"nothing used": {
+			"Free", gibibyte, gibibyte, 0,
+			"Plan       Free\nData used  0 B of 1.00 GiB\nData left  1.00 GiB\n",
+		},
+		"nothing left": {
+			"Free", gibibyte, 0, 0,
+			"Plan       Free\nData used  1.00 GiB of 1.00 GiB\nData left  0 B\n",
+		},
+		"amounts that don't add up yet": {
+			"Pro", 100, 95, 10,
+			"Plan       Pro\nData used  0 B of 100 B\nData left  95 B\nReserved   10 B for open connections\n",
+		},
+		"an amount that rounds up to the next unit": {
+			"Pro", tebibyte, tebibyte - 1, 0,
+			"Plan       Pro\nData used  1 B of 1.00 TiB\nData left  1.00 TiB\n",
+		},
+		"a plan without a name": {
+			"", 3 << 20, 1 << 10, 0,
+			"Plan       unknown\nData used  3.00 MiB of 3.00 MiB\nData left  1.00 KiB\n",
+		},
+	} {
+		test.Run(name, func(test *testing.T) {
+			fixture := newSignedInFixture(test)
+			fixture.server.SetBalance(account.plan, account.total, account.left, account.reserved)
+			if stdout, stderr := fixture.mustRun("account"); stdout != account.want || stderr != "" {
+				test.Errorf("got:\n%s\nwant:\n%s\nstderr: %s", stdout, account.want, stderr)
+			}
+		})
+	}
+}
+
+func TestAccountJSON(test *testing.T) {
+	fixture := newSignedInFixture(test)
+	fixture.server.SetBalance("Pro (Founder)", 1000, 600, 100)
+	stdout, _ := fixture.mustRun("stats", "--json")
+	var account map[string]any
+	if err := json.Unmarshal([]byte(stdout), &account); err != nil {
+		test.Fatal(err)
+	}
+	want := map[string]any{
+		"plan": "Pro (Founder)", "data_total_bytes": 1000.0, "data_used_bytes": 300.0,
+		"data_left_bytes": 600.0, "data_reserved_bytes": 100.0,
+	}
+	if !maps.Equal(account, want) {
+		test.Errorf("account = %v, want %v", account, want)
+	}
+}
+
+func TestAccountProblems(test *testing.T) {
+	newFixture(test).mustFail("You're not signed in. Run `ur login` first.", "account")
+
+	fixture := newSignedInFixture(test)
+	fixture.server.Fail(apitest.PathBalance, apitest.Fault{
+		Status: http.StatusOK, Body: `{"plan_label":"Pro","start_balance_byte_count":5,"open_transfer_byte_count":0}`,
+	})
+	fixture.mustFail("URnetwork's answer doesn't say how much data you have.", "account")
 }
 
 func TestLocations(test *testing.T) {

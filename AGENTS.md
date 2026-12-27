@@ -5,7 +5,7 @@
 ## Scope
 
 1. Hosted proxies: sign in, find a location, create, list, remove, and print HTTP and SOCKS URLs. **Done.**
-2. Account stats: plan, data used and data left.
+2. Account stats: plan, data used and data left. **Done.**
 3. `ur socks`: a SOCKS proxy on localhost that lasts until Ctrl-C.
 4. Provider earnings. Secondary.
 
@@ -55,6 +55,9 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - `net/http` resends a request that has an `Idempotency-Key` by itself when a reused connection breaks, and reports only the last answer. `api.Client` counts the sends, so that it can still say when a change may have been made.
 - `proxy_config.exit_class` makes a proxy residential only, and `residential` is its only value. It needs UR Pro, can't be changed afterwards, and has no fallback: a location without a residential exit is a refusal, and a proxy that loses its last one stops working. The location lists don't say which places have one.
 - Location search is fuzzy, unsorted, and returns the surroundings of each match. `match_distance` is missing for an exact match and for the places inside one. A leading "the" can stop it from finding anything.
+- `/subscription/balance` covers only the data that the account holds now. Used is the start balance less the balance and the open transfers, and never below 0, as in URnetwork's own apps (`UsedBalanceByteCount` in its SDK). No route has a history of data used: `/account/usage` is only about agent keys, and `/transfer/stats` is data provided to others.
+- Free data is renewed every day at 00:00 UTC, on Pro too, and a plan's data once per cycle. The old data stays usable for a while after that (an hour for free data, a day for a plan's). `active_transfer_balances` lists it, but the totals leave it out, so the list can add up to more. An entry has `pro` for a plan's data and `paid` for data that brought in money, but nothing tells the free kinds apart.
+- `plan_label` is the plan's name for people: `Free`, `Pro` or `Pro (Founder)`. The `plan` fields say `supporter` for both kinds of Pro. The account's proxy limit isn't in the answer.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 

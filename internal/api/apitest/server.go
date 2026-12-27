@@ -28,6 +28,7 @@ const (
 	PathCreateProxy = "/network/auth-client"
 	PathListProxies = "/network/proxies"
 	PathRemoveProxy = "/network/remove-client"
+	PathBalance     = "/subscription/balance"
 )
 
 const (
@@ -76,6 +77,7 @@ type Server struct {
 	before    map[string]func()
 	requests  []Request
 	noSOCKS   bool
+	balance   map[string]any
 }
 
 // NewServer starts a stand-in that has a few real places and no proxies. It
@@ -147,6 +149,20 @@ func (server *Server) WithoutSOCKS() {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
 	server.noSOCKS = true
+}
+
+// SetBalance gives the account a plan and data, in bytes.
+func (server *Server) SetBalance(plan string, total, left, reserved int64) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.balance = map[string]any{
+		"plan_label":                    plan,
+		"start_balance_byte_count":      total,
+		"balance_byte_count":            left,
+		"open_transfer_byte_count":      reserved,
+		"pending_payout_usd_nano_cents": 0,
+		"onboarding_offer":              nil,
+	}
 }
 
 // Refuse makes every request to a path answer with a refusal message.
@@ -295,6 +311,8 @@ func (server *Server) route(response http.ResponseWriter, request *http.Request,
 		server.search(response, body)
 	case "GET " + PathListProxies:
 		answer(response, map[string]any{"clients": server.proxies, "plan": map[string]bool{"pro": !server.noSOCKS}})
+	case "GET " + PathBalance:
+		answer(response, server.balance)
 	case "POST " + PathCreateProxy:
 		server.createProxy(response, request, body)
 	case "POST " + PathRemoveProxy:
