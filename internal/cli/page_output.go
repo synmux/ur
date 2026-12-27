@@ -170,14 +170,17 @@ func (output *pageOutput) write(page io.Reader) (int64, error) {
 // refuses anything that isn't text.
 func writeToTerminal(terminal io.Writer, page io.Reader) error {
 	buffered := bufio.NewReaderSize(page, sniffedBytes)
-	start, _ := buffered.Peek(sniffedBytes) // an error comes back when the page is copied
+	start, err := buffered.Peek(sniffedBytes)
 	if !strings.HasPrefix(http.DetectContentType(start), "text/") {
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
 		return errors.New("the page isn't text, so ur doesn't show it in a terminal. To save it, give --out the name of a file")
 	}
 	ending := &lastByte{}
 	cleaned := text.NewTerminalWriter(io.MultiWriter(terminal, ending))
-	_, copyError := io.Copy(cleaned, buffered)
-	err := errors.Join(copyError, cleaned.Close())
+	_, copyError := io.Copy(cleaned, buffered) // which meets the error of Peek again
+	err = errors.Join(copyError, cleaned.Close())
 	if ending.wasWritten && ending.value != '\n' {
 		// Or the next prompt, or the error, would share the line.
 		_, endingError := io.WriteString(terminal, "\n")

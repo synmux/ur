@@ -482,6 +482,7 @@ func TestParseAddress(test *testing.T) {
 		"app.localhost:3000", "router", "127.0.0.1..", "printer.local", "nas.home.arpa", "metadata.google.internal",
 		"１２７.0.0.１", "printer.ｌocal", "127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.1.1:8080", "169.254.169.254", "100.100.100.100", "0.0.0.0", "255.255.255.255",
 		"[::1]", "[::]", "[::ffff:192.168.1.1]", "[fe80::1%25en0]", "[fd00::1]", "[64:ff9b::a00:1]", "[::ffff:0:127.0.0.1]",
+		"[::1%25lo]", "[::ffff:127.0.0.1%25lo]", "127.0.0.1%25lo", "127.0.0.1.%25lo", "localhost%25lo",
 	} {
 		_, err := fetch.ParseAddress("http://" + host + "/")
 		var local *fetch.LocalHostError

@@ -112,9 +112,10 @@ func checkAddress(address *url.URL) error {
 func checkHost(host string) error {
 	// net/http reads "１２７.0.0.１" as 127.0.0.1. This finds most such names before
 	// ur makes a proxy, and the tunnel checks what net/http made of the rest.
-	name := strings.TrimRight(strings.ToLower(norm.NFKC.String(host)), ".")
+	name, _, _ := strings.Cut(strings.ToLower(norm.NFKC.String(host)), "%") // as in "fe80::1%en0"
+	name = strings.TrimRight(name, ".")
 	if address, err := netip.ParseAddr(name); err == nil {
-		address = address.Unmap().WithZone("")
+		address = address.Unmap()
 		if slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) }) {
 			return &LocalHostError{Host: host}
 		}

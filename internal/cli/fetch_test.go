@@ -318,6 +318,12 @@ func TestFetchToATerminal(test *testing.T) {
 	network.AddSite("picture.example", respond(http.StatusOK, binary))
 	network.AddSite("bad-picture.example", respond(http.StatusInternalServerError, binary))
 	network.AddSite("cut.example", cutShort)
+	network.AddSite("cut-picture.example", func(response http.ResponseWriter, _ *http.Request) {
+		response.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(response, binary)
+		_ = http.NewResponseController(response).Flush()
+		panic(http.ErrAbortHandler)
+	})
 	for address, want := range map[string][2]string{ // in a pipe, and in a terminal
 		"codes.example": {"\x1b[2Jred\r\ntext", "[2Jred\ntext\n"}, "line.example": {"a line\n", "a line\n"}, "ending.example": {"a line\n\u202e", "a line\n"}, "empty.example": {"", ""},
 	} {
@@ -330,6 +336,7 @@ func TestFetchToATerminal(test *testing.T) {
 	}
 	fixture.mustFail("The page isn't text, so ur doesn't show it in a terminal. To save it, give --out the name of a file.", "fetch", "picture.example")
 	fixture.mustFail("The website at bad-picture.example answered with HTTP 500 (Internal Server Error).\nThe page isn't text", "fetch", "bad-picture.example")
+	fixture.mustFail("The connection to cut-picture.example ended before the page was complete.", "fetch", "http://cut-picture.example")
 	if stdout, stderr, exitCode := fixture.run("fetch", "http://cut.example"); exitCode != 1 || stdout != "part\n" ||
 		!strings.Contains(stderr, "ended before the page was complete") {
 		test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
