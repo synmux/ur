@@ -4,11 +4,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/synmux/ur/internal/earnings"
+	"github.com/synmux/ur/internal/fleet"
 )
 
 func TestDeviceNames(test *testing.T) {
-	devices := []earnings.Device{
+	devices := []fleet.Device{
 		{ClientID: "0a1b2c3d-1111-aaaa", Name: "provider"},
 		{ClientID: "0b1b2c3d-2222-bbbb", Name: "Attic"},
 		{ClientID: "0c1b2c3d-3333-cccc", Name: "provider"},

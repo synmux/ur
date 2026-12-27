@@ -150,7 +150,8 @@ func TestProblemDetailsAreReadable(test *testing.T) {
 func TestSharingDays(test *testing.T) {
 	server, client := newServerAndClient(test)
 	server.SetAnswer(apitest.PathSharingDays, `{"created_time": "2026-12-27T12:00:00.5Z", "providers": [
-		{"client_id": "one", "connected": true, "uptime_last_24h": 1.13, "transfer_data_last_24h": 1.5, "payout_last_24h": 0},
+		{"client_id": "one", "connected": true, "uptime_last_24h": 1.13, "transfer_data_last_24h": 1.5, "payout_last_24h": 0,
+			"clients_last_24h": 7, "contracts_last_24h": 40, "search_interest_last_24h": 300},
 		{"client_id": "two-connections", "connected": true, "uptime_last_24h": 47.9, "transfer_data_last_24h": 0}
 	]}`)
 	days, madeAt, err := client.SharingDays(context.Background())
@@ -158,29 +159,13 @@ func TestSharingDays(test *testing.T) {
 		test.Fatal(err)
 	}
 	want := []api.SharingDay{
-		{ClientID: "one", Connected: true, ConnectedTime: time.Hour + 468*time.Second, SharedBytes: 3 << 29},
+		{
+			ClientID: "one", Connected: true, ConnectedTime: time.Hour + 468*time.Second, SharedBytes: 3 << 29,
+			Users: 7, Contracts: 40, Offers: 300,
+		},
 		{ClientID: "two-connections", Connected: true, ConnectedTime: 24 * time.Hour},
 	}
 	if !slices.Equal(days, want) || !madeAt.Equal(time.Date(2026, 12, 27, 12, 0, 0, 5e8, time.UTC)) {
 		test.Errorf("got %+v at %v, want %+v", days, madeAt, want)
-	}
-}
-
-func TestSharingStatuses(test *testing.T) {
-	server, client := newServerAndClient(test)
-	server.SetAnswer(apitest.PathSharingStatuses+"?format=compact", `{"providers": [
-		{"client_id": "one", "reason": "none", "reason_code": "none",
-			"appearances": {"start_minute": 1, "bucket_seconds": 60, "appearances_per_minute": [3, 0, 4]}},
-		{"client_id": "two", "reason": "not_providing", "reason_code": "not_providing"}
-	], "provided": {"epoch": 3, "usage_byte_count": 9, "unpaid_byte_count": 5}}`)
-	statuses, err := client.SharingStatuses(context.Background())
-	if err != nil {
-		test.Fatal(err)
-	}
-	want := []api.SharingStatus{
-		{ClientID: "one", State: api.SharingFine, Offers: 7}, {ClientID: "two", State: api.SharingTurnedOff},
-	}
-	if len(statuses.Devices) != 2 || statuses.Devices[0] != want[0] || statuses.Devices[1] != want[1] || statuses.UnpaidBytes != 5 {
-		test.Errorf("got %+v, want %+v and 5 unpaid bytes", statuses, want)
 	}
 }

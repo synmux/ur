@@ -51,6 +51,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 | Command                   | What it does                                                                                                                                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ur account`              | Shows your plan, [data used and data left](#plan-and-data)                                                                                      |
+| `ur devices [name]…`      | Shows [everything about the devices on your account](#devices), or only about those that you name. `--short` prints one line for each           |
 | `ur earnings`             | Shows what you [earned by sharing your connection](#earnings), week by week, and how your devices are doing                                     |
 | `ur fetch <address>`      | [Fetches a web page](#fetch-a-page) from the best available place, or from `--location`. `--out` saves it to a file                             |
 | `ur locations [search]`   | Lists countries, or searches for a country, region or city                                                                                      |
@@ -60,7 +61,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 | `ur proxy url [name]`     | Prints a proxy's URLs, or only one with `--http` or `--socks`                                                                                   |
 | `ur proxy remove [name]…` | Removes proxies for good, after asking. `--yes` doesn't ask                                                                                     |
 
-Leave out a place or a name and `ur` lets you pick from a list.
+Leave out a place, or the name of a proxy, and `ur` lets you pick from a list.
 
 A proxy keeps working until you remove it, but URnetwork retires one that nobody uses for 30 days.
 
@@ -203,9 +204,51 @@ Shed    limited by URnetwork  256.00 MiB     12.5 h            1 time
 - A device that is limited by URnetwork didn't pass one of its checks. It never says which one. If the device is still offered to people, the usual reason is that URnetwork doesn't recognise its internet address, or one of them, as a home connection. It can still share and earn, but URnetwork prefers other devices for people who ask for the best connections.
 - `--weeks` shows more than the last 8 settled weeks, up to 104. The list has your 20 busiest devices, and `--json` has them all. In the JSON, amounts of data are in bytes, and earnings are SN25α as text, so that no program rounds them.
 
+### Devices
+
+This shows what URnetwork knows about the devices that are signed in to your account, whether or not they share their connection:
+
+```console
+$ ur devices
+Attic
+  Status        online since 26 Dec 18:00:00
+  System        linux arm64
+  Added         3 Oct 2026
+  Sharing       yes
+  Country       Germany
+  Offered to    people who ask for quality (tier 0). Those who ask for speed
+                (tier 3) get it only when URnetwork runs out of other devices
+  Offered       42 times in the last hour, 900 times in 24 hours
+  Shared        2.50 GiB in 24 hours, with 17 other devices under 130 contracts
+  Paid for      75.00 GiB in the last settled week
+  Reliability   100% over 5 minutes, 100% over an hour, 98.4% over 12 hours
+  Speed         2.45 MB/s
+  Delay         35 ms more than expected
+  Websites      19 of 20 test pages loaded, last tried at 21:40:00
+  Connected to  alpha (connect g1)
+  ID            0a1b2c3d-0000-4000-8000-000000000001
+
+My phone
+  Status        offline, last connected 20 Dec 09:00:00
+  System        16.1 Pixel 8
+  Added         3 Oct 2026
+  Sharing       no
+  ID            0c1b2c3d-0000-4000-8000-000000000003
+```
+
+- `ur devices attic` shows only that device. The start of an ID works too, and so do several names. `--short` prints one line for each device, and `--json` has a few more figures.
+- These are the devices on your URnetwork account, wherever they are, and not the other things on your Wi-Fi. `ur` can't tell which one of them is this computer. Your proxies are in `ur proxy list`.
+- URnetwork doesn't keep when a device went offline, only when it last connected. It forgets a device that hasn't connected for about 30 days, until you sign in on it again.
+- The system is what the app on the device says. Some apps, such as URnetwork's own program for sharing a connection, don't say.
+- When something is in the way of sharing, there is a line that says why. Most of those are in URnetwork's own words, in which a client is somebody who uses a connection. [Earnings](#earnings) has more about a device that is limited by URnetwork.
+- URnetwork offers people the devices in the lowest tier first, and 0 is the best. A score that is too low has what it should be after it.
+- A contract is an agreement about a small amount of data. A busy device has many of them.
+- A device that has both IPv4 and IPv6 usually has two connections.
+- If you share from more than 32 devices, URnetwork describes only 32 at once. Name another one to see how its sharing is going.
+
 ### Scripts
 
-- `--json` works on `account`, `earnings`, `locations`, `proxy create`, `proxy list` and `proxy url`.
+- `--json` works on `account`, `devices`, `earnings`, `locations`, `proxy create`, `proxy list` and `proxy url`.
 - Results go to standard output. Everything else goes to standard error.
 - Send an auth code or API key to `ur login` on standard input, or set `UR_TOKEN` to an API key to skip signing in.
 - The exit code is 0 for success, 1 for a failure and 130 if you cancel.

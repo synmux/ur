@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"fmt"
 
-	"github.com/synmux/ur/internal/earnings"
+	"github.com/synmux/ur/internal/fleet"
 	"github.com/synmux/ur/internal/text"
 )
 
@@ -12,7 +12,7 @@ import (
 // have the same name, such as "provider" for those that run URnetwork's own
 // program for sharing a connection. Those get the start of their ID too, or all
 // of it when they were added so close together that their IDs start the same.
-func deviceNames(devices []earnings.Device) []string {
+func deviceNames(devices []fleet.Device) []string {
 	names := make([]string, len(devices))
 	withStart := make([]string, len(devices))
 	timesUsed := map[string]int{}

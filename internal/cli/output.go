@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/synmux/ur/internal/text"
 )
@@ -51,6 +52,56 @@ func alignRow(cells []string, widths []int) string {
 		line.WriteString(columnGap)
 	}
 	return strings.TrimRight(line.String(), " ")
+}
+
+// card is what is known about one thing, on a line for each detail.
+type card struct {
+	title   string
+	details []detail
+}
+
+type detail struct{ label, value string }
+
+// add adds a detail, unless there is nothing to say. The value can come from the
+// API. Without a label, it goes under the value before it.
+func (described *card) add(label, value string) {
+	if value = text.Printable(value); value != "" {
+		described.details = append(described.details, detail{label, value})
+	}
+}
+
+const (
+	cardIndent = "  "
+	// cardWidth keeps long values readable. It doesn't depend on the terminal, so
+	// that the output is the same in a file.
+	cardWidth = 80
+)
+
+// writeCards prints cards with an empty line between them. Their values line up.
+func writeCards(output io.Writer, cards []card) error {
+	widest := 0
+	for _, printed := range cards {
+		for _, line := range printed.details {
+			widest = max(widest, lipgloss.Width(line.label))
+		}
+	}
+	valueIndent := strings.Repeat(" ", len(cardIndent)+widest+len(columnGap))
+	var lines strings.Builder
+	for position, printed := range cards {
+		if position > 0 {
+			lines.WriteString("\n")
+		}
+		lines.WriteString(headingStyle.Render(printed.title) + "\n")
+		for _, line := range printed.details {
+			label := cardIndent + line.label + strings.Repeat(" ", widest-lipgloss.Width(line.label)) + columnGap
+			value := ansi.Wrap(line.value, cardWidth-len(valueIndent), "")
+			lines.WriteString(label + strings.ReplaceAll(value, "\n", "\n"+valueIndent) + "\n")
+		}
+	}
+	if _, err := lipgloss.Fprint(output, lines.String()); err != nil {
+		return fmt.Errorf("couldn't print the result: %w", err)
+	}
+	return nil
 }
 
 // writeJSON prints a value for other programs to read.

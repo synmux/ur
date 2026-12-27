@@ -13,6 +13,7 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/earnings"
+	"github.com/synmux/ur/internal/fleet"
 )
 
 const (
@@ -107,7 +108,7 @@ func (app *App) showEarnings(ctx context.Context, limit int, asJSON bool) error 
 	defer stop()
 	// The devices take several seconds and the rest doesn't, so everything is
 	// asked for at the same time, but the devices are shown last.
-	waitForDevices := inBackground(func() (earnings.Devices, error) { return earnings.ReadDevices(ctx, client) })
+	waitForDevices := inBackground(func() (fleet.Devices, error) { return earnings.ReadDevices(ctx, client) })
 	waitForWallets := inBackground(func() (earnings.Wallets, error) { return earnings.ReadWallets(ctx, client) })
 	epochs, err := client.Epochs(ctx, limit)
 	if err != nil {
@@ -152,7 +153,7 @@ func missingEarnings(walletsErr, devicesErr error) error {
 
 // describeEarnings puts everything together for other programs.
 func describeEarnings(
-	weeks []earnings.Week, wallets found[earnings.Wallets], arePaid bool, devices found[earnings.Devices],
+	weeks []earnings.Week, wallets found[earnings.Wallets], arePaid bool, devices found[fleet.Devices],
 ) earningsOutput {
 	output := earningsOutput{Weeks: []weekOutput{}}
 	if wallets.err == nil {
@@ -260,7 +261,7 @@ func (app *App) describeEarned(week earnings.Week) string {
 	return week.Earned.String()
 }
 
-func (app *App) printDevices(devices earnings.Devices) error {
+func (app *App) printDevices(devices fleet.Devices) error {
 	if len(devices.List) == 0 {
 		return app.printEarningsText("\nNone of your devices shares its connection.\n")
 	}
@@ -287,8 +288,8 @@ func (app *App) printDevices(devices earnings.Devices) error {
 	if left := devices.List[len(shown):]; len(left) > 0 {
 		app.note("The list leaves out %s. `ur earnings --json` has them all.", countOf(len(left), "device"))
 	}
-	if madeAt := devices.MadeAt; !madeAt.IsZero() && app.Now().Sub(madeAt) > oldFigures {
-		app.note("URnetwork last looked at your devices at %s.", formatTime(madeAt, app.Now()))
+	if app.areOld(devices.MadeAt) {
+		app.note("URnetwork last looked at your devices at %s.", formatTime(devices.MadeAt, app.Now()))
 	}
 	return nil
 }
@@ -308,7 +309,7 @@ var sharingStates = map[api.SharingState]string{
 	api.SharingLimited:         "limited by URnetwork",
 }
 
-func describeSharing(device earnings.Device) string {
+func describeSharing(device fleet.Device) string {
 	if device.Status != nil {
 		if state, isKnown := sharingStates[device.Status.State]; isKnown {
 			return state
@@ -324,7 +325,7 @@ func describeSharing(device earnings.Device) string {
 }
 
 // noteUnpaid says when sharing earns nothing because there is nowhere to pay it.
-func (app *App) noteUnpaid(weeks []earnings.Week, isUnpaid bool, devices earnings.Devices) {
+func (app *App) noteUnpaid(weeks []earnings.Week, isUnpaid bool, devices fleet.Devices) {
 	switch {
 	case isUnpaid:
 		if mayHaveShared(weeks) || len(devices.List) > 0 {
