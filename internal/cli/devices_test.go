@@ -128,8 +128,8 @@ func shedCard() string {
   Status        online since ` + deviceTime("2026-12-27T19:00:00Z") + `
   Added         ` + localDate(2026, 11, 5) + `
   Sharing       limited by URnetwork
-  Why           It didn't pass one of URnetwork's checks. URnetwork never says
-                which one.
+  Why           It didn't pass a check that isn't shown here. URnetwork never
+                says which one.
   Country       DE, but websites see it in FR
   Offered       1 time in the last hour, 5 times in 24 hours
   Shared        nothing in 24 hours

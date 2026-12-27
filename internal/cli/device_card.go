@@ -17,8 +17,8 @@ const (
 	unknownSystem = "unknown"
 	notMeasured   = "not measured yet"
 	// limitedReason is ur's own, because URnetwork only says that the connection
-	// "isn't eligible".
-	limitedReason = "It didn't pass one of URnetwork's checks. URnetwork never says which one."
+	// "isn't eligible". Everything else on the card can be fine.
+	limitedReason = "It didn't pass a check that isn't shown here. URnetwork never says which one."
 )
 
 // deviceCard shows everything about a device that means something to a person. The
