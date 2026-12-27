@@ -586,7 +586,7 @@ func TestAWebsiteThatFinishesAndStopsReading(test *testing.T) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		mux.Relay(client, towardsWebsite)
+		mux.Relay(test.Context(), client, towardsWebsite)
 	}()
 	time.Sleep(50 * time.Millisecond) // until the buffers are full
 	_ = website.CloseWrite()
@@ -634,7 +634,13 @@ func TestAProgramThatSendsEverythingAtOnce(test *testing.T) {
 func TestTheServerEndsItsConnections(test *testing.T) {
 	forBothKinds(test, func(test *testing.T, useHTTP bool) {
 		fixture := newFixture(test, useHTTP, "Germany")
-		fixture.network.AddServer("echo.example:7", "", echo)
+		finished, silent := make(chan struct{}), make(chan struct{})
+		defer close(silent)
+		fixture.network.AddServer("silent.example:7", "", func(connection net.Conn) {
+			_, _ = io.Copy(io.Discard, connection)
+			close(finished)
+			<-silent
+		})
 		server := mux.NewSOCKS(fixture.rotation, fixture.monitor)
 		if useHTTP {
 			server = mux.NewHTTP(fixture.rotation, fixture.monitor)
@@ -651,15 +657,18 @@ func TestTheServerEndsItsConnections(test *testing.T) {
 		go func() { ended <- server.Serve(ctx, []net.Listener{listener}) }()
 		program := fixture.connect()
 		if useHTTP {
-			_, _ = io.WriteString(program, "CONNECT echo.example:7 HTTP/1.1\r\nHost: echo.example:7\r\n\r\n")
+			_, _ = io.WriteString(program, "CONNECT silent.example:7 HTTP/1.1\r\nHost: silent.example:7\r\n\r\n")
 		} else {
 			_ = socks5.WriteMethods(program, socks5.NoSignIn)
-			_ = socks5.WriteCommand(program, socks5.Connect, socks5.Address{Host: "echo.example", Port: 7})
+			_ = socks5.WriteCommand(program, socks5.Connect, socks5.Address{Host: "silent.example", Port: 7})
 		}
 		fixture.eventually("an open connection", func() bool {
 			live := fixture.monitor.Status().Connections
 			return len(live) == 1 && live[0].Open
 		}, func() any { return fixture.monitor.Status().Connections })
+		// Then only the website can say something, which this one never does.
+		_ = program.(*net.TCPConn).CloseWrite()
+		<-finished
 		stop()
 		select {
 		case err := <-ended:

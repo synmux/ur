@@ -172,14 +172,12 @@ func (server *Server) connectHTTP(response http.ResponseWriter, request *http.Re
 		_ = website.Close()
 		return
 	}
-	stop := context.AfterFunc(request.Context(), func() { _ = connection.Close() })
-	defer stop()
 	// The program can have sent something before the answer.
 	early, _ := buffers.Peek(buffers.Reader.Buffered())
 	client := &clientConnection{Conn: connection, reader: io.MultiReader(bytes.NewReader(bytes.Clone(early)), connection)}
 	_ = client.SetDeadline(time.Time{})
 	_, _ = io.WriteString(client, connected) // a program that is gone is noticed below
-	relay(client, website)
+	relay(request.Context(), client, website)
 }
 
 // answerFailure tells a program why there is no answer from a website.

@@ -174,7 +174,7 @@ func (server *Server) connectSOCKS(ctx context.Context, client *socksClient, add
 		return
 	}
 	client.reply(socks5.Succeeded, socks5.Address{})
-	relay(client, website)
+	relay(ctx, client, website)
 }
 
 // replyFor chooses what SOCKS has to say about a failure.

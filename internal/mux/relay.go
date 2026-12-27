@@ -1,6 +1,7 @@
 package mux
 
 import (
+	"context"
 	"io"
 	"net"
 	"time"
@@ -56,9 +57,15 @@ func closeAsBroken(connection net.Conn) {
 	_ = connection.Close()
 }
 
-// relay copies between a program and a website until both are done, and closes
-// both.
-func relay(client, website net.Conn) {
+// relay copies between a program and a website until both are done or the context
+// ends, and closes both.
+func relay(ctx context.Context, client, website net.Conn) {
+	stop := context.AfterFunc(ctx, func() {
+		// Either one can be what the copying waits for.
+		_ = client.Close()
+		_ = website.Close()
+	})
+	defer stop()
 	sending := make(chan struct{})
 	go func() {
 		defer close(sending)
