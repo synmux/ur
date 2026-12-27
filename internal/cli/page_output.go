@@ -65,7 +65,9 @@ func (app *App) openPageOutput(path string) (*pageOutput, error) {
 // openPageFile prepares a file for a page. A file that one of the streams goes to
 // already is only added to.
 func openPageFile(path string, streams ...io.Writer) (*pageOutput, error) {
-	information, err := os.Stat(path)
+	// This also shows whether the file may be written to. Replacing it only needs
+	// permission for the folder.
+	existing, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		target, err := missingFile(path)
 		if err != nil {
@@ -78,16 +80,16 @@ func openPageFile(path string, streams ...io.Writer) (*pageOutput, error) {
 		return newFileOutput(path, file), nil
 	}
 	if err != nil {
+		if information, statError := os.Stat(path); statError == nil && information.IsDir() {
+			return nil, fmt.Errorf("couldn't save to %s, because it's a folder. Add a file name to it", path)
+		}
 		return nil, err
 	}
-	if information.IsDir() {
-		return nil, fmt.Errorf("couldn't save to %s, because it's a folder. Add a file name to it", path)
-	}
-	// Opening the file shows whether it may be written to. Replacing it only
-	// needs permission for the folder.
-	existing, err := os.OpenFile(path, os.O_WRONLY, 0)
+	// macOS gives other details for the path /dev/stdout than for the file that it
+	// leads to, so this asks the open file.
+	information, err := existing.Stat()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, existing.Close())
 	}
 	if term.IsTerminal(int(existing.Fd())) { // such as /dev/tty
 		return &pageOutput{

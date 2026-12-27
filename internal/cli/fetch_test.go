@@ -321,11 +321,18 @@ func TestFetchToAFileThatIsAlreadyOpen(test *testing.T) {
 	defer func() { _ = log.Close() }()
 	fixture.app.Stdout = log // as with `ur fetch site.example --out /dev/stdout >> log.txt`
 	fixture.mustRun("fetch", "site.example", "--out", path)
+	want := "earlier the page"
+	// Such a path is what /dev/stdout leads to. Linux and macOS each have their own
+	// way to open one.
+	if descriptor := fmt.Sprintf("/dev/fd/%d", log.Fd()); runtime.GOOS != "windows" {
+		fixture.mustRun("fetch", "site.example", "--out", descriptor)
+		want += "the page"
+	}
+	expectFile(test, path, want)
 	fixture.app.Stdout, fixture.app.Stderr = &fixture.stdout, log
 	fixture.mustRun("fetch", "site.example", "--out", path)
-	contents, err := os.ReadFile(path)
-	if err != nil || !strings.HasPrefix(string(contents), "earlier the page") || strings.Count(string(contents), "the page") != 2 {
-		test.Errorf("the file holds %q, %v, want both pages after what was there", contents, err)
+	if contents, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(contents), want) || strings.Count(string(contents), "the page") != strings.Count(want, "the page")+1 {
+		test.Errorf("the file holds %q, %v, want one more page after %q", contents, err, want)
 	}
 }
 
