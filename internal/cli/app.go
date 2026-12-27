@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/fang/v2"
 	"golang.org/x/term"
 
@@ -53,6 +54,7 @@ type App struct {
 	APIOptions       []api.Option
 	TunnelOptions    []tunnel.Option
 	FetchOptions     []fetch.Option
+	ScreenOptions    []tea.ProgramOption
 	Version          string
 	Now              func() time.Time
 }

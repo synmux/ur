@@ -15,6 +15,8 @@ import (
 // maximumFailures is how many different failures a Monitor remembers.
 const maximumFailures = 50
 
+var errReplaced = errors.New("the connection ended because its location gets a new proxy")
+
 // Failure is something that went wrong, once or more often.
 type Failure struct {
 	// Place is where the connection would have come out, or empty.
@@ -53,10 +55,9 @@ type Status struct {
 // Monitor keeps track of connections and failures. Its zero value is not usable;
 // call NewMonitor.
 type Monitor struct {
-	now       func() time.Time
-	onFailure func(Failure)
-	received  atomic.Int64
-	sent      atomic.Int64
+	now      func() time.Time
+	received atomic.Int64
+	sent     atomic.Int64
 
 	mutex       sync.Mutex
 	connections []*connection
@@ -64,11 +65,8 @@ type Monitor struct {
 	failures    []Failure
 }
 
-// NewMonitor returns a Monitor that calls onFailure with each failure. It can be
-// called from several goroutines, but never at the same time.
-func NewMonitor(now func() time.Time, onFailure func(Failure)) *Monitor {
-	return &Monitor{now: now, onFailure: onFailure}
-}
+// NewMonitor returns a Monitor that has seen nothing yet.
+func NewMonitor(now func() time.Time) *Monitor { return &Monitor{now: now} }
 
 // Status returns what is going on.
 func (monitor *Monitor) Status() Status {
@@ -102,9 +100,6 @@ func (monitor *Monitor) fail(place string, problem error) {
 	monitor.failures = append(monitor.failures, failure)
 	if excess := len(monitor.failures) - maximumFailures; excess > 0 {
 		monitor.failures = slices.Delete(monitor.failures, 0, excess)
-	}
-	if monitor.onFailure != nil {
-		monitor.onFailure(failure)
 	}
 }
 
@@ -160,7 +155,12 @@ func (tracked *trackedConnection) Read(buffer []byte) (int, error) {
 	count, err := tracked.Conn.Read(buffer)
 	tracked.live.received.Add(int64(count))
 	tracked.live.monitor.received.Add(int64(count))
-	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || tracked.exit.lifetime.Err() != nil {
+	switch {
+	case err == nil, errors.Is(err, io.EOF):
+		return count, err
+	case tracked.exit.lifetime.Err() != nil:
+		return count, &reportedError{cause: errReplaced} // on purpose, so it is no failure
+	case errors.Is(err, net.ErrClosed):
 		return count, err
 	}
 	// The error itself can have the address of the hosted proxy in it.

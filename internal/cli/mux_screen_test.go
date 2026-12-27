@@ -1,0 +1,154 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/synmux/ur/internal/mux"
+)
+
+// newTestScreen returns a display of what a session might look like.
+func newTestScreen(now time.Time) *muxScreen {
+	shown := muxSnapshot{
+		now: now,
+		places: []mux.PlaceStatus{
+			{Name: "Germany", State: mux.Ready},
+			{Name: "Best available", State: mux.Changing},
+			{Name: "Iceland", State: mux.Failed, Problem: errors.New("couldn't create the proxy \"ur-mux-iceland\": not today")},
+		},
+		traffic: mux.Status{
+			Connections: []mux.ConnectionStatus{
+				{Target: "oldest.example:443", Place: "Germany", Started: now.Add(-time.Hour), Open: true, Received: 3 << 20, Sent: 10},
+				{Target: "a-long-name-" + strings.Repeat("x", 100) + ".example:443", Place: "Germany", Started: now.Add(-61 * time.Second), Open: true},
+				{Target: "waiting.example:80", Started: now},
+			},
+			Total: 12, Received: 5 << 20, Sent: 2048,
+			Failures: []mux.Failure{
+				{Place: "Germany", Message: "first.example:443 refused the connection", Count: 3, Last: now.Add(-time.Minute)},
+				{Message: "none of the locations has a working proxy", Count: 1, Last: now},
+			},
+		},
+	}
+	return &muxScreen{
+		heading: "SOCKS proxy listening on port 6800 of this computer.", introduction: "Point your programs at socks5h://127.0.0.1:6800.",
+		explain: (&App{}).explain, look: func() muxSnapshot { return shown }, shown: shown,
+	}
+}
+
+// linesOf returns the lines of a display without their colours.
+func linesOf(screen *muxScreen) []string {
+	lines := strings.Split(ansi.Strip(screen.View().Content), "\n")
+	for index, line := range lines {
+		lines[index] = strings.TrimRight(line, " ")
+	}
+	return lines
+}
+
+func TestMuxScreenShowsEverything(test *testing.T) {
+	now := time.Date(2026, time.December, 27, 12, 34, 56, 0, time.Local)
+	screen := newTestScreen(now)
+	if drawn := screen.View().Content; drawn != "" {
+		test.Errorf("without a size, it draws %q", drawn)
+	}
+	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 25})
+	want := `SOCKS proxy listening on port 6800 of this computer.
+Point your programs at socks5h://127.0.0.1:6800.
+
+LOCATIONS
+  Germany         ready
+  Best available  getting a new proxy
+  Iceland         out of use: Couldn't create the proxy "ur-mux-iceland": not
+                  today.
+
+CONNECTIONS  3 live, 12 in total, 5.00 MiB received, 2.00 KiB sent
+  WEBSITE                                    LOCATION  TIME     RECEIVED    SENT
+  waiting.example:80                                   0:00     connecting
+  a-long-name-xxxxxxxxxxxxxxxxxxxxxxxxxxxx…  Germany   1:01     0 B         0 B
+  oldest.example:443                         Germany   1:00:00  3.00 MiB    10 B
+
+ERRORS
+  12:34:56  none of the locations has a working proxy
+  12:33:56  Germany: first.example:443 refused the connection (3 times)
+
+
+
+
+
+A location is out of use. Press n to make new proxies.
+n new proxies • q quit`
+	if got := strings.Join(linesOf(screen), "\n"); got != want {
+		test.Errorf("got:\n%s\n\nwant:\n%s", got, want)
+	}
+}
+
+func TestMuxScreenFitsEverySize(test *testing.T) {
+	screen := newTestScreen(time.Now())
+	for index := range 30 {
+		screen.shown.places = append(screen.shown.places, mux.PlaceStatus{Name: fmt.Sprintf("Place %d", index)})
+	}
+	for width := 1; width < 130; width += 7 {
+		for height := 1; height < 60; height++ {
+			screen.Update(tea.WindowSizeMsg{Width: width, Height: height})
+			lines := linesOf(screen)
+			if len(lines) != height {
+				test.Fatalf("%dx%d: it draws %d lines", width, height, len(lines))
+			}
+			for _, line := range lines {
+				if ansi.StringWidth(line) > width {
+					test.Fatalf("%dx%d: the line %q is too long", width, height, line)
+				}
+			}
+			if width > 30 && lines[height-1] != "n new proxies • q quit" {
+				test.Fatalf("%dx%d: the last line is %q", width, height, lines[height-1])
+			}
+		}
+	}
+	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	drawn := strings.Join(linesOf(screen), "\n")
+	for _, want := range []string{"\n  Germany         ready\n", "\n  … and 28 more\n", "\n  oldest.example:443 ", " Germany: first.example:443 refused"} {
+		if !strings.Contains(drawn, want) {
+			test.Errorf("a long section leaves no room for %q:\n%s", want, drawn)
+		}
+	}
+}
+
+func TestMuxScreenNews(test *testing.T) {
+	now := time.Date(2026, time.December, 27, 12, 34, 56, 0, time.Local)
+	for want, change := range map[string]func(*muxSnapshot){
+		"n new proxies • q quit":                                  func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
+		"The proxies are new since 12:34:56.":                     func(shown *muxSnapshot) { shown.replacedAt = now },
+		"Trying again in 5 seconds.":                              func(shown *muxSnapshot) { shown.isReplacing, shown.note = true, "Trying again in 5 seconds." },
+		"ERRORS  none":                                            func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
+		"CONNECTIONS  0 live, 0 in total, 0 B received, 0 B sent": func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
+	} {
+		screen := newTestScreen(now)
+		screen.shown.places = screen.shown.places[:2]
+		change(&screen.shown)
+		screen.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+		if drawn := strings.Join(linesOf(screen), "\n"); !strings.Contains(drawn, "\n"+want) {
+			test.Errorf("no line starts with %q:\n%s", want, drawn)
+		}
+	}
+}
+
+func TestShareLines(test *testing.T) {
+	for _, share := range []struct {
+		available    int
+		wanted, want []int
+	}{
+		{10, []int{2, 3, 1}, []int{2, 3, 1}},
+		{10, []int{50, 2, 50}, []int{4, 2, 4}},
+		{2, []int{5, 5, 5}, []int{1, 1, 0}},
+		{-3, []int{5}, []int{0}},
+	} {
+		if got := shareLines(share.available, share.wanted); fmt.Sprint(got) != fmt.Sprint(share.want) {
+			test.Errorf("shareLines(%d, %v) = %v, want %v", share.available, share.wanted, got, share.want)
+		}
+	}
+}

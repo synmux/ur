@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,7 +42,7 @@ func newFixture(test *testing.T, useHTTP bool, places ...string) *fixture {
 	ctx, cancel := context.WithCancel(test.Context())
 	fixture := &fixture{
 		test: test, network: tunneltest.New(test), useHTTP: useHTTP,
-		rotation: mux.NewRotation(ctx, places), monitor: mux.NewMonitor(time.Now, nil),
+		rotation: mux.NewRotation(ctx, places), monitor: mux.NewMonitor(time.Now),
 	}
 	server := mux.NewSOCKS(fixture.rotation, fixture.monitor)
 	if useHTTP {
@@ -501,6 +500,25 @@ func (stuck stuckDialer) DialContext(ctx context.Context, _, _ string) (net.Conn
 	return nil, ctx.Err()
 }
 
+func TestNewProxiesInterruptAPage(test *testing.T) {
+	fixture := newFixture(test, true, "Germany")
+	arrived := make(chan struct{})
+	fixture.network.AddSite("site.example", func(_ http.ResponseWriter, request *http.Request) {
+		close(arrived)
+		<-request.Context().Done()
+	})
+	go func() {
+		<-arrived
+		fixture.rotation.Suspend()
+	}()
+	contents, statusCode, err := fixture.get("http://site.example/")
+	if want := "ur: the connection ended because its location gets a new proxy.\n"; statusCode != http.StatusBadGateway || contents != want {
+		test.Errorf("got %d %q, %v, want %q", statusCode, contents, err, want)
+	}
+	fixture.expectConnections(0)
+	fixture.expectFailures()
+}
+
 func TestAConnectionBeingMadeMovesToTheNewProxy(test *testing.T) {
 	fixture := newFixture(test, false, "Germany")
 	fixture.network.AddServer("echo.example:7", "", echo)
@@ -676,6 +694,30 @@ func TestUDPEndsWithTheProgram(test *testing.T) {
 	fixture.expectFailures()
 }
 
+func TestNamesFromProgramsCannotDisturbTheTerminal(test *testing.T) {
+	fixture := newFixture(test, false, "Germany")
+	evil := socks5.Address{Host: "evil\x1b[2J.example", Port: 80}
+	fixture.ask(socks5.Connect, evil)
+	_, _, relay := fixture.ask(socks5.Associate, socks5.Address{})
+	packets, err := net.Dial("udp", relay.String())
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer func() { _ = packets.Close() }()
+	datagram, err := socks5.AppendDatagram(nil, evil, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, _ = packets.Write(datagram)
+	fixture.eventually("the name", func() bool {
+		live := fixture.monitor.Status().Connections
+		return len(live) == 1 && live[0].Target == "evil[2J.example:80 (UDP)"
+	}, func() any { return fmt.Sprintf("%+v", fixture.monitor.Status().Connections) })
+	if failures := strings.Join(fixture.failures(), "\n"); failures == "" || strings.Contains(failures, "\x1b") {
+		test.Errorf("failures = %q", failures)
+	}
+}
+
 func TestProxiesWithoutUDP(test *testing.T) {
 	fixture := newFixture(test, false, "Germany")
 	fixture.rotation.Use(0, stuckDialer{})
@@ -684,33 +726,15 @@ func TestProxiesWithoutUDP(test *testing.T) {
 	}
 }
 
-func TestFailuresAreReportedOnce(test *testing.T) {
-	var reported atomic.Int32
-	monitor := mux.NewMonitor(time.Now, func(failure mux.Failure) {
-		if int(reported.Add(1)) != failure.Count {
-			test.Errorf("failure %d has the count %d", reported.Load(), failure.Count)
-		}
-	})
-	ctx, cancel := context.WithCancel(test.Context())
-	rotation := mux.NewRotation(ctx, []string{"Germany"})
-	rotation.Fail(0, errors.New("no luck"))
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		test.Fatal(err)
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- mux.NewSOCKS(rotation, monitor).Serve(ctx, []net.Listener{listener}) }()
-	fixture := &fixture{test: test, address: listener.Addr().String(), rotation: rotation, monitor: monitor}
+func TestTheSameFailureIsCounted(test *testing.T) {
+	fixture := newFixture(test, false, "Germany")
+	fixture.rotation.Fail(0, errors.New("no luck"))
 	for range 3 {
 		if _, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "site.example", Port: 80}); reply != socks5.GeneralFailure {
 			test.Errorf("reply = %d", reply)
 		}
 	}
 	fixture.expectFailures(": none of the locations has a working proxy (3)")
-	cancel()
-	if err := <-ended; err != nil || reported.Load() != 3 {
-		test.Errorf("Serve = %v after %d reports", err, reported.Load())
-	}
 }
 
 func TestListenSkipsTakenPorts(test *testing.T) {

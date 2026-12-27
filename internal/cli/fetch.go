@@ -13,7 +13,6 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/fetch"
-	"github.com/synmux/ur/internal/location"
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
 	"github.com/synmux/ur/internal/tunnel"
@@ -24,9 +23,6 @@ const (
 	// Listing the proxies and creating one can each take a minute when
 	// URnetwork is slow.
 	longestFetchLockWait = 2 * time.Minute
-	// Hosted proxies get the United States when no place is asked for. That is
-	// URnetwork's choice, so it could change.
-	usualBestAvailable = "usually the United States"
 )
 
 // fetchChoices are the options of `ur fetch`.
@@ -119,11 +115,7 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 	}
 	fetcher := fetch.New(through, app.FetchOptions...)
 
-	label := location.BestAvailable + ", " + usualBestAvailable
-	if place != nil {
-		label = location.Label(*place)
-	}
-	app.note("Fetching %s. Location: %s.", address.Hostname(), describeExits(label, choices.residentialOnly))
+	app.note("Fetching %s. Location: %s.", address.Hostname(), describeExits(describePlace(place), choices.residentialOnly))
 	return app.savePage(ctx, fetcher, address, output)
 }
 

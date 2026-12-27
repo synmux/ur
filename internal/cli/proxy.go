@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/synmux/ur/internal/api"
-	"github.com/synmux/ur/internal/location"
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/text"
 )
@@ -117,11 +116,7 @@ func (app *App) createProxy(ctx context.Context, query, name string, residential
 	if err != nil {
 		return fmt.Errorf("the proxy %q was created, but ur %w", name, err)
 	}
-	label := location.BestAvailable
-	if place != nil {
-		label = location.Label(*place)
-	}
-	app.note("Created %q. Location: %s.", created.Name, describeExits(label, residentialOnly))
+	app.note("Created %q. Location: %s.", created.Name, describeExits(placeLabel(place), residentialOnly))
 	return app.showURLs(created, asJSON)
 }
 

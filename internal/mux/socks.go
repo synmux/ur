@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/socks5"
+	"github.com/synmux/ur/internal/text"
 	"github.com/synmux/ur/internal/tunnel"
 )
 
@@ -295,7 +296,8 @@ func (relayed *datagramRelay) send() {
 		}
 		if address != latest {
 			latest = address
-			relayed.website.live.update(func(description *ConnectionStatus) { description.Target = address.String() + " (UDP)" })
+			target := text.Printable(address.String()) + " (UDP)"
+			relayed.website.live.update(func(description *ConnectionStatus) { description.Target = target })
 		}
 		_, err = relayed.website.Write(buffer[:length])
 		switch {
