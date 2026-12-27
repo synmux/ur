@@ -207,6 +207,20 @@ func TestCreateProxyRefusalIsFinal(test *testing.T) {
 	}
 }
 
+func TestRefusalSaysWhenToTryAgain(test *testing.T) {
+	server := apitest.NewServer(test)
+	server.Fail(apitest.PathCreateProxy, apitest.Fault{Refusal: "Your plan allows 20 new proxies a minute.", RetryAfter: 12.5})
+	client := newClient(test, server)
+	_, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "one"})
+	var refusal *api.RefusalError
+	if !errors.As(err, &refusal) || refusal.RetryAfter != 12500*time.Millisecond {
+		test.Errorf("error = %#v, want a refusal for 12.5 seconds", err)
+	}
+	if _, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "one"}); err != nil {
+		test.Errorf("trying again = %v", err)
+	}
+}
+
 func TestEveryCallReportsRefusals(test *testing.T) {
 	calls := map[string]func(*api.Client) error{
 		apitest.PathListProxies: func(client *api.Client) error { _, err := client.ListProxies(context.Background()); return err },

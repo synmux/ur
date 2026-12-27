@@ -168,8 +168,8 @@ func (app *App) fetchProxy(
 	if err != nil {
 		return proxy.Proxy{}, err
 	}
-	if kept, found := proxy.FindForFetch(records, place, residentialOnly); found {
-		return proxy.FromRecord(kept)
+	if kept := proxy.FindKept(records, proxy.ForFetch, place, residentialOnly); len(kept) > 0 {
+		return proxy.FromRecord(kept[0])
 	}
 
 	var made proxy.Proxy
@@ -179,8 +179,8 @@ func (app *App) fetchProxy(
 		if err != nil {
 			return err
 		}
-		if kept, found := proxy.FindForFetch(records, place, residentialOnly); found {
-			made, err = proxy.FromRecord(kept)
+		if kept := proxy.FindKept(records, proxy.ForFetch, place, residentialOnly); len(kept) > 0 {
+			made, err = proxy.FromRecord(kept[0])
 			return err
 		}
 		made, err = app.createFetchProxy(ctx, client, records, place, residentialOnly)
@@ -207,7 +207,7 @@ func (app *App) createFetchProxy(
 	if err != nil {
 		return proxy.Proxy{}, err
 	}
-	wanted := proxy.NewForFetch(place, residentialOnly, existing)
+	wanted := proxy.NewKept(proxy.ForFetch, place, residentialOnly, existing)
 	record, err := client.CreateProxy(ctx, wanted)
 	if err != nil {
 		return proxy.Proxy{}, failedChange(err,

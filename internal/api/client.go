@@ -215,14 +215,16 @@ func (client *Client) send(ctx context.Context, operation call, body []byte) ([]
 func refusalIn(answer []byte) error {
 	var refused struct {
 		Error *struct {
-			Message string `json:"message"`
+			Message           string  `json:"message"`
+			RetryAfterSeconds float64 `json:"retry_after_seconds"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(answer, &refused); err != nil || refused.Error == nil {
 		return nil // an answer that can't be read is reported when it is decoded
 	}
 	return &RefusalError{
-		Message: cmp.Or(tidyMessage(refused.Error.Message), "URnetwork refused the request without saying why"),
+		Message:    cmp.Or(tidyMessage(refused.Error.Message), "URnetwork refused the request without saying why"),
+		RetryAfter: time.Duration(max(refused.Error.RetryAfterSeconds, 0) * float64(time.Second)),
 	}
 }
 

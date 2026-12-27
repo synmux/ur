@@ -81,16 +81,13 @@ func (directory Directory) Path() (string, error) { return directory.path, direc
 func (directory Directory) WhileLocked(
 	ctx context.Context, lockName string, longestWait time.Duration, action func() error,
 ) error {
-	if directory.unavailable != nil {
-		return &LockError{Cause: directory.unavailable}
-	}
-	if err := os.MkdirAll(directory.path, directoryMode); err != nil {
-		return &LockError{Cause: fmt.Errorf("couldn't create the settings folder: %w", err)}
+	lock, err := directory.newLock(lockName)
+	if err != nil {
+		return err
 	}
 	waiting, cancel := context.WithTimeout(ctx, longestWait)
 	defer cancel()
-	lock := flock.New(filepath.Join(directory.path, lockName), flock.SetPermissions(lockMode))
-	_, err := lock.TryLockContext(waiting, lockRetryDelay)
+	_, err = lock.TryLockContext(waiting, lockRetryDelay)
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
@@ -101,8 +98,38 @@ func (directory Directory) WhileLocked(
 		return &LockError{Cause: fmt.Errorf("couldn't lock %s: %w", lockName, err)}
 	}
 	defer func() { _ = lock.Unlock() }() // the lock also ends with the program
-	// A strict umask can take away the permission to open the file again. If this
-	// fails, the lock still holds.
-	_ = os.Chmod(lock.Path(), lockMode)
+	keepOpenable(lock)
 	return action()
 }
+
+// Claim takes a lock until it is released or the program ends. It returns ErrBusy
+// at once when another ur has the lock, and a LockError when there can't be one.
+func (directory Directory) Claim(lockName string) (release func(), err error) {
+	lock, err := directory.newLock(lockName)
+	if err != nil {
+		return nil, err
+	}
+	switch isOurs, err := lock.TryLock(); {
+	case err != nil:
+		return nil, &LockError{Cause: fmt.Errorf("couldn't lock %s: %w", lockName, err)}
+	case !isOurs:
+		return nil, ErrBusy
+	}
+	keepOpenable(lock)
+	return func() { _ = lock.Unlock() }, nil
+}
+
+// newLock returns a lock that nobody has taken yet, in a folder that exists.
+func (directory Directory) newLock(lockName string) (*flock.Flock, error) {
+	if directory.unavailable != nil {
+		return nil, &LockError{Cause: directory.unavailable}
+	}
+	if err := os.MkdirAll(directory.path, directoryMode); err != nil {
+		return nil, &LockError{Cause: fmt.Errorf("couldn't create the settings folder: %w", err)}
+	}
+	return flock.New(filepath.Join(directory.path, lockName), flock.SetPermissions(lockMode)), nil
+}
+
+// keepOpenable lets the next ur open the file of a lock. A strict umask can take
+// that permission away. If this fails, the lock still holds.
+func keepOpenable(lock *flock.Flock) { _ = os.Chmod(lock.Path(), lockMode) }

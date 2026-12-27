@@ -46,6 +46,9 @@ type Fault struct {
 	Header http.Header
 	// Drop closes the connection instead of answering.
 	Drop bool
+	// Refusal answers with a refusal instead, and with how many seconds to wait.
+	Refusal    string
+	RetryAfter float64
 	// AfterActing handles the request before failing, as when an answer is lost
 	// on its way back.
 	AfterActing bool
@@ -273,6 +276,12 @@ func fail(response http.ResponseWriter, fault Fault) {
 			panic(err)
 		}
 		_ = connection.Close()
+		return
+	}
+	if fault.Refusal != "" {
+		answer(response, map[string]any{
+			"error": map[string]any{"message": fault.Refusal, "retry_after_seconds": fault.RetryAfter},
+		})
 		return
 	}
 	for name, values := range fault.Header {
