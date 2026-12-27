@@ -312,13 +312,14 @@ func TestFetchToATerminal(test *testing.T) {
 	const binary = "\x89PNG\r\n\x1a\n\x00\x00"
 	fixture, network := newFetchFixture(test)
 	network.AddSite("codes.example", respond(http.StatusOK, "\x1b[2Jred\r\ntext"))
+	network.AddSite("ending.example", respond(http.StatusOK, "a line\n\u202e"))
 	network.AddSite("line.example", respond(http.StatusOK, "a line\n"))
 	network.AddSite("empty.example", respond(http.StatusOK, ""))
 	network.AddSite("picture.example", respond(http.StatusOK, binary))
 	network.AddSite("bad-picture.example", respond(http.StatusInternalServerError, binary))
 	network.AddSite("cut.example", cutShort)
 	for address, want := range map[string][2]string{ // in a pipe, and in a terminal
-		"codes.example": {"\x1b[2Jred\r\ntext", "[2Jred\ntext\n"}, "line.example": {"a line\n", "a line\n"}, "empty.example": {"", ""},
+		"codes.example": {"\x1b[2Jred\r\ntext", "[2Jred\ntext\n"}, "line.example": {"a line\n", "a line\n"}, "ending.example": {"a line\n\u202e", "a line\n"}, "empty.example": {"", ""},
 	} {
 		for index, isTerminal := range []bool{false, true} {
 			fixture.app.StdoutIsTerminal = isTerminal

@@ -77,7 +77,10 @@ func newTunneller(proxyURL string) (*tunneller, error) {
 	} else if token, _, found := strings.Cut(parsedURL.Hostname(), "."); found {
 		secrets = append(secrets, regexp.QuoteMeta(token))
 	}
-	created.secrets = regexp.MustCompile("(?i)" + strings.Join(secrets, "|"))
+	created.secrets, err = regexp.Compile("(?i)" + strings.Join(secrets, "|"))
+	if err != nil { // it repeats the secrets
+		return nil, errors.New("URnetwork sent a proxy address that ur can't read")
+	}
 	return created, nil
 }
 

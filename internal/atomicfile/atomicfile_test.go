@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/synmux/ur/internal/atomicfile"
@@ -55,6 +56,18 @@ func TestOnlyCommitReplacesTheFile(test *testing.T) {
 		}
 		expectOnly(test, path, want)
 	}
+}
+
+func TestLongestName(test *testing.T) {
+	path := filepath.Join(test.TempDir(), strings.Repeat("n", 255)) // which is as long as most systems allow
+	file, err := atomicfile.Create(path, 0o600)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := file.Commit(); err != nil {
+		test.Fatal(err)
+	}
+	expectOnly(test, path, "")
 }
 
 func TestChmodIgnoresTheUmask(test *testing.T) {

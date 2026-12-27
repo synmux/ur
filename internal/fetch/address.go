@@ -20,8 +20,8 @@ var (
 	// address can follow later, such as in "example.com/?next=https://...".
 	completeAddress = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 	// typedScheme matches the start of an address such as "mailto:someone", but
-	// not the host and port of "example.com:8080".
-	typedScheme = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):(?:[^0-9]|$)`)
+	// not the host and port of "example.com:8080/page".
+	typedScheme = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):(?:[0-9]*[^0-9/?#]|[/?#]|$)`)
 	// numericLabel matches the last part of a host that some systems read as an IP
 	// address, whether or not it is a good one. No public name ends in a number.
 	numericLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
@@ -34,7 +34,7 @@ var (
 var localPrefixes = parsePrefixes(
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
 	"192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
-	"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "100:0:0:1::/64", "2001::/32", "2001:2::/48", "2001:db8::/32",
+	"::/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "100:0:0:1::/64", "2001::/32", "2001:2::/48", "2001:db8::/32",
 	"2002::/16", "3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
 )
 

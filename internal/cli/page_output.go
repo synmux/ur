@@ -174,9 +174,9 @@ func writeToTerminal(terminal io.Writer, page io.Reader) error {
 	if !strings.HasPrefix(http.DetectContentType(start), "text/") {
 		return errors.New("the page isn't text, so ur doesn't show it in a terminal. To save it, give --out the name of a file")
 	}
-	cleaned := text.NewTerminalWriter(terminal)
 	ending := &lastByte{}
-	_, copyError := io.Copy(io.MultiWriter(cleaned, ending), buffered)
+	cleaned := text.NewTerminalWriter(io.MultiWriter(terminal, ending))
+	_, copyError := io.Copy(cleaned, buffered)
 	err := errors.Join(copyError, cleaned.Close())
 	if ending.wasWritten && ending.value != '\n' {
 		// Or the next prompt, or the error, would share the line.

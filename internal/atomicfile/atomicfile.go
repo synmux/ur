@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
@@ -23,8 +24,10 @@ type File struct {
 // Create starts the next version of the file at path. The system's umask
 // applies to the mode, as for any new file.
 func Create(path string, mode fs.FileMode) (*File, error) {
+	folder, _ := filepath.Split(path)
 	for attempt := 1; ; attempt++ {
-		temporaryPath := path + "." + strconv.FormatUint(rand.Uint64(), 36)
+		// The file's own name can be too long to add anything to it.
+		temporaryPath := folder + "ur-" + strconv.FormatUint(rand.Uint64(), 36) + ".tmp"
 		temporaryFile, err := os.OpenFile(temporaryPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 		if errors.Is(err, fs.ErrExist) && attempt < maximumNameAttempts {
 			continue
