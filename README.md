@@ -195,7 +195,7 @@ Shed    limited by URnetwork  256.00 MiB     12.5 h            1 time
 
 - URnetwork pays in SN25α, a token on Bittensor. `ur` can't say what it is worth, because URnetwork doesn't.
 - Earnings are settled once a week, on a Friday, for the data of the week that ended on the Sunday before. Nobody can say earlier what the data of this week will earn, because it depends on what everybody else shared.
-- You collect what is ready to claim in URnetwork's own app. What is confirming can be claimed later. These amounts are those of your wallet, so if several accounts use it, they include all of them.
+- You collect what is ready to claim in URnetwork's own app. What is confirming can be claimed later. These amounts are those of the wallets that are connected now. They include what other accounts earned with the same wallet, and leave out a wallet that you used before, so they don't have to match the weeks.
 - The data of this week is about three hours behind, and that of each device one or two hours.
 - Offered is how often URnetwork suggested the device to somebody who was looking for a connection. Not everybody who gets the suggestion uses it.
 - A device that is limited by URnetwork didn't pass one of its checks against abuse. It never says which one. The device can still be offered.

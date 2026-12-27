@@ -15,9 +15,10 @@ type Wallets struct {
 	ArePaid bool
 }
 
-// ReadWallets adds up the wallets of an account. The balances are those of the
-// wallets, so when several accounts use one wallet, they include what the other
-// accounts earned.
+// ReadWallets adds up the wallets that are connected to an account. The balances
+// are those of the wallets, so when several accounts use one wallet, they include
+// what the other accounts earned. A wallet that was connected before isn't
+// included, so the weeks can add up to more.
 func ReadWallets(ctx context.Context, client *api.Client) (Wallets, error) {
 	connected, err := client.Wallets(ctx)
 	if err != nil {
