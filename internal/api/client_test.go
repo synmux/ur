@@ -96,7 +96,7 @@ func TestCreateProxySendsOneKeyForEveryTry(test *testing.T) {
 		apitest.Fault{Status: http.StatusConflict, Body: `{"error":"Still running.","code":"idempotency_in_progress"}`},
 	)
 	place := apitest.Places()[0]
-	record, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "munich", Spec: "ur: Munich", Location: &place})
+	record, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "munich", Note: "ur: Munich", Location: &place})
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -141,12 +141,12 @@ func TestCreateProxyLocation(test *testing.T) {
 		test.Run(name, func(test *testing.T) {
 			server := apitest.NewServer(test)
 			if _, err := newClient(test, server).CreateProxy(
-				context.Background(), api.NewProxy{Name: "name", Spec: "spec", Location: testCase.place},
+				context.Background(), api.NewProxy{Name: "name", Note: "note", Location: testCase.place},
 			); err != nil {
 				test.Fatal(err)
 			}
 			want, err := json.Marshal(map[string]any{
-				"description": "name", "device_spec": "spec",
+				"description": "name", "device_spec": "ur", "principal": "note",
 				"proxy_config": map[string]any{"initial_device_state": map[string]any{"location": testCase.want}},
 			})
 			if err != nil {

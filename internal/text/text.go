@@ -3,10 +3,13 @@ package text
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 
 	"golang.org/x/text/cases"
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -81,6 +84,16 @@ func EscapeInJSON(encoded string) string {
 		escaped.WriteRune(character)
 	}
 	return escaped.String()
+}
+
+// NewTerminalWriter returns a writer that shows a stream of text from a stranger
+// in a terminal. Like Printable, it removes what could disturb the terminal, but
+// it keeps the line breaks and tabs. Close it to write the last character of a
+// text that was cut short. That doesn't close the output.
+func NewTerminalWriter(output io.Writer) io.WriteCloser {
+	return transform.NewWriter(output, runes.Remove(runes.Predicate(func(character rune) bool {
+		return character != '\n' && character != '\t' && disturbsTerminals(character)
+	})))
 }
 
 func disturbsTerminals(character rune) bool {

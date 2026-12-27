@@ -11,6 +11,14 @@ HTTP   https://<token>.<host>:<port>
 SOCKS  socks5h://<token>:x@<host>:<port>
 ```
 
+It can also fetch a page for you, without any other program:
+
+```console
+$ ur fetch example.com --location germany
+Fetching example.com. Location: Germany.
+<!doctype html>…
+```
+
 ## Install
 
 You need [Go](https://go.dev/dl/) 1.27.5 or later.
@@ -34,6 +42,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 | Command                   | What it does                                                                                                                                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ur account`              | Shows your plan, [data used and data left](#plan-and-data)                                                                                      |
+| `ur fetch <address>`      | [Fetches a web page](#fetch-a-page) from the best available place, or from `--location`. `--out` saves it to a file                             |
 | `ur locations [search]`   | Lists countries, or searches for a country, region or city                                                                                      |
 | `ur proxy create [place]` | Makes a proxy and prints its URLs. `--name` chooses its name, and `--residential` limits it to [home and mobile connections](#residential-only) |
 | `ur proxy list`           | Lists your proxies                                                                                                                              |
@@ -66,6 +75,27 @@ ur proxy create japan --residential
 - The proxy spreads its traffic over several connections, so your IP address can still change.
 
 `ur proxy list` marks these proxies as residential only. It can't tell for a proxy that you made elsewhere, unless that proxy has an exit of its own. With `--json`, a marked proxy has `"residential_only": true`, and the others don't have the field.
+
+### Fetch a page
+
+```bash
+ur fetch example.com
+ur fetch example.com --location "new york"
+ur fetch example.com --location japan --residential
+ur fetch https://example.com/photo.jpg --out photo.jpg
+```
+
+- `ur` uses `https://` unless the address says otherwise, and follows redirects.
+- Without `--location`, the page comes from the best available place. For now, URnetwork always takes that from the United States.
+- The first fetch from a place makes a proxy for it, such as `ur-fetch-germany`, and later fetches use that again. `--residential` has a proxy of its own for each place, and needs a UR Pro plan. You can remove these proxies whenever you like, because the next fetch makes a new one. On the Free plan, one of them takes up your only proxy.
+- The IP address isn't always the same, and isn't always a new one either.
+- With `--out`, a file that is already there is only replaced once the whole page has arrived.
+- If the website answers with an error, such as 404, `ur` exits with 1. It still prints the page that came with the error, but `--out` doesn't save it.
+- A terminal only shows text. In a pipe or a file, you get exactly what the website sent.
+- An `http://` page isn't encrypted, so URnetwork and the person whose connection you come out of can read and change it. With `https://`, they only see which website you visit.
+- Addresses on your computer or your own network don't work, because a proxy can't reach them.
+
+To send headers, cookies or a form, use [curl with a proxy's URL](#urls).
 
 ### URLs
 

@@ -1,6 +1,8 @@
 package text_test
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/synmux/ur/internal/text"
@@ -39,6 +41,34 @@ func TestConversions(test *testing.T) {
 	for limit, want := range map[int]string{-1: "", 0: "", 1: "…"} {
 		if got := text.Truncate("long", limit); got != want {
 			test.Errorf("Truncate to %d = %q, want %q", limit, got, want)
+		}
+	}
+}
+
+func TestTerminalWriter(test *testing.T) {
+	for original, want := range map[string]string{
+		"two\r\nlines\tand a tab\n":              "two\nlines\tand a tab\n",
+		"\x1b[2Jcleared\x07 \u009b2J":            "[2Jcleared 2J",
+		"right\u202eleft":                        "rightleft",
+		"São Paulo 東京 🇩🇪":                        "São Paulo 東京 🇩🇪",
+		"Latin-1 caf\xe9 and a cut \xe6\x9d":     "Latin-1 caf\ufffd and a cut \ufffd\ufffd",
+		strings.Repeat("\x1b東", 5000) + "\x1b[m": strings.Repeat("東", 5000) + "[m",
+	} {
+		// The text can arrive in pieces that split a character.
+		for _, pieceLength := range []int{1, 2, 4096} {
+			var shown strings.Builder
+			writer := text.NewTerminalWriter(&shown)
+			for piece := range slices.Chunk([]byte(original), pieceLength) {
+				if written, err := writer.Write(piece); err != nil || written != len(piece) {
+					test.Fatalf("Write = %d, %v, want %d", written, err, len(piece))
+				}
+			}
+			if err := writer.Close(); err != nil {
+				test.Fatal(err)
+			}
+			if shown.String() != want {
+				test.Errorf("%.40q in pieces of %d is shown as %.40q, want %.40q", original, pieceLength, shown.String(), want)
+			}
 		}
 	}
 }

@@ -106,7 +106,7 @@ func (app *App) createProxy(ctx context.Context, query, name string, residential
 
 	record, err := client.CreateProxy(ctx, api.NewProxy{
 		Name:            name,
-		Spec:            proxy.SpecFor(place, residentialOnly),
+		Note:            proxy.NoteFor(place, residentialOnly),
 		Location:        place,
 		ResidentialOnly: residentialOnly,
 	})
