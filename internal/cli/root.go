@@ -24,7 +24,7 @@ func (app *App) rootCommand() *cobra.Command {
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 	root.AddCommand(
 		app.loginCommand(), app.logoutCommand(), app.accountCommand(), app.locationsCommand(), app.proxyCommand(),
-		app.fetchCommand(), app.muxCommand(),
+		app.fetchCommand(), app.muxCommand(), app.mumCommand(),
 	)
 	return root
 }

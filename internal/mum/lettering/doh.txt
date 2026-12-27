@@ -1,0 +1,12 @@
+nnnn  nnnnnnnn       ooooooooooo        uuuuuu    uuuuuu
+n:::nn::::::::nn   oo:::::::::::oo      u::::u    u::::u
+n::::::::::::::nn o:::::::::::::::o     u::::u    u::::u
+nn:::::::::::::::no:::::ooooo:::::o     u::::u    u::::u
+  n:::::nnnn:::::no::::o     o::::o     u::::u    u::::u
+  n::::n    n::::no::::o     o::::o     u::::u    u::::u
+  n::::n    n::::no::::o     o::::o     u::::u    u::::u
+  n::::n    n::::no::::o     o::::o     u:::::uuuu:::::u
+  n::::n    n::::no:::::ooooo:::::o     u:::::::::::::::uu
+  n::::n    n::::no:::::::::::::::o      u:::::::::::::::u
+  n::::n    n::::n oo:::::::::::oo        uu::::::::uu:::u
+  nnnnnn    nnnnnn   ooooooooooo            uuuuuuuu  uuuu

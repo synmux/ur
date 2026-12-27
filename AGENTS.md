@@ -31,6 +31,7 @@ WireGuard and OpenVPN are out of scope.
 | `internal/fetch`             | Gets pages through a tunnel                                                                                      |
 | `internal/mux`               | The proxy on localhost: whose turn it is, live connections and failures                                          |
 | `internal/text`              | Comparing names, and cleaning untrusted text for the terminal                                                    |
+| `internal/mum`               | Never you mind. It is hidden on purpose, so keep it out of the help, the completions and the README              |
 | `_context`                   | Other people's code, as reference. Don't import from it or lint it                                               |
 
 ## Checks
@@ -50,7 +51,7 @@ trunk check
 - Error text starts in lower case. `internal/cli/errors.go` turns it into a sentence and adds what to do next.
 - Text that comes from the API goes through `text.Printable` before it reaches a terminal, because other apps can write it. A fetched page goes through `text.NewTerminalWriter`, but only when it goes to a terminal, including one that `--out` names, such as `/dev/tty`. A pipe or a file gets the exact bytes.
 - A proxy's host name can hold its token, and Go puts host names in its errors. `internal/tunnel` takes them out, so don't show an error from a proxy connection in any other way.
-- Prompts go through the `Prompter` interface. Tests answer them from a script. After changing `prompt.go` or `mux_screen.go`, try them in a real terminal, because the tests don't cover how huh and Bubble Tea draw.
+- Prompts go through the `Prompter` interface. Tests answer them from a script. After changing `prompt.go`, `mux_screen.go` or `internal/mum`, try them in a real terminal, because the tests don't cover how huh and Bubble Tea draw.
 - Every command that prompts must also work without a terminal, either from its arguments or by failing with what to add.
 
 ## About the API
