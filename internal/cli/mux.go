@@ -22,9 +22,7 @@ const (
 	defaultMuxHTTPPort  = 6880
 	highestPort         = 65535
 
-	// failurePrintInterval is how soon a new failure is printed, and
-	// failureRepeatInterval how soon the same one is printed again.
-	failurePrintInterval  = 500 * time.Millisecond
+	// failureRepeatInterval is how soon the same failure is printed again.
 	failureRepeatInterval = time.Minute
 )
 
@@ -152,9 +150,10 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 		defer stop() // there is nothing left to show
 		served <- session.server.Serve(running, listeners)
 	}()
+	session.background.Go(func() { session.watchProxies(running) })
 	err = app.showMux(running, session)
 	stop()
-	session.replacing.Wait()
+	session.background.Wait()
 	err = errors.Join(err, <-served)
 	traffic := session.monitor.Status()
 	app.note("Stopped after %s, with %s received and %s sent. The proxies stay on your account for the next time.",
@@ -244,7 +243,7 @@ func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
 	}
 	printed := map[string]printedFailure{}
 	hasPlaceFailed := make([]bool, len(session.places))
-	ticker := time.NewTicker(failurePrintInterval)
+	ticker := time.NewTicker(failureCheckInterval)
 	defer ticker.Stop()
 	for isRunning := true; isRunning; {
 		select {
@@ -266,7 +265,7 @@ func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
 		for index, place := range session.rotation.Status() {
 			hasFailed := place.State == mux.Failed
 			if hasFailed && !hasPlaceFailed[index] {
-				app.note("%s is out of use. Start `ur mux` again to make a new proxy there.", place.Name)
+				app.note("%s is out of use. %s Start `ur mux` again to make a new one.", place.Name, app.explain(place.Problem))
 			}
 			hasPlaceFailed[index] = hasFailed
 		}

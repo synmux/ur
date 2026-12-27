@@ -63,6 +63,12 @@ func (*MailPortError) Error() string {
 	return "ur doesn't connect to port 25, because URnetwork suspends accounts that send mail through it"
 }
 
+// The ports that the people who share their connection let through, by
+// URnetwork's rules.
+const firstOpenPort = 1024
+
+var openLowPorts = []uint16{80, 443, 465, 587, 853, 993, 995}
+
 // CheckPort returns the number of a port, or what would stop a connection to it.
 func CheckPort(port string) (uint16, error) {
 	parsedPort, err := strconv.ParseUint(port, 10, 16)

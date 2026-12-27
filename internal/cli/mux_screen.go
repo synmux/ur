@@ -230,6 +230,10 @@ func (screen *muxScreen) describeNews() string {
 	switch {
 	case screen.shown.isReplacing:
 		return changingStyle.Render(screen.wrap(screen.shown.note, 0))
+	case screen.shown.problem != nil:
+		return failedStyle.Render(screen.wrap(
+			"Some proxies are still the old ones. "+screen.explain(screen.shown.problem)+" Press n to try again.", 0,
+		))
 	case slices.ContainsFunc(screen.shown.places, func(place mux.PlaceStatus) bool { return place.State == mux.Failed }):
 		return failedStyle.Render(screen.wrap("A location is out of use. Press n to make new proxies.", 0))
 	case !screen.shown.replacedAt.IsZero():

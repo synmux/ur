@@ -13,10 +13,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/tunnel/tunneltest"
@@ -49,6 +51,8 @@ type runningMux struct {
 	stdout  sharedBuffer
 	stderr  sharedBuffer
 	keys    *io.PipeWriter
+	// screen is what the display showed before its latest change.
+	screen  atomic.Value
 	stop    context.CancelFunc
 	ended   chan int
 	hasQuit bool
@@ -63,7 +67,15 @@ func startMux(fixture *fixture, network *tunneltest.Network, arguments ...string
 	var keys *io.PipeReader
 	keys, started.keys = io.Pipe()
 	app.Stdin, app.Stdout, app.Stderr = keys, &started.stdout, &started.stderr
-	app.ScreenOptions = []tea.ProgramOption{tea.WithWindowSize(120, 40)}
+	started.screen.Store("")
+	app.ScreenOptions = []tea.ProgramOption{
+		tea.WithWindowSize(120, 40),
+		// The output has only the differences between one picture and the next.
+		tea.WithFilter(func(model tea.Model, message tea.Msg) tea.Msg {
+			started.screen.Store(ansi.Strip(model.View().Content))
+			return message
+		}),
+	}
 	go func() {
 		started.ended <- app.Run(ctx, append([]string{"mux"}, arguments...))
 		_ = keys.Close()
@@ -88,6 +100,14 @@ func (running *runningMux) eventually(what string, happened func() bool) {
 			running.fixture.test.Fatalf("no sign of %s\nstdout: %s\nstderr: %q", what, running.stdout.String(), running.stderr.String())
 		}
 	}
+}
+
+// waitForScreen waits until the display shows a text.
+func (running *runningMux) waitForScreen(wanted string) {
+	running.fixture.test.Helper()
+	running.eventually(fmt.Sprintf("%q on the display", wanted), func() bool {
+		return strings.Contains(running.screen.Load().(string), wanted)
+	})
 }
 
 // expectEnd stops `ur mux`, unless it has already ended.
@@ -367,11 +387,33 @@ func TestMuxPrintsFailures(test *testing.T) {
 	running.eventually("the place that is out of use", func() bool {
 		return strings.Contains(running.stderr.String(), "  Germany: the proxy doesn't exist any more\n") &&
 			strings.Contains(running.stderr.String(), "  none of the locations has a working proxy\n") &&
-			strings.Contains(running.stderr.String(), "\nGermany is out of use. Start `ur mux` again to make a new proxy there.\n")
+			strings.Contains(running.stderr.String(), "\nGermany is out of use. The proxy doesn't exist any more. Start `ur mux` again to make a new one.\n")
 	})
 	running.expectEnd(0)
 	if count := strings.Count(running.stderr.String(), "  Germany: down.example:443 refused the connection"); count != 1 {
 		test.Errorf("the same failure was printed %d times: %s", count, running.stderr.String())
+	}
+}
+
+func TestMuxNoticesAProxyThatWasRemoved(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany,berlin")
+	fixture.mustRun("proxy", "remove", "ur-mux-germany", "--yes")
+	// URnetwork's SOCKS proxy gives this answer for a proxy that is gone too.
+	for range 2 {
+		if page, err := running.get("https://missing.example"); err == nil {
+			test.Errorf("got %q from a website that doesn't exist", page)
+		}
+	}
+	running.eventually("the place that is out of use", func() bool {
+		return strings.Contains(running.stderr.String(), "\nGermany is out of use. Somebody removed its proxy. Start `ur mux` again to make a new one.\n")
+	})
+	for range 3 {
+		running.mustGet("https://site.example")
+	}
+	running.expectEnd(0)
+	if strings.Contains(running.stderr.String(), "Berlin, State of Berlin, Germany is out of use") {
+		test.Errorf("a proxy that is still there went out of use: %s", running.stderr.String())
 	}
 }
 
@@ -380,7 +422,7 @@ func TestMuxScreenMakesNewProxies(test *testing.T) {
 	fixture.app.Interactive = true
 	network.AddServer("server.example:993", "ready ", func(connection net.Conn) { _, _ = io.Copy(io.Discard, connection) })
 	running := startMux(fixture, network, "--http", "--port", freePort(test), "--locations", "germany,berlin")
-	running.eventually("the display", func() bool { return strings.Contains(running.stderr.String(), "HTTP proxy listening on port ") })
+	running.waitForScreen("HTTP proxy listening on port ")
 	running.mustGet("https://site.example")
 
 	// A long connection doesn't survive its proxy.
@@ -423,12 +465,23 @@ func TestMuxScreenMakesNewProxies(test *testing.T) {
 		test.Errorf("the new proxies are %q, want %q", names, want)
 	}
 
-	// When it goes wrong, another press repairs it.
-	running.eventually("the end of the first replacement", func() bool { return strings.Contains(running.stderr.String(), "The proxies are new since") })
+	running.waitForScreen("The proxies are new since")
+
+	// When the old proxies can't be removed, they stay in use.
+	before = fixture.proxyIDs()
 	refusal := apitest.Fault{Refusal: "Not today."}
+	fixture.server.Fail(apitest.PathRemoveProxy, refusal, refusal)
+	press("n")
+	running.waitForScreen("Some proxies are still the old ones. Couldn't remove the old proxy \"ur-mux-germany\": Not today. Press n")
+	running.mustGet("https://site.example")
+	if after := fixture.proxyIDs(); !slices.Equal(after, before) {
+		test.Errorf("the proxies changed from %q to %q", before, after)
+	}
+
+	// When it goes wrong later, another press repairs it.
 	fixture.server.Fail(apitest.PathCreateProxy, refusal, refusal)
 	press("n")
-	running.eventually("what went wrong", func() bool { return strings.Contains(running.stderr.String(), "A location is out of use.") })
+	running.waitForScreen("A location is out of use.")
 	if page, err := running.get("https://site.example"); err == nil || len(fixture.proxyIDs()) != 0 {
 		test.Errorf("got %q without a proxy, and the account has %q", page, fixture.proxyNames())
 	}

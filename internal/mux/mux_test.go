@@ -536,22 +536,31 @@ func TestAConnectionBeingMadeMovesToTheNewProxy(test *testing.T) {
 }
 
 func TestAProgramThatGivesUp(test *testing.T) {
-	forBothKinds(test, func(test *testing.T, useHTTP bool) {
-		fixture := newFixture(test, useHTTP, "Germany")
-		stuck := stuckDialer{dials: make(chan struct{}, 1)}
-		fixture.rotation.Use(0, stuck)
-		program := fixture.connect()
-		if useHTTP {
-			_, _ = io.WriteString(program, "CONNECT site.example:443 HTTP/1.1\r\nHost: site.example:443\r\n\r\n")
-		} else {
+	ask := map[string]func(io.Writer){
+		"SOCKS": func(program io.Writer) {
 			_ = socks5.WriteMethods(program, socks5.NoSignIn)
 			_ = socks5.WriteCommand(program, socks5.Connect, socks5.Address{Host: "site.example", Port: 443})
-		}
-		<-stuck.dials
-		_ = program.Close()
-		fixture.expectConnections(0)
-		fixture.expectFailures()
-	})
+		},
+		"HTTP": func(program io.Writer) {
+			_, _ = io.WriteString(program, "CONNECT site.example:443 HTTP/1.1\r\nHost: site.example:443\r\n\r\n")
+		},
+		"HTTP without encryption": func(program io.Writer) {
+			_, _ = io.WriteString(program, "GET http://site.example/ HTTP/1.1\r\nHost: site.example\r\n\r\n")
+		},
+	}
+	for name, send := range ask {
+		test.Run(name, func(test *testing.T) {
+			fixture := newFixture(test, name != "SOCKS", "Germany")
+			stuck := stuckDialer{dials: make(chan struct{}, 1)}
+			fixture.rotation.Use(0, stuck)
+			program := fixture.connect()
+			send(program)
+			<-stuck.dials
+			_ = program.Close()
+			fixture.expectConnections(0)
+			fixture.expectFailures()
+		})
+	}
 }
 
 func TestAProxyThatWasRemoved(test *testing.T) {

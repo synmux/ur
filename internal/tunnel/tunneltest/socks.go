@@ -43,6 +43,7 @@ func (network *Network) serveSOCKS(client net.Conn) {
 		_ = socks5.WriteReply(client, socks5.CommandNotSupported, socks5.Address{})
 	case command == socks5.Associate:
 		network.serveUDP(client)
+	case isRefused && refused.hangsUp:
 	case isRefused:
 		_ = socks5.WriteReply(client, refused.reply, socks5.Address{})
 	case !isKnown:

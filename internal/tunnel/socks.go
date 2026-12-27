@@ -121,6 +121,7 @@ func (proxy *SOCKS) exchange(
 	}
 	if !signedIn {
 		return 0, socks5.Address{}, &Error{
+			Failure: ProxyGone,
 			message: "URnetwork refused the proxy. It was removed, or your plan doesn't include SOCKS any more",
 		}
 	}
@@ -131,7 +132,12 @@ func (proxy *SOCKS) exchange(
 	if err := socks5.WriteCommand(connection, command, address); err != nil {
 		return 0, socks5.Address{}, err
 	}
-	return socks5.ReadReply(connection)
+	reply, relay, err := socks5.ReadReply(connection)
+	if command == socks5.Connect && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		// URnetwork hangs up after 30 seconds without a website.
+		err = outOfTime(address.Host, address.Port)
+	}
+	return reply, relay, err
 }
 
 // explainReply says why the proxy didn't connect to a website. SOCKS has less to

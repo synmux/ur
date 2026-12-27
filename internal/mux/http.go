@@ -25,6 +25,10 @@ const (
 
 var errSOCKSToHTTP = errors.New("a program used this HTTP proxy as a SOCKS proxy. Set it to HTTP, or start `ur mux` without --http")
 
+// programKey is where the context of a forwarded request has the one that ends
+// when the program gives up.
+type programKey struct{}
+
 // NewHTTP returns an HTTP proxy that needs no sign-in.
 func NewHTTP(rotation *Rotation, monitor *Monitor) *Server {
 	server := &Server{rotation: rotation, monitor: monitor}
@@ -36,6 +40,11 @@ func NewHTTP(rotation *Rotation, monitor *Monitor) *Server {
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+				// A Transport goes on dialling when the request ends, in case
+				// another request can use the connection. None can here.
+				if program, isKnown := ctx.Value(programKey{}).(context.Context); isKnown {
+					ctx = program
+				}
 				return server.dial(ctx, address)
 			},
 			// The next request has a turn of its own.
@@ -125,7 +134,8 @@ func (server *Server) answerHTTP(response http.ResponseWriter, request *http.Req
 	case request.Method == http.MethodConnect:
 		server.connectHTTP(response, request)
 	case request.URL.Scheme == "http" && request.URL.Host != "":
-		server.forwarder.ServeHTTP(response, request)
+		program := request.Context()
+		server.forwarder.ServeHTTP(response, request.WithContext(context.WithValue(program, programKey{}, program)))
 	case request.URL.Host == "":
 		http.Error(response, "This is a proxy, not a website. Set it as the HTTP proxy of a program.", http.StatusBadRequest)
 	default:

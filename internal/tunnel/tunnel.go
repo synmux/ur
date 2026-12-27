@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,8 @@ const (
 	Refused
 	// NoExit means that nobody shares a connection at the proxy's place now.
 	NoExit
-	// ProxyGone means that the proxy was removed, so it never works again.
+	// ProxyGone means that the proxy was removed, so it never works again. The
+	// SOCKS proxy doesn't always say so.
 	ProxyGone
 )
 
@@ -156,6 +158,19 @@ func noExit() *Error {
 
 func refused(address string) *Error {
 	return &Error{Failure: Refused, message: address + " refused the connection"}
+}
+
+// outOfTime is the failure of a website that didn't answer. It can be down, or the
+// connection that the proxy came out of, or that connection blocks the port.
+func outOfTime(host string, port uint16) *Error {
+	message := fmt.Sprintf("URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", host)
+	if port < firstOpenPort && !slices.Contains(openLowPorts, port) {
+		message = fmt.Sprintf(
+			"URnetwork couldn't reach %s in time. It blocks most ports below %d, so port %d may never work",
+			joinAddress(host, port), firstOpenPort, port,
+		)
+	}
+	return &Error{Failure: Unreachable, message: message}
 }
 
 // failure describes a connection to the proxy that failed.

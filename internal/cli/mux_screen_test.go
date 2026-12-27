@@ -121,10 +121,11 @@ func TestMuxScreenFitsEverySize(test *testing.T) {
 func TestMuxScreenNews(test *testing.T) {
 	now := time.Date(2026, time.December, 27, 12, 34, 56, 0, time.Local)
 	for want, change := range map[string]func(*muxSnapshot){
-		"n new proxies • q quit":                                  func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
-		"The proxies are new since 12:34:56.":                     func(shown *muxSnapshot) { shown.replacedAt = now },
-		"Trying again in 5 seconds.":                              func(shown *muxSnapshot) { shown.isReplacing, shown.note = true, "Trying again in 5 seconds." },
-		"ERRORS  none":                                            func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
+		"n new proxies • q quit":              func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
+		"The proxies are new since 12:34:56.": func(shown *muxSnapshot) { shown.replacedAt = now },
+		"Trying again in 5 seconds.":          func(shown *muxSnapshot) { shown.isReplacing, shown.note = true, "Trying again in 5 seconds." },
+		"Some proxies are still the old ones. Couldn't remove it. Press n to try again.": func(shown *muxSnapshot) { shown.problem = errors.New("couldn't remove it") },
+		"ERRORS  none": func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
 		"CONNECTIONS  0 live, 0 in total, 0 B received, 0 B sent": func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
 	} {
 		screen := newTestScreen(now)

@@ -26,6 +26,7 @@ const (
 	saysOutOfTime  = "deadline exceeded"
 	saysRefused    = "connection refused"
 	saysGone       = "Proxy device does not exist"
+	saysEnded      = "Signed token is no longer active" // soon after the proxy was removed
 	saysNoExit     = "Proxy device has no exit"
 	saysNoRoute    = "Proxy device has no route"
 )
@@ -178,15 +179,12 @@ func (proxy *HTTPS) explain(host string, port uint16, answer *refusal) error {
 		return &Error{Failure: Unreachable, message: fmt.Sprintf("there's no website at %q. Check the address", host)}
 	case strings.Contains(answer.message, saysRefused):
 		return refused(joinAddress(host, port))
-	case strings.Contains(answer.message, saysGone):
+	case strings.Contains(answer.message, saysGone), strings.Contains(answer.message, saysEnded):
 		return &Error{Failure: ProxyGone, message: "the proxy doesn't exist any more"}
 	case strings.Contains(answer.message, saysNoExit), strings.Contains(answer.message, saysNoRoute):
 		return noExit()
 	case answer.statusCode == http.StatusGatewayTimeout && (message == "" || strings.Contains(answer.message, saysOutOfTime)):
-		// The website can be down, or the connection that the proxy came out of.
-		return &Error{Failure: Unreachable, message: fmt.Sprintf(
-			"URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", host,
-		)}
+		return outOfTime(host, port)
 	}
 	detail := cmp.Or(message, http.StatusText(answer.statusCode), "no reason given")
 	return &Error{message: fmt.Sprintf(

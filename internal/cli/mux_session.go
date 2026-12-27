@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,7 +28,15 @@ const (
 	longestCreationDelay = 2 * time.Minute
 	// saysProxyIsGone is in the refusal to remove a proxy that isn't there.
 	saysProxyIsGone = "does not exist"
+
+	// failureCheckInterval is how often to look for new failures, and
+	// shortestProxyCheckInterval how often they can make ur ask URnetwork for the
+	// account's proxies.
+	failureCheckInterval       = 500 * time.Millisecond
+	shortestProxyCheckInterval = 30 * time.Second
 )
+
+var errProxyRemoved = errors.New("somebody removed its proxy")
 
 // muxSession is a running `ur mux`: a hosted proxy in each place, and the proxy
 // on this computer in front of them.
@@ -43,12 +52,18 @@ type muxSession struct {
 	wantedPort int
 	port       int
 
-	// replacing is there to wait for, and the rest to show.
-	replacing   sync.WaitGroup
-	mutex       sync.Mutex
+	// background is the work to wait for at the end.
+	background sync.WaitGroup
+
+	mutex sync.Mutex
+	// While isReplacing is set, only the replacement uses proxies.
 	isReplacing bool
-	replacedAt  time.Time
-	note        string
+	// replacements counts how often a replacement has started.
+	replacements int
+	replacedAt   time.Time
+	note         string
+	// problem is why the latest replacement left some of the old proxies.
+	problem error
 }
 
 // newMuxSession returns a session whose connections all end with the context.
@@ -233,6 +248,14 @@ func (session *muxSession) dialer(through proxy.Proxy) (tunnel.Dialer, error) {
 	return tunnel.NewSOCKS(through.SOCKSURL, session.app.TunnelOptions...)
 }
 
+// quietClient returns a client for the time when the display is there. A warning
+// about the sign-in would end up in the middle of it.
+func (session *muxSession) quietClient(ctx context.Context) (*api.Client, error) {
+	quiet := *session.app
+	quiet.Stderr = io.Discard
+	return quiet.signedInClient(ctx)
+}
+
 // startReplacing gives every place a new proxy in the background, unless that is
 // already going on.
 func (session *muxSession) startReplacing(ctx context.Context) {
@@ -241,51 +264,57 @@ func (session *muxSession) startReplacing(ctx context.Context) {
 	if session.isReplacing {
 		return
 	}
-	session.isReplacing, session.note = true, replacingNote
-	session.replacing.Go(func() {
-		session.replaceAll(ctx)
+	session.isReplacing, session.note, session.problem = true, replacingNote, nil
+	session.replacements++
+	session.background.Go(func() {
+		problem := session.replaceAll(ctx)
 		session.mutex.Lock()
 		defer session.mutex.Unlock()
-		session.isReplacing, session.note, session.replacedAt = false, "", session.app.Now()
+		session.isReplacing, session.note, session.problem = false, "", problem
+		if problem == nil {
+			session.replacedAt = session.app.Now()
+		}
 	})
 }
 
-func (session *muxSession) replaceAll(ctx context.Context) {
-	session.rotation.Suspend()
-	// A warning about the sign-in would end up in the middle of the screen.
-	quiet := *session.app
-	quiet.Stderr = io.Discard
-	client, err := quiet.signedInClient(ctx)
+// replaceAll returns why some places still have their old proxies, if they do.
+func (session *muxSession) replaceAll(ctx context.Context) error {
+	client, err := session.quietClient(ctx)
 	if err != nil {
-		for index := range session.places {
-			session.rotation.Fail(index, err)
-		}
-		return
+		return err
 	}
+	before := session.rotation.Status()
+	session.rotation.Suspend()
 	waiting := make(chan int, len(session.places))
 	for index := range session.places {
 		waiting <- index
 	}
 	close(waiting)
+	problems := make([]error, len(session.places))
 	var workers sync.WaitGroup
 	for range min(simultaneousReplacements, len(session.places)) {
 		workers.Go(func() {
 			for index := range waiting {
-				if err := session.replace(ctx, client, index); err != nil {
-					session.rotation.Fail(index, err)
-				}
+				problems[index] = session.replace(ctx, client, index, before[index])
 			}
 		})
 	}
 	workers.Wait()
+	// They usually have the same reason, such as a URnetwork that is down.
+	return cmp.Or(problems...)
 }
 
-// replace removes the proxy of a place and makes another one. If only the
-// removal works, the next attempt finds the old proxy gone, which is fine.
-func (session *muxSession) replace(ctx context.Context, client *api.Client, index int) error {
+// replace removes the proxy of a place and makes another one. If the old one
+// can't be removed, the place goes on with it, and replace returns why.
+func (session *muxSession) replace(ctx context.Context, client *api.Client, index int, before mux.PlaceStatus) error {
 	old := session.proxies[index]
-	if err := removeOld(ctx, client, old.ID, old.Name); err != nil {
+	err := removeOld(ctx, client, old.ID, old.Name)
+	switch {
+	case err != nil && before.State == mux.Failed:
+		session.rotation.Fail(index, before.Problem)
 		return err
+	case err != nil:
+		return errors.Join(err, session.use(index, old))
 	}
 	wanted := proxy.NewKept(session.purpose, session.places[index], false, nil)
 	wanted.Name = old.Name
@@ -294,10 +323,74 @@ func (session *muxSession) replace(ctx context.Context, client *api.Client, inde
 		defer session.mutex.Unlock()
 		session.note = replacingNote + " " + problem
 	})
+	if err == nil {
+		err = session.use(index, made)
+	}
+	if err != nil {
+		// The next attempt finds the old proxy gone, which is fine.
+		session.rotation.Fail(index, err)
+	}
+	return nil
+}
+
+// watchProxies notices proxies that somebody removed, such as from another
+// computer. It asks URnetwork when a place has failures, because the SOCKS proxy
+// gives the same answer for that as for a website that doesn't exist.
+func (session *muxSession) watchProxies(ctx context.Context) {
+	ticker := time.NewTicker(failureCheckInterval)
+	defer ticker.Stop()
+	var explained, asked time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		var latest time.Time
+		for _, failure := range session.monitor.Status().Failures {
+			if failure.Place != "" && failure.Last.After(latest) {
+				latest = failure.Last
+			}
+		}
+		now := session.app.Now()
+		if !latest.After(explained) || now.Sub(asked) < shortestProxyCheckInterval {
+			continue
+		}
+		asked = now
+		if session.dropRemovedProxies(ctx) == nil {
+			explained = latest
+		}
+	}
+}
+
+// dropRemovedProxies takes places out of use whose proxies aren't on the account
+// any more.
+func (session *muxSession) dropRemovedProxies(ctx context.Context) error {
+	session.mutex.Lock()
+	replacements := session.replacements
+	session.mutex.Unlock()
+	client, err := session.quietClient(ctx)
 	if err != nil {
 		return err
 	}
-	return session.use(index, made)
+	records, err := client.ListProxies(ctx)
+	if err != nil {
+		return err
+	}
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	if session.isReplacing || session.replacements != replacements {
+		return nil // the list is out of date
+	}
+	for index, status := range session.rotation.Status() {
+		isThere := slices.ContainsFunc(records, func(record api.ProxyRecord) bool {
+			return record.ClientID == session.proxies[index].ID
+		})
+		if !isThere && status.State == mux.Ready {
+			session.rotation.Fail(index, errProxyRemoved)
+		}
+	}
+	return nil
 }
 
 // muxSnapshot is what a session looks like at one moment.
@@ -308,6 +401,7 @@ type muxSnapshot struct {
 	isReplacing bool
 	replacedAt  time.Time
 	note        string
+	problem     error
 }
 
 func (session *muxSession) snapshot() muxSnapshot {
@@ -315,6 +409,6 @@ func (session *muxSession) snapshot() muxSnapshot {
 	defer session.mutex.Unlock()
 	return muxSnapshot{
 		now: session.app.Now(), places: session.rotation.Status(), traffic: session.monitor.Status(),
-		isReplacing: session.isReplacing, replacedAt: session.replacedAt, note: session.note,
+		isReplacing: session.isReplacing, replacedAt: session.replacedAt, note: session.note, problem: session.problem,
 	}
 }

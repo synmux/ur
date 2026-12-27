@@ -73,6 +73,7 @@ type refusal struct {
 	statusCode int
 	message    string
 	isEndless  bool
+	hangsUp    bool
 	reply      socks5.Reply
 }
 
@@ -187,6 +188,14 @@ func (network *Network) RefuseOverSOCKS(address string, reply socks5.Reply) {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
 	network.refusals[address] = refusal{reply: reply}
+}
+
+// HangUp makes the SOCKS proxy end connections to a host and port without a
+// reply.
+func (network *Network) HangUp(address string) {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.refusals[address] = refusal{hangsUp: true}
 }
 
 // RefuseSignIns makes the SOCKS proxy refuse everyone.

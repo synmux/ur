@@ -110,6 +110,11 @@ func TestFailures(test *testing.T) {
 	network := tunneltest.New(test)
 	network.Refuse("refused.example:443", http.StatusBadGateway, "dial tcp: connection refused")
 	network.Refuse("gone.example:443", http.StatusBadGateway, "Proxy device does not exist.")
+	network.Refuse("ended.example:443", http.StatusGatewayTimeout, "Signed token is no longer active.")
+	network.Refuse("late.example:22", http.StatusGatewayTimeout, "context deadline exceeded")
+	network.HangUp("late.example:80")
+	network.HangUp("late.example:993")
+	network.HangUp("late.example:23")
 	network.Refuse("exitless.example:443", http.StatusServiceUnavailable, "Proxy device has no exit: network is unreachable")
 	network.Refuse("other.example:443", http.StatusForbidden, "Not authorized")
 	network.RefuseOverSOCKS("refused.example:80", socks5.ConnectionRefused)
@@ -122,10 +127,15 @@ func TestFailures(test *testing.T) {
 		{hostProxy, "missing.example:443", `there's no website at "missing.example"`, tunnel.Unreachable},
 		{hostProxy, "refused.example:443", "refused.example:443 refused the connection", tunnel.Refused},
 		{hostProxy, "gone.example:443", "the proxy doesn't exist any more", tunnel.ProxyGone},
+		{hostProxy, "ended.example:443", "the proxy doesn't exist any more", tunnel.ProxyGone},
+		{hostProxy, "late.example:22", "URnetwork couldn't reach late.example:22 in time. It blocks most ports below 1024, so port 22 may never work", tunnel.Unreachable},
 		{hostProxy, "exitless.example:443", "URnetwork has no connection to use there", tunnel.NoExit},
 		{hostProxy, "other.example:443", "URnetwork couldn't connect to other.example (HTTP 403)", tunnel.OtherFailure},
 		{socksProxy, "missing.example:80", "URnetwork couldn't reach missing.example:80", tunnel.Unreachable},
 		{socksProxy, "refused.example:80", "refused.example:80 refused the connection", tunnel.Refused},
+		{socksProxy, "late.example:80", "URnetwork couldn't reach late.example in time. Try again in a minute", tunnel.Unreachable},
+		{socksProxy, "late.example:993", "URnetwork couldn't reach late.example in time. Try again in a minute", tunnel.Unreachable},
+		{socksProxy, "late.example:23", "URnetwork couldn't reach late.example:23 in time. It blocks most ports below 1024, so port 23 may never work", tunnel.Unreachable},
 		{socksProxy, "exitless.example:80", "URnetwork has no connection to use there", tunnel.NoExit},
 		{socksProxy, "other.example:80", "URnetwork couldn't connect to other.example:80 (SOCKS answer 1)", tunnel.OtherFailure},
 	}
@@ -138,7 +148,8 @@ func TestFailures(test *testing.T) {
 	}
 	network.RefuseSignIns()
 	_, err := newDialer(test, network, socksProxy).DialContext(test.Context(), "tcp", "site.example:80")
-	if err == nil || !strings.HasPrefix(err.Error(), "URnetwork refused the proxy. ") {
+	var failed *tunnel.Error
+	if !errors.As(err, &failed) || failed.Failure != tunnel.ProxyGone || !strings.HasPrefix(err.Error(), "URnetwork refused the proxy. ") {
 		test.Errorf("a refused sign-in = %v", err)
 	}
 }
