@@ -191,6 +191,18 @@ func TestNamesOfKeptProxies(test *testing.T) {
 	}
 }
 
+func TestNamesOfPlacesWithLongNames(test *testing.T) {
+	place := &api.Location{ID: "1", Type: api.LocationTypeCity, Name: strings.Repeat("abc ", 100)}
+	existing := []proxy.Proxy{{Name: proxy.NewKept(proxy.ForMux(22), place, true, nil).Name}}
+	for _, name := range []string{
+		proxy.NewKept(proxy.ForMux(22), place, true, existing).Name, proxy.DefaultName(place, existing),
+	} {
+		if len(name) > api.MaximumProxyNameLength || !strings.Contains(name, "abc-abc") || strings.Contains(name, "--") {
+			test.Errorf("the name is %q", name)
+		}
+	}
+}
+
 func TestTheOldestKeptProxyComesFirst(test *testing.T) {
 	now := time.Now()
 	note := proxy.NewKept(proxy.ForFetch, nil, false, nil).Note

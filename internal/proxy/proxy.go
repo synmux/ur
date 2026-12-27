@@ -29,6 +29,9 @@ const (
 	// user name, but many programs refuse an empty SOCKS password.
 	socksPassword = "x"
 	fallbackSlug  = "proxy"
+	// longestSlug, in characters, leaves room for what ur puts around the name of a
+	// place.
+	longestSlug = 100
 	// The end of the names of proxies that ur keeps for itself, such as
 	// "ur-fetch-germany-residential". Those are only for people to read.
 	residentialNameSuffix = "-residential"
@@ -226,7 +229,8 @@ func slugFor(place *api.Location) string {
 	if place != nil {
 		base = place.Name
 	}
-	return cmp.Or(text.Slug(base), fallbackSlug)
+	slug := []rune(text.Slug(base))
+	return cmp.Or(strings.TrimRight(string(slug[:min(len(slug), longestSlug)]), "-"), fallbackSlug)
 }
 
 // freeName returns the name, with a number after it if a proxy already has it.
