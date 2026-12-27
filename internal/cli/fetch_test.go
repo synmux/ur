@@ -308,6 +308,27 @@ func TestFetchToATerminalByItsPath(test *testing.T) {
 	fixture.mustFail("The page isn't text, so ur doesn't show it in a terminal.", "fetch", "picture.example", "-o", path)
 }
 
+func TestFetchToAFileThatIsAlreadyOpen(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	path := filepath.Join(test.TempDir(), "log.txt")
+	if err := os.WriteFile(path, []byte("earlier "), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	log, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer func() { _ = log.Close() }()
+	fixture.app.Stdout = log // as with `ur fetch site.example --out /dev/stdout >> log.txt`
+	fixture.mustRun("fetch", "site.example", "--out", path)
+	fixture.app.Stdout, fixture.app.Stderr = &fixture.stdout, log
+	fixture.mustRun("fetch", "site.example", "--out", path)
+	contents, err := os.ReadFile(path)
+	if err != nil || !strings.HasPrefix(string(contents), "earlier the page") || strings.Count(string(contents), "the page") != 2 {
+		test.Errorf("the file holds %q, %v, want both pages after what was there", contents, err)
+	}
+}
+
 func TestFetchToATerminal(test *testing.T) {
 	const binary = "\x89PNG\r\n\x1a\n\x00\x00"
 	fixture, network := newFetchFixture(test)

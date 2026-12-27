@@ -51,7 +51,7 @@ func (app *App) openPageOutput(path string) (*pageOutput, error) {
 			commit: func() error { return nil }, discard: func() {},
 		}, nil
 	}
-	output, err := openPageFile(path)
+	output, err := openPageFile(path, app.Stdout, app.Stderr)
 	var pathError *fs.PathError
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -62,7 +62,9 @@ func (app *App) openPageOutput(path string) (*pageOutput, error) {
 	return output, err
 }
 
-func openPageFile(path string) (*pageOutput, error) {
+// openPageFile prepares a file for a page. A file that one of the streams goes to
+// already is only added to.
+func openPageFile(path string, streams ...io.Writer) (*pageOutput, error) {
 	information, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		target, err := missingFile(path)
@@ -101,6 +103,15 @@ func openPageFile(path string) (*pageOutput, error) {
 	if err := existing.Close(); err != nil {
 		return nil, err
 	}
+	for _, stream := range streams {
+		// Such as /dev/stdout after ">> log.txt". Replacing the file would lose what
+		// is in it.
+		if isOpenAs(stream, information) {
+			return &pageOutput{
+				path: path, destination: stream, commit: func() error { return nil }, discard: func() {},
+			}, nil
+		}
+	}
 	target, err := filepath.EvalSymlinks(path) // or a link would be replaced instead of its file
 	if err != nil {
 		return nil, err
@@ -113,6 +124,16 @@ func openPageFile(path string) (*pageOutput, error) {
 		return nil, errors.Join(err, file.Discard())
 	}
 	return newFileOutput(path, file), nil
+}
+
+// isOpenAs reports whether what is written to the stream ends up in the file.
+func isOpenAs(stream io.Writer, file fs.FileInfo) bool {
+	opened, isFile := stream.(*os.File)
+	if !isFile {
+		return false
+	}
+	information, err := opened.Stat()
+	return err == nil && os.SameFile(information, file)
 }
 
 // missingFile returns the file to create for a path that leads to none. The path

@@ -27,11 +27,7 @@ func TestSavedSignInCanBeReadWhateverTheUmask(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	entries, err := filepath.Glob(filepath.Join(folder, "*.json"))
-	if err != nil || len(entries) != 1 {
-		test.Fatalf("the folder holds %v, %v", entries, err)
-	}
-	if information, err := os.Stat(entries[0]); err != nil || information.Mode().Perm() != 0o600 {
+	if information, err := os.Stat(filepath.Join(folder, "credentials.json")); err != nil || information.Mode().Perm() != 0o600 {
 		test.Errorf("Stat = %v, %v, want mode 600", information, err)
 	}
 }

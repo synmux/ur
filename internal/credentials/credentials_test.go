@@ -76,9 +76,8 @@ func TestStoreKeepsTheSignInPrivate(test *testing.T) {
 	if loaded, err := store.Load(); err != nil || loaded != second {
 		test.Errorf("Load = %+v, %v, want the last sign-in saved", loaded, err)
 	}
-	leftovers, err := filepath.Glob(filepath.Join(directory, "credentials.json.*"))
-	if err != nil || len(leftovers) != 0 {
-		test.Errorf("saving left %q behind, %v", leftovers, err)
+	if entries, err := os.ReadDir(directory); err != nil || len(entries) != 2 {
+		test.Errorf("the folder holds %v, %v, want only the sign-in and its lock", entries, err)
 	}
 	if runtime.GOOS != "windows" {
 		lock := filepath.Join(directory, "credentials.lock")

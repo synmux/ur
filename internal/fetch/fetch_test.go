@@ -238,6 +238,13 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 			address: "https://site.example/",
 			want:    "URnetwork couldn't reach site.example in time. Try again in a minute, or choose another place",
 		},
+		"out of time after a long story": {
+			prepare: func(network *fetchtest.Network, _ string) {
+				network.Refuse("site.example:443", http.StatusGatewayTimeout, strings.Repeat("tried ", 100)+"context deadline exceeded")
+			},
+			address: "https://site.example/",
+			want:    "URnetwork couldn't reach site.example in time.",
+		},
 		"out of time without a reason": {
 			prepare: func(network *fetchtest.Network, _ string) {
 				network.Refuse("site.example:443", http.StatusGatewayTimeout, "")
@@ -375,9 +382,9 @@ func TestTokenIsSecretInAMessageWithControlCharacters(test *testing.T) {
 
 func TestProxyPasswordIsSecret(test *testing.T) {
 	network := fetchtest.New(test)
-	network.Refuse("site.example:443", http.StatusForbidden, "someone:hunter2 may not")
-	client := newClient(test, network, "https://someone:hunter2@connect.proxy.example:8443")
-	if _, _, err := get(test.Context(), client, "https://site.example/"); err == nil || strings.Contains(err.Error(), "hunter2") {
+	network.Refuse("site.example:443", http.StatusForbidden, "hunter2 may not")
+	client := newClient(test, network, "https://hunter:hunter2@connect.proxy.example:8443")
+	if _, _, err := get(test.Context(), client, "https://site.example/"); err == nil || !strings.HasSuffix(err.Error(), ": the proxy may not") {
 		test.Errorf("error = %v, want one without the password", err)
 	}
 }

@@ -81,6 +81,7 @@ func newTunneller(proxyURL string) (*tunneller, error) {
 	if err != nil { // it repeats the secrets
 		return nil, errors.New("URnetwork sent a proxy address that ur can't read")
 	}
+	created.secrets.Longest() // or the rest of a secret would show when another one is its start
 	return created, nil
 }
 
@@ -179,11 +180,11 @@ func (tunnel *tunneller) request(connection net.Conn, address string) (*refusal,
 
 // explain says why the proxy didn't open a tunnel to a website.
 func (tunnel *tunneller) explain(host string, answer *refusal) error {
-	message := tunnel.redact(answer.message)
-	if strings.Contains(message, noSuchHost) {
+	message := tunnel.redact(answer.message) // which also shortens it
+	if strings.Contains(answer.message, noSuchHost) {
 		return &describedError{message: fmt.Sprintf("there's no website at %q. Check the address", host)}
 	}
-	if answer.statusCode == http.StatusGatewayTimeout && (message == "" || strings.Contains(message, outOfTime)) {
+	if answer.statusCode == http.StatusGatewayTimeout && (message == "" || strings.Contains(answer.message, outOfTime)) {
 		// The website can be down, or the connection that the proxy came out of.
 		return &describedError{message: fmt.Sprintf(
 			"URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", host,
