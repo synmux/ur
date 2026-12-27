@@ -19,6 +19,15 @@ Fetching example.com. Location: Germany.
 <!doctype html>…
 ```
 
+And it can run a proxy on your own computer that takes turns between several places:
+
+```console
+$ ur mux --locations germany,japan
+SOCKS proxy listening on port 6800 of this computer.
+Point your programs at socks5h://127.0.0.1:6800.
+…
+```
+
 ## Install
 
 You need [Go](https://go.dev/dl/) 1.27.5 or later.
@@ -44,6 +53,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 | `ur account`              | Shows your plan, [data used and data left](#plan-and-data)                                                                                      |
 | `ur fetch <address>`      | [Fetches a web page](#fetch-a-page) from the best available place, or from `--location`. `--out` saves it to a file                             |
 | `ur locations [search]`   | Lists countries, or searches for a country, region or city                                                                                      |
+| `ur mux`                  | [Runs a proxy on this computer](#take-turns-between-places) that sends each connection through another of its `--locations`                     |
 | `ur proxy create [place]` | Makes a proxy and prints its URLs. `--name` chooses its name, and `--residential` limits it to [home and mobile connections](#residential-only) |
 | `ur proxy list`           | Lists your proxies                                                                                                                              |
 | `ur proxy url [name]`     | Prints a proxy's URLs, or only one with `--http` or `--socks`                                                                                   |
@@ -96,6 +106,44 @@ ur fetch https://example.com/photo.jpg --out photo.jpg
 - Addresses on your computer or your own network don't work, because a proxy can't reach them.
 
 To send headers, cookies or a form, use [curl with a proxy's URL](#urls).
+
+### Take turns between places
+
+```bash
+ur mux
+ur mux --locations germany,japan,iceland
+ur mux --locations 'berlin,"atlanta, georgia"' --http
+ur mux --port 1080 --fresh
+```
+
+`ur mux` runs a proxy on your computer until you press `q` or Ctrl-C. Point a program at the URL that it shows, and each new connection comes out of another place. The order is random, but every place gets its turn before one gets another.
+
+- Without `--locations`, everything comes out of the best available place. Put double quotes around a name that has a comma in it.
+- Press `n` to remove its proxies and make new ones. That interrupts every connection until the new proxies are ready, which takes a few seconds. If URnetwork can't be reached, the old ones stay in use.
+- It listens on port 6800, or on 6880 with `--http`. If that port is taken, it uses the next free one, and says so.
+- It makes a proxy for each place, such as `ur-mux-germany`, and uses it again the next time. `--fresh` replaces those at the start. On the Free plan, you can only have one proxy, so you can only use one place.
+- You can run several at once. Each has proxies of its own, such as `ur-mux-2-germany`. Two computers that share an account also share these proxies, so `n` on one interrupts the other.
+- Only programs on your computer can use it, but all of them can, because it asks for no password.
+- When there is no terminal to draw on, it prints its URL to standard output, and errors as lines to standard error. That is how to run it in the background: `ur mux </dev/null &`.
+
+There are two kinds:
+
+|                                     | SOCKS                                           | `--http`                |
+| ----------------------------------- | ----------------------------------------------- | ----------------------- |
+| The URL for your programs           | `socks5h://127.0.0.1:6800`                      | `http://127.0.0.1:6880` |
+| The connection to URnetwork         | **Not encrypted**                               | Encrypted               |
+| What your own network can see       | Which websites you visit, and the proxy's token | That you use URnetwork  |
+| UDP, which some apps and games need | Yes                                             | No                      |
+| Plan                                | UR Pro                                          | Any                     |
+
+The connection between your computer and an `https://` website is encrypted in both cases.
+
+Some things don't work through URnetwork, whichever kind you use:
+
+- A website that remembers your IP address, such as while you are signed in, can object to a visitor who moves around. Use a single place for those, though its IP address can change too.
+- URnetwork ends a connection that has been silent for 30 seconds.
+- Sending mail over port 25 is refused by `ur` itself, because URnetwork suspends accounts for it. People who share their connection also block most other ports below 1024, apart from those for websites and encrypted mail, and the usual ports for BitTorrent.
+- Addresses on your computer or your own network don't work, because a proxy can't reach them.
 
 ### URLs
 
