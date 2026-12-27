@@ -257,6 +257,26 @@ func TestUDP(test *testing.T) {
 	}
 }
 
+func TestWhereDatagramsGo(test *testing.T) {
+	proxyAddress := &net.TCPAddr{IP: net.IPv4(203, 0, 113, 7), Port: 1080}
+	for answered, want := range map[string]string{
+		"198.51.100.9":        "198.51.100.9:5000",
+		"::ffff:198.51.100.9": "198.51.100.9:5000",
+		"2606:4700::1":        "[2606:4700::1]:5000",
+		// These mean nothing outside the proxy's own network.
+		"0.0.0.0":          "203.0.113.7:5000",
+		"10.0.0.2":         "203.0.113.7:5000",
+		"::ffff:10.0.0.2":  "203.0.113.7:5000",
+		"::ffff:127.0.0.1": "203.0.113.7:5000",
+		"::1":              "203.0.113.7:5000",
+		"proxy.example":    "203.0.113.7:5000",
+	} {
+		if relay := tunnel.RelayAddress(socks5.Address{Host: answered, Port: 5000}, proxyAddress); relay.String() != want {
+			test.Errorf("after the answer %s, datagrams go to %s, want %s", answered, relay, want)
+		}
+	}
+}
+
 func TestDatagramsThatNeverReachTheProxy(test *testing.T) {
 	network := tunneltest.New(test)
 	relay := associate(test, network)

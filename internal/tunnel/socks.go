@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"slices"
 	"syscall"
 
 	"github.com/synmux/ur/internal/socks5"
@@ -16,8 +15,8 @@ import (
 
 const (
 	defaultSOCKSPort = "1080"
-	// MaximumDatagram is the most that URnetwork carries in one UDP datagram.
-	// It drops larger ones.
+	// MaximumDatagram is how much URnetwork carries in one UDP datagram, without
+	// the address that SOCKS puts before it. It drops larger ones.
 	MaximumDatagram = 4 << 10
 )
 
@@ -210,7 +209,7 @@ func portOf(address net.Addr) uint16 {
 // only the proxy's own network knows means the one that ur connected to.
 func relayAddress(answered socks5.Address, connected net.Addr) netip.AddrPort {
 	address, err := netip.ParseAddr(answered.Host)
-	if err != nil || slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) }) {
+	if err != nil || isLocal(address) {
 		if proxyAddress, isTCP := connected.(*net.TCPAddr); isTCP {
 			address = proxyAddress.AddrPort().Addr()
 		}

@@ -485,7 +485,7 @@ func TestNewProxiesEndOldConnections(test *testing.T) {
 		if err := <-opened; err != nil {
 			test.Fatal(err)
 		}
-		if used := fixture.usedPlaces(); !slices.Equal(used, []string{used[0], "fresh"}) {
+		if used := fixture.usedPlaces(); !slices.Equal(used, []string{"Germany", "fresh"}) {
 			test.Errorf("the connections went through %q", used)
 		}
 		fixture.expectFailures() // because nothing went wrong

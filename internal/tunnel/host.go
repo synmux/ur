@@ -45,6 +45,13 @@ func parsePrefixes(texts ...string) []netip.Prefix {
 	return prefixes
 }
 
+// isLocal reports whether an address is one of those, also when it is written as
+// an IPv6 one, such as ::ffff:10.0.0.1.
+func isLocal(address netip.Addr) bool {
+	address = address.Unmap() // or no IPv4 prefix contains it
+	return slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) })
+}
+
 // LocalHostError is an address on this computer or on a local network, which a
 // proxy can't reach.
 type LocalHostError struct {
@@ -90,8 +97,7 @@ func CheckHost(host string) error {
 	name, _, hasZone := strings.Cut(strings.ToLower(norm.NFKC.String(host)), "%") // as in "fe80::1%en0"
 	name = strings.TrimRight(name, ".")
 	if address, err := netip.ParseAddr(name); err == nil {
-		address = address.Unmap()
-		if slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) }) {
+		if isLocal(address) {
 			return &LocalHostError{Host: host}
 		}
 		if hasZone { // which only local addresses have
@@ -104,12 +110,12 @@ func CheckHost(host string) error {
 		// Such as "127.1", "127.0.0.08" or "2130706433".
 		return fmt.Errorf("%q isn't a complete IP address", host)
 	}
-	isLocal := len(labels) == 1 || slices.ContainsFunc(localDomains, func(domain string) bool {
+	isLocalName := len(labels) == 1 || slices.ContainsFunc(localDomains, func(domain string) bool {
 		return name == domain || strings.HasSuffix(name, "."+domain)
 	})
 	isName := name != "" && !strings.ContainsFunc(name, isNeverInAName) // programs can send anything
 	switch {
-	case isName && isLocal:
+	case isName && isLocalName:
 		return &LocalHostError{Host: host}
 	case !isName || hasZone:
 		return fmt.Errorf("%q isn't the name of a website", host)
