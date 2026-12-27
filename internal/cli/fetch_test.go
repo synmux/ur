@@ -291,7 +291,7 @@ func TestFetchToATerminalByItsPath(test *testing.T) {
 	if _, stderr := fixture.mustRun("fetch", "site.example", "-o", path); strings.Contains(stderr, "Saved") {
 		test.Errorf("stderr = %q", stderr)
 	}
-	fixture.mustFail("The page isn't text, so ur doesn't show it here.", "fetch", "picture.example", "-o", path)
+	fixture.mustFail("The page isn't text, so ur doesn't show it in a terminal.", "fetch", "picture.example", "-o", path)
 }
 
 func TestFetchToATerminal(test *testing.T) {
@@ -313,7 +313,7 @@ func TestFetchToATerminal(test *testing.T) {
 			}
 		}
 	}
-	fixture.mustFail("The page isn't text, so ur doesn't show it here. Save it to a file with --out.", "fetch", "picture.example")
+	fixture.mustFail("The page isn't text, so ur doesn't show it in a terminal. To save it, give --out the name of a file.", "fetch", "picture.example")
 	fixture.mustFail("The website at bad-picture.example answered with HTTP 500 (Internal Server Error).\nThe page isn't text", "fetch", "bad-picture.example")
 	if stdout, stderr, exitCode := fixture.run("fetch", "http://cut.example"); exitCode != 1 || stdout != "part" ||
 		!strings.Contains(stderr, "ended before the page was complete") {

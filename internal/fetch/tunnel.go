@@ -27,6 +27,7 @@ const (
 	maximumProxyMessage  = 4 << 10
 	maximumMessageLength = 200
 	noSuchHost           = "no such host" // how Go, and so the proxy, says it
+	outOfTime            = "deadline exceeded"
 	hiddenProxy          = "the proxy"
 )
 
@@ -174,6 +175,12 @@ func (tunnel *tunneller) explain(host string, answer *refusal) error {
 	message := tunnel.redact(answer.message)
 	if strings.Contains(message, noSuchHost) {
 		return &describedError{message: fmt.Sprintf("there's no website at %q. Check the address", host)}
+	}
+	if answer.statusCode == http.StatusGatewayTimeout && (message == "" || strings.Contains(message, outOfTime)) {
+		// The website can be down, or the connection that the proxy came out of.
+		return &describedError{message: fmt.Sprintf(
+			"URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", host,
+		)}
 	}
 	detail := cmp.Or(message, http.StatusText(answer.statusCode), "no reason given")
 	return &describedError{message: fmt.Sprintf(

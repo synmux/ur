@@ -181,10 +181,31 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 		},
 		"refused without a reason": {
 			prepare: func(network *fetchtest.Network, _ string) {
+				network.Refuse("site.example:443", http.StatusBadGateway, "")
+			},
+			address: "https://site.example/",
+			want:    "URnetwork couldn't connect to site.example (HTTP 502): Bad Gateway",
+		},
+		"out of time": {
+			prepare: func(network *fetchtest.Network, _ string) {
+				network.Refuse("site.example:443", http.StatusGatewayTimeout, "context deadline exceeded\n")
+			},
+			address: "https://site.example/",
+			want:    "URnetwork couldn't reach site.example in time. Try again in a minute, or choose another place",
+		},
+		"out of time without a reason": {
+			prepare: func(network *fetchtest.Network, _ string) {
 				network.Refuse("site.example:443", http.StatusGatewayTimeout, "")
 			},
 			address: "https://site.example/",
-			want:    "URnetwork couldn't connect to site.example (HTTP 504): Gateway Timeout",
+			want:    "URnetwork couldn't reach site.example in time.",
+		},
+		"out of time with a reason": {
+			prepare: func(network *fetchtest.Network, _ string) {
+				network.Refuse("site.example:443", http.StatusGatewayTimeout, "connection refused")
+			},
+			address: "https://site.example/",
+			want:    "URnetwork couldn't connect to site.example (HTTP 504): connection refused",
 		},
 		"no way to the proxy": {
 			prepare: func(network *fetchtest.Network, leak string) { network.FailDial(errors.New(leak)) },

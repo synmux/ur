@@ -171,7 +171,7 @@ func writeToTerminal(terminal io.Writer, page io.Reader) error {
 	buffered := bufio.NewReaderSize(page, sniffedBytes)
 	start, _ := buffered.Peek(sniffedBytes) // an error comes back when the page is copied
 	if !strings.HasPrefix(http.DetectContentType(start), "text/") {
-		return errors.New("the page isn't text, so ur doesn't show it here. Save it to a file with --out")
+		return errors.New("the page isn't text, so ur doesn't show it in a terminal. To save it, give --out the name of a file")
 	}
 	cleaned := text.NewTerminalWriter(terminal)
 	ending := &lastByte{}
