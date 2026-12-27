@@ -15,7 +15,8 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/fetch"
-	"github.com/synmux/ur/internal/fetch/fetchtest"
+	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/tunnel/tunneltest"
 )
 
 const (
@@ -24,14 +25,20 @@ const (
 	accountProxy = "https://" + token + ":@connect.proxy.example:8443"
 )
 
-func newClient(test *testing.T, network *fetchtest.Network, proxyURL string, options ...fetch.Option) *fetch.Client {
+func newClient(test *testing.T, network *tunneltest.Network, proxyURL string, options ...fetch.Option) *fetch.Client {
 	test.Helper()
-	options = append([]fetch.Option{fetch.WithRootCAs(network.RootCAs()), fetch.WithDialContext(network.Dial)}, options...)
-	client, err := fetch.New(proxyURL, options...)
+	return newClientWithDial(test, network, proxyURL, network.Dial, options...)
+}
+
+func newClientWithDial(
+	test *testing.T, network *tunneltest.Network, proxyURL string, dial tunnel.DialFunction, options ...fetch.Option,
+) *fetch.Client {
+	test.Helper()
+	through, err := tunnel.NewHTTPS(proxyURL, tunnel.WithRootCAs(network.RootCAs()), tunnel.WithDialContext(dial))
 	if err != nil {
 		test.Fatal(err)
 	}
-	return client
+	return fetch.New(through, append([]fetch.Option{fetch.WithRootCAs(network.RootCAs())}, options...)...)
 }
 
 // get fetches an address and reads the whole page.
@@ -53,7 +60,7 @@ func write(text string) http.HandlerFunc {
 }
 
 func TestEverythingGoesThroughTheProxy(test *testing.T) {
-	network := fetchtest.New(test)
+	network := tunneltest.New(test)
 	network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
 		_, _ = fmt.Fprintf(response, "%s encrypted=%v proxy header=%q accept=%q agent=%q",
 			request.Proto, request.TLS != nil, request.Header.Get("Proxy-Authorization"),
@@ -87,7 +94,7 @@ func TestCompressedFilesStayAsTheyAre(test *testing.T) {
 	if err := compressor.Close(); err != nil {
 		test.Fatal(err)
 	}
-	network := fetchtest.New(test)
+	network := tunneltest.New(test)
 	network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
 		if asked := request.Header.Get("Accept-Encoding"); asked != "" {
 			test.Errorf("the website was asked for %s", asked)
@@ -102,7 +109,7 @@ func TestCompressedFilesStayAsTheyAre(test *testing.T) {
 }
 
 func TestRedirects(test *testing.T) {
-	network := fetchtest.New(test)
+	network := tunneltest.New(test)
 	network.AddSite("final.example", write("arrived"))
 	network.AddSite("start.example", func(response http.ResponseWriter, request *http.Request) {
 		target := request.URL.Query().Get("to")
@@ -141,7 +148,7 @@ func TestRedirects(test *testing.T) {
 }
 
 func TestRedirectsWithAPageThatNeverEnds(test *testing.T) {
-	network := fetchtest.New(test)
+	network := tunneltest.New(test)
 	network.AddSite("final.example", write("arrived"))
 	network.AddSite("start.example", func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Location", "https://final.example/")
@@ -168,7 +175,7 @@ func TestRedirectsWithAPageThatNeverEnds(test *testing.T) {
 }
 
 func TestRedirectsUseTheSameConnection(test *testing.T) {
-	network := fetchtest.New(test)
+	network := tunneltest.New(test)
 	network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/start" {
 			http.Redirect(response, request, "/end", http.StatusFound)
@@ -183,7 +190,7 @@ func TestRedirectsUseTheSameConnection(test *testing.T) {
 }
 
 func TestLocalAddressesNeverReachTheProxy(test *testing.T) {
-	network := fetchtest.New(test)
+	network := tunneltest.New(test)
 	client := newClient(test, network, hostProxy)
 	for _, address := range []string{
 		"http://127.0.0.1/", "https://router/",
@@ -205,7 +212,7 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 		accountProxy: "user " + token + " with U2VjcmV0VG9rZW46: refused by connect.proxy.example",
 	}
 	cases := map[string]struct {
-		prepare func(network *fetchtest.Network, leak string)
+		prepare func(network *tunneltest.Network, leak string)
 		address string
 		want    string
 	}{
@@ -218,73 +225,73 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 			want:    `there's no website at "missing.example". Check the address`,
 		},
 		"refused with a reason": {
-			prepare: func(network *fetchtest.Network, leak string) {
+			prepare: func(network *tunneltest.Network, leak string) {
 				network.Refuse("site.example:443", http.StatusForbidden, "Not\x1b[2J authorized:\n"+leak)
 			},
 			address: "https://site.example/",
 			want:    "URnetwork couldn't connect to site.example (HTTP 403): Not[2J authorized: ",
 		},
 		"refused without a reason": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.Refuse("site.example:443", http.StatusBadGateway, "")
 			},
 			address: "https://site.example/",
 			want:    "URnetwork couldn't connect to site.example (HTTP 502): Bad Gateway",
 		},
 		"out of time": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.Refuse("site.example:443", http.StatusGatewayTimeout, "context deadline exceeded\n")
 			},
 			address: "https://site.example/",
 			want:    "URnetwork couldn't reach site.example in time. Try again in a minute, or choose another place",
 		},
 		"out of time after a long story": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.Refuse("site.example:443", http.StatusGatewayTimeout, strings.Repeat("tried ", 100)+"context deadline exceeded")
 			},
 			address: "https://site.example/",
 			want:    "URnetwork couldn't reach site.example in time.",
 		},
 		"out of time without a reason": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.Refuse("site.example:443", http.StatusGatewayTimeout, "")
 			},
 			address: "https://site.example/",
 			want:    "URnetwork couldn't reach site.example in time.",
 		},
 		"out of time with a reason": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.Refuse("site.example:443", http.StatusGatewayTimeout, "connection refused")
 			},
 			address: "https://site.example/",
-			want:    "URnetwork couldn't connect to site.example (HTTP 504): connection refused",
+			want:    "site.example:443 refused the connection",
 		},
 		"no way to the proxy": {
-			prepare: func(network *fetchtest.Network, leak string) { network.FailDial(errors.New(leak)) },
+			prepare: func(network *tunneltest.Network, leak string) { network.FailDial(errors.New(leak)) },
 			address: "https://site.example/",
 			want:    "couldn't connect to the proxy: ",
 		},
 		"wrong certificate": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.AddSiteWithCertificateFor("site.example", "other.example", write("fake"))
 			},
 			address: "https://site.example/",
 			want:    "the connection to site.example isn't safe, because its certificate can't be trusted: x509:",
 		},
 		"no encryption": {
-			prepare: func(network *fetchtest.Network, _ string) { network.AddUnencryptedSite("site.example", write("open")) },
+			prepare: func(network *tunneltest.Network, _ string) { network.AddUnencryptedSite("site.example", write("open")) },
 			address: "https://site.example/",
 			want:    "the website at site.example doesn't encrypt its pages there.",
 		},
 		"no answer": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.AddSite("site.example", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
 			},
 			address: "http://site.example/",
 			want:    "the connection to site.example ended before there was an answer",
 		},
 		"cut short": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.AddSite("site.example", func(response http.ResponseWriter, _ *http.Request) {
 					response.Header().Set("Content-Length", "100")
 					_, _ = io.WriteString(response, "part")
@@ -296,21 +303,21 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 			want:    "the connection to site.example ended before the page was complete",
 		},
 		"silence before the answer": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.AddSite("site.example", func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() })
 			},
 			address: "http://site.example/",
 			want:    "the website at site.example took too long to answer",
 		},
 		"silence before an encrypted answer": { // which comes over HTTP/2
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.AddSite("site.example", func(_ http.ResponseWriter, request *http.Request) { <-request.Context().Done() })
 			},
 			address: "https://site.example/",
 			want:    "the website at site.example took too long to answer",
 		},
 		"silence in the middle": {
-			prepare: func(network *fetchtest.Network, _ string) {
+			prepare: func(network *tunneltest.Network, _ string) {
 				network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
 					_, _ = io.WriteString(response, "part")
 					_ = http.NewResponseController(response).Flush()
@@ -324,11 +331,11 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 	for name, testCase := range cases {
 		test.Run(name, func(test *testing.T) {
 			for proxyURL, leak := range leaks {
-				network := fetchtest.New(test)
+				network := tunneltest.New(test)
 				if testCase.prepare != nil {
 					testCase.prepare(network, leak)
 				}
-				client := newClient(test, network, proxyURL, fetch.WithTimeouts(time.Minute, 100*time.Millisecond))
+				client := newClient(test, network, proxyURL, fetch.WithLongestSilence(100*time.Millisecond))
 				_, _, err := get(test.Context(), client, testCase.address)
 				if err == nil || !strings.HasPrefix(err.Error(), testCase.want) {
 					test.Fatalf("error = %v, want %q", err, testCase.want)
@@ -341,76 +348,19 @@ func TestFailuresAreExplainedWithoutTheToken(test *testing.T) {
 	}
 }
 
-func TestUntrustedProxy(test *testing.T) {
-	network := fetchtest.New(test)
-	network.AddSite("site.example", write("page"))
-	client, err := fetch.New(hostProxy, fetch.WithDialContext(network.Dial))
-	if err != nil {
-		test.Fatal(err)
-	}
-	_, _, err = get(test.Context(), client, "https://site.example/")
-	if err == nil || !strings.HasPrefix(err.Error(), "couldn't connect to the proxy: ") || strings.Contains(err.Error(), "secrettoken") {
-		test.Errorf("error = %v, want one about the proxy without its token", err)
-	}
-	if len(network.Tunnels()) != 0 {
-		test.Error("the proxy was used although its certificate can't be trusted")
-	}
-}
-
-func TestEndlessRefusal(test *testing.T) {
-	network := fetchtest.New(test)
-	network.RefuseEndlessly("site.example:443", http.StatusForbidden, "no ")
-	client := newClient(test, network, hostProxy, fetch.WithTimeouts(5*time.Second, time.Minute))
-	started := time.Now()
-	_, _, err := get(test.Context(), client, "https://site.example/")
-	if err == nil || !strings.HasPrefix(err.Error(), "URnetwork couldn't connect to site.example (HTTP 403): no no ") {
-		test.Errorf("error = %v", err)
-	}
-	if waited := time.Since(started); waited > 3*time.Second {
-		test.Errorf("the refusal took %s, so ur read all of it", waited)
-	}
-}
-
-func TestTokenIsSecretInAMessageWithControlCharacters(test *testing.T) {
-	network := fetchtest.New(test)
-	network.Refuse("site.example:443", http.StatusForbidden, "Secret\x1bToken and Secret\u202eToken may not")
-	_, _, err := get(test.Context(), newClient(test, network, hostProxy), "https://site.example/")
-	if err == nil || !strings.HasSuffix(err.Error(), "(HTTP 403): the proxy and the proxy may not") {
-		test.Errorf("error = %v, want one without the token", err)
-	}
-}
-
-func TestProxyPasswordIsSecret(test *testing.T) {
-	network := fetchtest.New(test)
-	network.Refuse("site.example:443", http.StatusForbidden, "hunter2 may not")
-	client := newClient(test, network, "https://hunter:hunter2@connect.proxy.example:8443")
-	if _, _, err := get(test.Context(), client, "https://site.example/"); err == nil || !strings.HasSuffix(err.Error(), ": the proxy may not") {
-		test.Errorf("error = %v, want one without the password", err)
-	}
-}
-
-func TestStuckProxy(test *testing.T) {
-	network := fetchtest.New(test)
-	network.IgnoreClients()
-	client := newClient(test, network, hostProxy, fetch.WithTimeouts(200*time.Millisecond, time.Minute))
-	if _, _, err := get(test.Context(), client, "https://site.example/"); err == nil || err.Error() != "the proxy took too long to answer" {
-		test.Errorf("error = %v", err)
-	}
-}
-
 func TestCancelling(test *testing.T) {
 	started := make(chan struct{}, 1)
 	wait := func(request *http.Request) {
 		started <- struct{}{}
 		<-request.Context().Done()
 	}
-	network := fetchtest.New(test)
+	network := tunneltest.New(test)
 	network.AddSite("answers.example", func(response http.ResponseWriter, request *http.Request) {
 		_ = http.NewResponseController(response).Flush()
 		wait(request)
 	})
 	network.AddSite("waits.example", func(_ http.ResponseWriter, request *http.Request) { wait(request) })
-	stuck := fetchtest.New(test)
+	stuck := tunneltest.New(test)
 	stuck.IgnoreClients()
 	dialStuckProxy := func(ctx context.Context, kind, address string) (net.Conn, error) {
 		started <- struct{}{}
@@ -422,7 +372,7 @@ func TestCancelling(test *testing.T) {
 	}{
 		"during the page":       {newClient(test, network, hostProxy), "https://answers.example/"},
 		"before the answer":     {newClient(test, network, hostProxy), "https://waits.example/"},
-		"while the proxy waits": {newClient(test, stuck, hostProxy, fetch.WithDialContext(dialStuckProxy)), "https://waits.example/"},
+		"while the proxy waits": {newClientWithDial(test, stuck, hostProxy, dialStuckProxy), "https://waits.example/"},
 	} {
 		ctx, cancel := context.WithCancel(test.Context())
 		go func() {
@@ -431,14 +381,6 @@ func TestCancelling(test *testing.T) {
 		}()
 		if _, _, err := get(ctx, fetching.client, fetching.address); !errors.Is(err, context.Canceled) {
 			test.Errorf("cancelling %s = %v, want context.Canceled", name, err)
-		}
-	}
-}
-
-func TestNewRejectsProxiesWithoutRepeatingThem(test *testing.T) {
-	for _, proxyURL := range []string{"", "https://", "http://secrettoken.proxy.example", "https://secrettoken.proxy example:%zz", "https://secrettoken.%80.example"} {
-		if _, err := fetch.New(proxyURL); err == nil || strings.Contains(err.Error(), "secrettoken") {
-			test.Errorf("New(%q) = %v, want an error without the address", proxyURL, err)
 		}
 	}
 }
@@ -478,6 +420,7 @@ func TestParseAddress(test *testing.T) {
 		"https://user:secret@exa mple": "that isn't a web address: ",
 		"example.com:99999":            "99999 isn't a port",
 		"example.com:0":                "0 isn't a port",
+		"http://example.com:25/":       "ur doesn't connect to port 25",
 	} {
 		_, err := fetch.ParseAddress(typed)
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
@@ -492,7 +435,7 @@ func TestParseAddress(test *testing.T) {
 		"[::1%25lo]", "[::ffff:127.0.0.1%25lo]", "127.0.0.1%25lo", "127.0.0.1.%25lo", "localhost%25lo",
 	} {
 		_, err := fetch.ParseAddress("http://" + host + "/")
-		var local *fetch.LocalHostError
+		var local *tunnel.LocalHostError
 		if !errors.As(err, &local) {
 			test.Errorf("http://%s/ = %v, want LocalHostError", host, err)
 		}

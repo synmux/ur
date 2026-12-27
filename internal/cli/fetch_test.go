@@ -20,18 +20,20 @@ import (
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/fetch"
-	"github.com/synmux/ur/internal/fetch/fetchtest"
 	"github.com/synmux/ur/internal/settings"
+	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/tunnel/tunneltest"
 )
 
 const fetchingBest = "Fetching site.example. Location: Best available, usually the United States.\n"
 
 // newFetchFixture is signed in, and has a page at site.example.
-func newFetchFixture(test *testing.T) (*fixture, *fetchtest.Network) {
+func newFetchFixture(test *testing.T) (*fixture, *tunneltest.Network) {
 	test.Helper()
 	fixture := newSignedInFixture(test)
-	network := fetchtest.New(test)
-	fixture.app.FetchOptions = []fetch.Option{fetch.WithRootCAs(network.RootCAs()), fetch.WithDialContext(network.Dial)}
+	network := tunneltest.New(test)
+	fixture.app.TunnelOptions = []tunnel.Option{tunnel.WithRootCAs(network.RootCAs()), tunnel.WithDialContext(network.Dial)}
+	fixture.app.FetchOptions = []fetch.Option{fetch.WithRootCAs(network.RootCAs())}
 	network.AddSite("site.example", respond(http.StatusOK, "the page"))
 	return fixture, network
 }

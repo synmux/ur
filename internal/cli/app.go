@@ -20,6 +20,7 @@ import (
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
 	"github.com/synmux/ur/internal/text"
+	"github.com/synmux/ur/internal/tunnel"
 )
 
 const (
@@ -50,6 +51,7 @@ type App struct {
 	EnvironmentToken string
 	APIURL           string
 	APIOptions       []api.Option
+	TunnelOptions    []tunnel.Option
 	FetchOptions     []fetch.Option
 	Version          string
 	Now              func() time.Time

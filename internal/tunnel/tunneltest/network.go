@@ -1,6 +1,6 @@
-// Package fetchtest is a stand-in for a hosted proxy and the websites behind
+// Package tunneltest is a stand-in for a hosted proxy and the websites behind
 // it, for tests only.
-package fetchtest
+package tunneltest
 
 import (
 	"context"
@@ -21,9 +21,15 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/synmux/ur/internal/socks5"
 )
 
 const (
+	// SOCKSPort is the port of a proxy's address that Dial takes for SOCKS.
+	// Every other one is for HTTPS.
+	SOCKSPort = "1080"
+
 	encryptedPort = "443"
 	plainPort     = "80"
 )
@@ -35,19 +41,26 @@ type Network struct {
 	authority *x509.Certificate
 	key       *ecdsa.PrivateKey
 	proxy     *httptest.Server
+	socks     net.Listener
 
-	mutex     sync.Mutex
-	sites     map[string]string
-	refusals  map[string]refusal
-	tunnels   []Tunnel
-	dialError error
-	isSilent  bool
+	mutex          sync.Mutex
+	sites          map[string]string
+	greetings      map[string]string
+	answers        map[string]func([]byte) []byte
+	refusals       map[string]refusal
+	tunnels        []Tunnel
+	dialError      error
+	isSilent       bool
+	refusesSignIns bool
+	refusesUDP     bool
 }
 
 // Tunnel is a request for a connection that the proxy received.
 type Tunnel struct {
-	// Proxy is the host name that the client used for the proxy.
+	// Proxy is the host name that the client used for the HTTPS proxy.
 	Proxy string
+	// User is the user name that the client gave the SOCKS proxy.
+	User string
 	// Authorization is the Proxy-Authorization header.
 	Authorization string
 	// UserAgent is the User-Agent header, which should be empty.
@@ -60,12 +73,16 @@ type refusal struct {
 	statusCode int
 	message    string
 	isEndless  bool
+	reply      socks5.Reply
 }
 
 // New starts a proxy without websites. It stops when the test ends.
 func New(test testing.TB) *Network {
 	test.Helper()
-	network := &Network{test: test, sites: map[string]string{}, refusals: map[string]refusal{}}
+	network := &Network{
+		test: test, sites: map[string]string{}, greetings: map[string]string{},
+		answers: map[string]func([]byte) []byte{}, refusals: map[string]refusal{},
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		test.Fatal(err)
@@ -86,6 +103,7 @@ func New(test testing.TB) *Network {
 			return network.certificateFor(hello.ServerName), nil
 		},
 	})
+	network.socks = network.listen(network.serveSOCKS)
 	return network
 }
 
@@ -96,15 +114,19 @@ func (network *Network) RootCAs() *x509.CertPool {
 	return pool
 }
 
-// Dial connects to the proxy, whatever the address.
-func (network *Network) Dial(ctx context.Context, kind, _ string) (net.Conn, error) {
+// Dial connects to the proxy, whatever the host.
+func (network *Network) Dial(ctx context.Context, kind, address string) (net.Conn, error) {
 	network.mutex.Lock()
 	err := network.dialError
 	network.mutex.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	return (&net.Dialer{}).DialContext(ctx, kind, network.proxy.Listener.Addr().String())
+	proxy := network.proxy.Listener
+	if _, port, _ := net.SplitHostPort(address); port == SOCKSPort {
+		proxy = network.socks
+	}
+	return (&net.Dialer{}).DialContext(ctx, kind, proxy.Addr().String())
 }
 
 // FailDial makes every connection to the proxy fail.
@@ -140,6 +162,45 @@ func (network *Network) AddSiteWithCertificateFor(host, certificateHost string, 
 // encrypted one.
 func (network *Network) AddUnencryptedSite(host string, handler http.HandlerFunc) {
 	network.addSite(net.JoinHostPort(host, encryptedPort), handler, nil)
+}
+
+// AddServer puts a server that isn't a website at a host and port. Its greeting
+// reaches the client together with the HTTPS proxy's answer.
+func (network *Network) AddServer(address, greeting string, serve func(net.Conn)) {
+	server := network.listen(serve)
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.sites[address] = server.Addr().String()
+	network.greetings[address] = greeting
+}
+
+// AddUDPServer puts a server for UDP at a host and port, with what it sends back
+// for each datagram.
+func (network *Network) AddUDPServer(address string, answer func([]byte) []byte) {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.answers[address] = answer
+}
+
+// RefuseOverSOCKS makes the SOCKS proxy refuse connections to a host and port.
+func (network *Network) RefuseOverSOCKS(address string, reply socks5.Reply) {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.refusals[address] = refusal{reply: reply}
+}
+
+// RefuseSignIns makes the SOCKS proxy refuse everyone.
+func (network *Network) RefuseSignIns() {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.refusesSignIns = true
+}
+
+// RefuseUDP makes the SOCKS proxy carry only TCP.
+func (network *Network) RefuseUDP() {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.refusesUDP = true
 }
 
 // Refuse makes the proxy refuse connections to a host and port.
@@ -187,6 +248,42 @@ func (network *Network) start(handler http.Handler, config *tls.Config) *httptes
 	return server
 }
 
+// listen serves connections until the test ends.
+func (network *Network) listen(serve func(net.Conn)) net.Listener {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		network.test.Fatal(err)
+	}
+	var serving sync.WaitGroup
+	var mutex sync.Mutex
+	var connections []net.Conn
+	serving.Go(func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mutex.Lock()
+			connections = append(connections, connection)
+			mutex.Unlock()
+			serving.Go(func() {
+				defer func() { _ = connection.Close() }()
+				serve(connection)
+			})
+		}
+	})
+	network.test.Cleanup(func() {
+		_ = listener.Close()
+		mutex.Lock()
+		for _, connection := range connections {
+			_ = connection.Close()
+		}
+		mutex.Unlock()
+		serving.Wait()
+	})
+	return listener
+}
+
 func (network *Network) serveProxy(response http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodConnect {
 		http.Error(response, "the client sent a request to the proxy itself", http.StatusTeapot)
@@ -202,6 +299,7 @@ func (network *Network) serveProxy(response http.ResponseWriter, request *http.R
 	isSilent := network.isSilent
 	refused, isRefused := network.refusals[request.Host]
 	siteAddress, isKnown := network.sites[request.Host]
+	greeting := network.greetings[request.Host]
 	network.mutex.Unlock()
 	if isSilent {
 		<-request.Context().Done()
@@ -235,13 +333,29 @@ func (network *Network) serveProxy(response http.ResponseWriter, request *http.R
 		panic(err)
 	}
 	// The real proxy answers in HTTP/1.0 too.
-	_, _ = io.WriteString(client, "HTTP/1.0 200 Connection established\r\n\r\n")
+	_, _ = io.WriteString(client, "HTTP/1.0 200 Connection established\r\n\r\n"+greeting)
+	relay(client, buffered, site)
+}
+
+// relay copies between a client and a site until both have nothing more to send.
+func relay(client net.Conn, fromClient io.Reader, site net.Conn) {
+	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(site, buffered)
-		_ = site.Close()
+		defer close(done)
+		_, _ = io.Copy(site, fromClient)
+		closeWrite(site)
 	}()
 	_, _ = io.Copy(client, site)
+	closeWrite(client)
+	<-done
 	_ = client.Close()
+	_ = site.Close()
+}
+
+func closeWrite(connection net.Conn) {
+	if half, canClose := connection.(interface{ CloseWrite() error }); canClose {
+		_ = half.CloseWrite()
+	}
 }
 
 // certificateFor makes a certificate for a host name.

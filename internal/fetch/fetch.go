@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/synmux/ur/internal/tunnel"
 )
 
 const (
@@ -44,44 +46,25 @@ type Option func(*configuration)
 
 type configuration struct {
 	rootCAs        *x509.CertPool
-	dial           dialFunction
-	tunnelTimeout  time.Duration
 	longestSilence time.Duration
 }
 
-// WithRootCAs sets which certificates to trust, instead of the system's.
+// WithRootCAs sets which certificates to trust for websites, instead of the
+// system's.
 func WithRootCAs(rootCAs *x509.CertPool) Option {
 	return func(configured *configuration) { configured.rootCAs = rootCAs }
 }
 
-// WithDialContext sets how to open a connection to the proxy.
-func WithDialContext(dial dialFunction) Option {
-	return func(configured *configuration) { configured.dial = dial }
+// WithLongestSilence sets how long to wait for a website that sends nothing.
+func WithLongestSilence(longestSilence time.Duration) Option {
+	return func(configured *configuration) { configured.longestSilence = longestSilence }
 }
 
-// WithTimeouts sets how long the proxy gets to connect to a website, and how
-// long to wait for a website that sends nothing.
-func WithTimeouts(tunnelTimeout, longestSilence time.Duration) Option {
-	return func(configured *configuration) {
-		configured.tunnelTimeout = tunnelTimeout
-		configured.longestSilence = longestSilence
-	}
-}
-
-// New returns a client that uses the proxy at an https:// URL.
-func New(proxyURL string, options ...Option) (*Client, error) {
-	configured := configuration{tunnelTimeout: tunnelTimeout, longestSilence: longestSilence}
+// New returns a client that reaches every website through a tunnel.
+func New(through tunnel.Dialer, options ...Option) *Client {
+	configured := configuration{longestSilence: longestSilence}
 	for _, option := range options {
 		option(&configured)
-	}
-	tunnel, err := newTunneller(proxyURL)
-	if err != nil {
-		return nil, err
-	}
-	tunnel.timeout = configured.tunnelTimeout
-	tunnel.tlsConfig = &tls.Config{RootCAs: configured.rootCAs, MinVersion: tls.VersionTLS12}
-	if configured.dial != nil {
-		tunnel.dial = configured.dial
 	}
 	return &Client{
 		longestSilence: configured.longestSilence,
@@ -90,7 +73,7 @@ func New(proxyURL string, options ...Option) (*Client, error) {
 			Transport: &redirectSkipper{&http.Transport{
 				// Every connection goes through the tunnel, so nothing can reach
 				// a website from the user's own address.
-				DialContext:       tunnel.DialContext,
+				DialContext:       through.DialContext,
 				TLSClientConfig:   &tls.Config{RootCAs: configured.rootCAs, MinVersion: tls.VersionTLS12},
 				ForceAttemptHTTP2: true, // which a DialContext turns off
 				// Go would ask for a compressed page and unpack it. That would
@@ -100,7 +83,7 @@ func New(proxyURL string, options ...Option) (*Client, error) {
 				ResponseHeaderTimeout: configured.longestSilence,
 			}},
 		},
-	}, nil
+	}
 }
 
 // redirectSkipper finishes with the page that comes with a redirect before
@@ -141,7 +124,6 @@ type describedError struct {
 
 func (described *describedError) Error() string { return described.message }
 
-// Unwrap returns the cause for comparing. Its text can hold the proxy's token.
 func (described *describedError) Unwrap() error { return described.cause }
 
 func checkRedirect(next *http.Request, earlier []*http.Request) error {
@@ -212,10 +194,13 @@ func describeFailure(callerContext context.Context, host string, err error) erro
 		err = urlError.Err
 	}
 	var described *describedError
+	var notConnected *tunnel.Error
 	var untrusted *tls.CertificateVerificationError
 	switch {
 	case errors.As(err, &described):
 		return described
+	case errors.As(err, &notConnected):
+		return notConnected
 	case errors.As(err, &untrusted):
 		return fmt.Errorf("the connection to %s isn't safe, because its certificate can't be trusted: %w", host, untrusted.Err)
 	case errors.Is(err, http.ErrSchemeMismatch):

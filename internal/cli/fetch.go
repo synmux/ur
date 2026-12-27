@@ -16,6 +16,7 @@ import (
 	"github.com/synmux/ur/internal/location"
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
+	"github.com/synmux/ur/internal/tunnel"
 )
 
 const (
@@ -112,10 +113,11 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 	if used.HTTPURL == "" {
 		return missingURLError(used, "HTTP")
 	}
-	fetcher, err := fetch.New(used.HTTPURL, app.FetchOptions...)
+	through, err := tunnel.NewHTTPS(used.HTTPURL, app.TunnelOptions...)
 	if err != nil {
 		return err
 	}
+	fetcher := fetch.New(through, app.FetchOptions...)
 
 	label := location.BestAvailable + ", " + usualBestAvailable
 	if place != nil {
