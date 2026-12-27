@@ -5,10 +5,12 @@ package proxy
 import (
 	"cmp"
 	"fmt"
+	"hash/crc32"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/location"
@@ -20,13 +22,19 @@ const (
 	// residential only, so ur writes both into the free text that URnetwork
 	// stores with the proxy. The prefix tells that text apart from what other
 	// apps write there.
-	specPrefix            = "ur: "
-	residentialSpecPrefix = "ur residential: "
+	specPrefix                 = "ur: "
+	residentialSpecPrefix      = "ur residential: "
+	fetchSpecPrefix            = "ur fetch: "
+	residentialFetchSpecPrefix = "ur fetch residential: "
 	// socksPassword is what ur.io puts in SOCKS URLs. URnetwork reads only the
 	// user name, but many programs refuse an empty SOCKS password.
-	socksPassword     = "x"
-	fallbackSlug      = "proxy"
-	minimumIDFragment = 4
+	socksPassword = "x"
+	fallbackSlug  = "proxy"
+	// The names of the proxies that `ur fetch` keeps, such as
+	// "ur-fetch-germany-residential". They are only for people to read.
+	fetchNamePrefix       = "ur-fetch-"
+	residentialNameSuffix = "-residential"
+	minimumIDFragment     = 4
 )
 
 // Proxy is a hosted proxy.
@@ -113,24 +121,48 @@ func SpecFor(place *api.Location, residentialOnly bool) string {
 	if residentialOnly {
 		prefix = residentialSpecPrefix
 	}
-	label := location.BestAvailable
-	if place != nil {
-		label = location.Label(*place)
-		if len([]rune(prefix+label)) > api.MaximumProxySpecLength && place.Country != "" {
-			label = text.Printable(place.Name) + ", " + text.Printable(place.Country)
-		}
+	return prefix + labelWithin(place, api.MaximumProxySpecLength-len(prefix))
+}
+
+// fetchSpecFor returns the text to store with the proxy that `ur fetch` keeps
+// for a place. No two places have the same text.
+func fetchSpecFor(place *api.Location, residentialOnly bool) string {
+	prefix := fetchSpecPrefix
+	if residentialOnly {
+		prefix = residentialFetchSpecPrefix
 	}
-	return text.Truncate(prefix+label, api.MaximumProxySpecLength)
+	room := api.MaximumProxySpecLength - len(prefix)
+	label := labelWithin(place, room)
+	if place == nil || label == location.Label(*place) {
+		return prefix + label
+	}
+	// Two places can have the same shortened label.
+	mark := fmt.Sprintf(" #%08x", crc32.ChecksumIEEE([]byte(place.ID)))
+	return prefix + labelWithin(place, room-len(mark)) + mark
+}
+
+// labelWithin names a place in at most limit characters. A nil place is the
+// best available.
+func labelWithin(place *api.Location, limit int) string {
+	if place == nil {
+		return location.BestAvailable
+	}
+	label := location.Label(*place)
+	if utf8.RuneCountInString(label) > limit && place.Country != "" {
+		label = text.Printable(place.Name) + ", " + text.Printable(place.Country)
+	}
+	return text.Truncate(label, limit)
 }
 
 // recordedChoices returns where a proxy comes out and whether it is residential
 // only, as far as its record says.
 func recordedChoices(record api.ProxyRecord) (place string, residentialOnly bool) {
-	if label, found := strings.CutPrefix(record.DeviceSpec, residentialSpecPrefix); found {
-		return text.Printable(label), true
-	}
-	if label, found := strings.CutPrefix(record.DeviceSpec, specPrefix); found {
-		return text.Printable(label), false
+	for prefix, residentialOnly := range map[string]bool{
+		specPrefix: false, residentialSpecPrefix: true, fetchSpecPrefix: false, residentialFetchSpecPrefix: true,
+	} {
+		if label, found := strings.CutPrefix(record.DeviceSpec, prefix); found {
+			return text.Printable(label), residentialOnly
+		}
 	}
 	if record.Exit == nil {
 		return "", false
@@ -144,17 +176,58 @@ func recordedChoices(record api.ProxyRecord) (place string, residentialOnly bool
 	return strings.Join(parts, ", "), record.Exit.IsResidentialOnly()
 }
 
+// FindForFetch returns the proxy that `ur fetch` keeps for a place, if there is
+// one. Should two urs on different computers have made one each, both use the
+// older.
+func FindForFetch(records []api.ProxyRecord, place *api.Location, residentialOnly bool) (api.ProxyRecord, bool) {
+	spec := fetchSpecFor(place, residentialOnly)
+	var kept []api.ProxyRecord
+	for _, record := range records {
+		if record.DeviceSpec == spec {
+			kept = append(kept, record)
+		}
+	}
+	if len(kept) == 0 {
+		return api.ProxyRecord{}, false
+	}
+	return slices.MinFunc(kept, func(first, second api.ProxyRecord) int {
+		return cmp.Or(first.CreateTime.Compare(second.CreateTime), cmp.Compare(first.ClientID, second.ClientID))
+	}), true
+}
+
+// NewForFetch describes the proxy for `ur fetch` to keep for a place.
+func NewForFetch(place *api.Location, residentialOnly bool, existing []Proxy) api.NewProxy {
+	name := fetchNamePrefix + slugFor(place)
+	if residentialOnly {
+		name += residentialNameSuffix
+	}
+	return api.NewProxy{
+		Name:            freeName(name, existing),
+		Spec:            fetchSpecFor(place, residentialOnly),
+		Location:        place,
+		ResidentialOnly: residentialOnly,
+	}
+}
+
 // DefaultName makes a name from a place that no existing proxy has: "germany",
 // then "germany-2".
 func DefaultName(place *api.Location, existing []Proxy) string {
+	return freeName(slugFor(place), existing)
+}
+
+func slugFor(place *api.Location) string {
 	base := location.BestAvailable
 	if place != nil {
 		base = place.Name
 	}
-	slug := cmp.Or(text.Slug(base), fallbackSlug)
-	candidate := slug
+	return cmp.Or(text.Slug(base), fallbackSlug)
+}
+
+// freeName returns the name, with a number after it if a proxy already has it.
+func freeName(name string, existing []Proxy) string {
+	candidate := name
 	for suffix := 2; IsNameTaken(candidate, existing); suffix++ {
-		candidate = fmt.Sprintf("%s-%d", slug, suffix)
+		candidate = fmt.Sprintf("%s-%d", name, suffix)
 	}
 	return candidate
 }

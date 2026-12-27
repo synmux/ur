@@ -16,6 +16,7 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/credentials"
+	"github.com/synmux/ur/internal/fetch"
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
 	"github.com/synmux/ur/internal/text"
@@ -39,12 +40,17 @@ type App struct {
 	// StdinIsTerminal can be true when Interactive isn't, because prompts also
 	// need a terminal to be drawn on.
 	StdinIsTerminal bool
-	Prompter        Prompter
-	Store           *credentials.Store
+	// StdoutIsTerminal says that results are for a person to look at, not for
+	// another program or a file.
+	StdoutIsTerminal bool
+	Prompter         Prompter
+	Settings         settings.Directory
+	Store            *credentials.Store
 	// EnvironmentToken is used instead of the saved sign-in when it is set.
 	EnvironmentToken string
 	APIURL           string
 	APIOptions       []api.Option
+	FetchOptions     []fetch.Option
 	Version          string
 	Now              func() time.Time
 }
@@ -57,6 +63,7 @@ func NewApp(version string) *App {
 		apiURL = api.DefaultBaseURL
 	}
 	stdinIsTerminal := term.IsTerminal(int(os.Stdin.Fd()))
+	directory := settings.DefaultDirectory()
 	return &App{
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
@@ -64,8 +71,10 @@ func NewApp(version string) *App {
 		// Prompts are drawn on stderr, which leaves stdout for results.
 		Interactive:      stdinIsTerminal && term.IsTerminal(int(os.Stderr.Fd())),
 		StdinIsTerminal:  stdinIsTerminal,
+		StdoutIsTerminal: term.IsTerminal(int(os.Stdout.Fd())),
 		Prompter:         &terminalPrompter{input: os.Stdin, output: os.Stderr},
-		Store:            credentials.NewStore(settings.DefaultDirectory()),
+		Settings:         directory,
+		Store:            credentials.NewStore(directory),
 		EnvironmentToken: strings.TrimSpace(os.Getenv(tokenVariable)),
 		APIURL:           apiURL,
 		Version:          version,

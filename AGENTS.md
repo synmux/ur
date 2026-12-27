@@ -6,24 +6,29 @@
 
 1. Hosted proxies: sign in, find a location, create, list, remove, and print HTTP and SOCKS URLs. **Done.**
 2. Account stats: plan, data used and data left. **Done.**
-3. `ur socks`: a SOCKS proxy on localhost that lasts until Ctrl-C.
-4. Provider earnings. Secondary.
+3. `ur fetch`: get a page through a proxy that `ur` keeps for the purpose. **Done.**
+4. `ur socks`: a SOCKS proxy on localhost that lasts until Ctrl-C.
+5. Provider earnings. Secondary.
 
 WireGuard and OpenVPN are out of scope.
 
 ## Layout
 
-| Path                   | What it holds                                                      |
-| ---------------------- | ------------------------------------------------------------------ |
-| `cmd/ur`               | The entry point, and nothing else                                  |
-| `internal/cli`         | Commands, prompts, output and error wording                        |
-| `internal/api`         | HTTP client for the few API routes that `ur` uses, with retries    |
-| `internal/api/apitest` | A stand-in for the API, for tests only                             |
-| `internal/credentials` | The saved sign-in, its lock, and reading a token's expiry          |
-| `internal/location`    | Turns what a person types into one place                           |
-| `internal/proxy`       | Names, locations and usable URLs for proxies                       |
-| `internal/text`        | Comparing names, and cleaning untrusted text for the terminal      |
-| `_context`             | Other people's code, as reference. Don't import from it or lint it |
+| Path                       | What it holds                                                      |
+| -------------------------- | ------------------------------------------------------------------ |
+| `cmd/ur`                   | The entry point, and nothing else                                  |
+| `internal/cli`             | Commands, prompts, output and error wording                        |
+| `internal/api`             | HTTP client for the few API routes that `ur` uses, with retries    |
+| `internal/api/apitest`     | A stand-in for the API, for tests only                             |
+| `internal/settings`        | The folder for `ur`'s files, and locks between several `ur`s       |
+| `internal/credentials`     | The saved sign-in, and reading a token's expiry                    |
+| `internal/atomicfile`      | Replaces a file in one step, or not at all                         |
+| `internal/location`        | Turns what a person types into one place                           |
+| `internal/proxy`           | Names, locations and usable URLs for proxies                       |
+| `internal/fetch`           | Gets pages through a proxy, and refuses local addresses            |
+| `internal/fetch/fetchtest` | A stand-in for a proxy and websites, for tests only                |
+| `internal/text`            | Comparing names, and cleaning untrusted text for the terminal      |
+| `_context`                 | Other people's code, as reference. Don't import from it or lint it |
 
 ## Checks
 
@@ -40,7 +45,8 @@ trunk check
 - UK English in text, comments and names. No single-letter names.
 - Results go to stdout. Prompts, progress and errors go to stderr. A secret is only printed by a command that was asked for it, so `proxy list` never shows a URL.
 - Error text starts in lower case. `internal/cli/errors.go` turns it into a sentence and adds what to do next.
-- Text that comes from the API goes through `text.Printable` before it reaches a terminal, because other apps can write it.
+- Text that comes from the API goes through `text.Printable` before it reaches a terminal, because other apps can write it. A fetched page goes through `text.NewTerminalWriter`, but only when standard output is a terminal. A pipe or a file gets the exact bytes.
+- A proxy's host name can hold its token, and Go puts host names in its errors. `internal/fetch` takes them out, so don't show an error from a proxy connection in any other way.
 - Prompts go through the `Prompter` interface. Tests answer them from a script. After changing `prompt.go`, try the prompts in a real terminal, because the tests don't cover huh itself.
 - Every command that prompts must also work without a terminal, either from its arguments or by failing with what to add.
 
@@ -57,6 +63,12 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - Location search is fuzzy, unsorted, and returns the surroundings of each match. `match_distance` is missing for an exact match and for the places inside one. A leading "the" can stop it from finding anything.
 - `/subscription/balance` covers only the data that the account holds now. Used is the start balance less the balance and the open transfers, and never below 0, as in URnetwork's own apps (`UsedBalanceByteCount` in its SDK). No route has a history of data used: `/account/usage` is only about agent keys, and `/transfer/stats` is data provided to others.
 - Free data is renewed every day at 00:00 UTC, on Pro too, and a plan's data once per cycle. The old data stays usable for a while after that (an hour for free data, a day for a plan's). `active_transfer_balances` lists it, but the totals leave it out, so the list can add up to more. An entry has `pro` for a plan's data and `paid` for data that brought in money, but nothing tells the free kinds apart.
+- Best available always means the United States for a hosted proxy. URnetwork's apps use the caller's country, but hosted proxies don't.
+- A proxy's exit address is indeterminate. It can change between two connections, and it can come back: in a small test, each of three proxies used two addresses over six websites. The API never says which. A proxy made with `proxy_config.unique_exit` (UR Pro) keeps one address, and `ur` doesn't use that.
+- The proxy answers `CONNECT` with a 502, 503 or 504 when it can't reach a website, and says why in the body, such as `no such host`. For a plain request for an `http://` page, that answer would look like the website's, so `internal/fetch` uses `CONNECT` for those too.
+- URnetwork's security policy treats a connection to a private or loopback address as an attack on the person who shares their connection, and can report the account for it. `internal/fetch` refuses such addresses before it uses the proxy, after a redirect too. Don't test them on the live service.
+- Websites see `fetch/1.0` as the `User-Agent` of `ur fetch`. Wikipedia refuses Go's default, and naming `ur` would mark every visitor as a URnetwork user.
+- `ur fetch` finds its proxies by `ur fetch: <place>` or `ur fetch residential: <place>` in `device_spec`. A shortened place has a checksum of its ID after it, because two places can have the same short name.
 - `plan_label` is the plan's name for people: `Free`, `Pro` or `Pro (Founder)`. The `plan` fields say `supporter` for both kinds of Pro. The account's proxy limit isn't in the answer.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.

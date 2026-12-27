@@ -2,6 +2,7 @@ package proxy_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +139,69 @@ func TestSpecForFitsAndSurvives(test *testing.T) {
 				test.Errorf("residential only = %v, want %v", converted.ResidentialOnly, testCase.residentialOnly)
 			}
 		})
+	}
+}
+
+func TestFetchProxiesBelongToOnePlaceAndKind(test *testing.T) {
+	long := strings.Repeat("é", 40)
+	places := map[string]*api.Location{
+		"best available": nil,
+		"country":        {ID: "1", Type: api.LocationTypeCountry, Name: "Georgia", Country: "Georgia"},
+		"state":          {ID: "2", Type: api.LocationTypeRegion, Name: "Georgia", Region: "Georgia", Country: "United States"},
+		// These differ only in a part that doesn't fit.
+		"long region":        {ID: "3", Type: api.LocationTypeCity, Name: "Munich", Region: long, Country: "Germany"},
+		"another region":     {ID: "4", Type: api.LocationTypeCity, Name: "Munich", Region: long + "!", Country: "Germany"},
+		"long everything":    {ID: "5", Type: api.LocationTypeCity, Name: long, Region: long, Country: long},
+		"another everything": {ID: "6", Type: api.LocationTypeCity, Name: long, Region: long, Country: long + "!"},
+	}
+	var records []api.ProxyRecord
+	owners := map[string]string{}
+	for name, place := range places {
+		for _, residentialOnly := range []bool{false, true} {
+			if _, found := proxy.FindForFetch(records, place, residentialOnly); found {
+				test.Errorf("%s, residential=%v, got the proxy of another place", name, residentialOnly)
+			}
+			wanted := proxy.NewForFetch(place, residentialOnly, nil)
+			if length := len([]rune(wanted.Spec)); length > api.MaximumProxySpecLength {
+				test.Errorf("spec %q has %d characters, over the limit of %d", wanted.Spec, length, api.MaximumProxySpecLength)
+			}
+			owner := fmt.Sprintf("%s, residential=%v", name, residentialOnly)
+			if wanted.Location != place || wanted.ResidentialOnly != residentialOnly {
+				test.Errorf("%s: the new proxy is %+v", owner, wanted)
+			}
+			owners[owner] = wanted.Spec
+			record := api.ProxyRecord{ClientID: owner, DeviceSpec: wanted.Spec}
+			records = append(records, record)
+			converted, err := proxy.FromRecord(record)
+			if err != nil || converted.ResidentialOnly != residentialOnly || converted.Location == "" {
+				test.Errorf("%s is listed as %+v, %v", owner, converted, err)
+			}
+		}
+	}
+	for name, place := range places {
+		for _, residentialOnly := range []bool{false, true} {
+			owner := fmt.Sprintf("%s, residential=%v", name, residentialOnly)
+			if found, _ := proxy.FindForFetch(records, place, residentialOnly); found.ClientID != owner {
+				test.Errorf("%s got the proxy of %q, stored as %q", owner, found.ClientID, owners[owner])
+			}
+		}
+	}
+	ordinary := []api.ProxyRecord{{DeviceSpec: proxy.SpecFor(nil, false)}, {DeviceSpec: proxy.SpecFor(nil, true)}}
+	if found, isFound := proxy.FindForFetch(ordinary, nil, false); isFound {
+		test.Errorf("a fetch would use %+v, which the user made for something else", found)
+	}
+}
+
+func TestFetchUsesTheOldestProxy(test *testing.T) {
+	now := time.Now()
+	spec := proxy.NewForFetch(nil, false, nil).Spec
+	found, _ := proxy.FindForFetch([]api.ProxyRecord{
+		{ClientID: "new", DeviceSpec: spec, CreateTime: now},
+		{ClientID: "old", DeviceSpec: spec, CreateTime: now.Add(-time.Hour)},
+		{ClientID: "other", DeviceSpec: "web", CreateTime: now.Add(-2 * time.Hour)},
+	}, nil, false)
+	if found.ClientID != "old" {
+		test.Errorf("found %q, want the older proxy", found.ClientID)
 	}
 }
 

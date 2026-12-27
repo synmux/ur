@@ -86,6 +86,7 @@ func newFixture(test *testing.T) *fixture {
 		Stdout:     &created.stdout,
 		Stderr:     &created.stderr,
 		Prompter:   created.prompter,
+		Settings:   directory,
 		Store:      created.store,
 		APIURL:     created.server.URL,
 		APIOptions: []api.Option{api.WithRetryDelay(time.Millisecond)},

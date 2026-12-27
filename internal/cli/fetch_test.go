@@ -1,0 +1,346 @@
+package cli_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/api/apitest"
+	"github.com/synmux/ur/internal/fetch"
+	"github.com/synmux/ur/internal/fetch/fetchtest"
+	"github.com/synmux/ur/internal/settings"
+)
+
+const fetchingBest = "Fetching site.example. Location: Best available, usually the United States.\n"
+
+// newFetchFixture is signed in, and has a page at site.example.
+func newFetchFixture(test *testing.T) (*fixture, *fetchtest.Network) {
+	test.Helper()
+	fixture := newSignedInFixture(test)
+	network := fetchtest.New(test)
+	fixture.app.FetchOptions = []fetch.Option{fetch.WithRootCAs(network.RootCAs()), fetch.WithDialContext(network.Dial)}
+	network.AddSite("site.example", respond(http.StatusOK, "the page"))
+	return fixture, network
+}
+
+func respond(statusCode int, body string) http.HandlerFunc {
+	return func(response http.ResponseWriter, _ *http.Request) {
+		response.WriteHeader(statusCode)
+		_, _ = io.WriteString(response, body)
+	}
+}
+
+// cutShort sends the start of a page and then drops the connection.
+func cutShort(response http.ResponseWriter, _ *http.Request) {
+	response.Header().Set("Content-Length", "100")
+	_, _ = io.WriteString(response, "part")
+	_ = http.NewResponseController(response).Flush()
+	panic(http.ErrAbortHandler)
+}
+
+func TestFetchKeepsAProxyForEachPlaceAndKind(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	fixture.server.AddProxy("germany", "ur: Germany", time.Now().Add(-day)) // not for fetching
+	fetches := []struct {
+		arguments []string
+		name      string
+		location  string
+	}{
+		{nil, "ur-fetch-best-available", "Best available, usually the United States"},
+		{[]string{"--location", "germany"}, "ur-fetch-germany", "Germany"},
+		{[]string{"-l", "de", "--residential"}, "ur-fetch-germany-residential", "Germany, residential only"},
+		{[]string{"--location", "new york"}, "ur-fetch-new-york", "New York, United States"},
+		{[]string{"--location", "new york, new york"}, "ur-fetch-new-york-2", "New York, New York, United States"},
+	}
+	for _, repeat := range []bool{false, true} {
+		for _, wanted := range fetches {
+			stdout, stderr := fixture.mustRun(append([]string{"fetch", "site.example"}, wanted.arguments...)...)
+			want := "Fetching site.example. Location: " + wanted.location + ".\n"
+			if !repeat {
+				want = "Created the proxy \"" + wanted.name + "\", which later fetches from there will use too.\n" + want
+			}
+			if stdout != "the page" || stderr != want {
+				test.Errorf("%q printed %q and %q, want the page and %q", wanted.arguments, stdout, stderr, want)
+			}
+			proxies := fixture.server.Proxies()
+			index := slices.IndexFunc(proxies, func(record api.ProxyRecord) bool { return record.DeviceName == wanted.name })
+			tunnels := network.Tunnels()
+			if used := tunnels[len(tunnels)-1].Proxy; index < 0 || !strings.HasPrefix(used, strings.ToLower(proxies[index].Access.Token)) {
+				test.Errorf("%q used the proxy %q, want %q of %q", wanted.arguments, used, wanted.name, fixture.proxyNames())
+			}
+		}
+	}
+	if count := len(fixture.server.Proxies()); count != 1+len(fetches) {
+		test.Errorf("there are %d proxies, want one for each place and kind, and one made before: %q", count, fixture.proxyNames())
+	}
+	var classes []bool
+	for _, request := range fixture.server.Requests(apitest.PathCreateProxy) {
+		classes = append(classes, strings.Contains(request.Body, `"exit_class":"residential"`))
+	}
+	if want := []bool{false, false, true, false, false}; !slices.Equal(classes, want) {
+		test.Errorf("asked URnetwork for residential exits: %v, want %v", classes, want)
+	}
+	listed, _ := fixture.mustRun("proxy", "list")
+	if want := "ur-fetch-germany-residential  Germany, residential only          "; !strings.Contains(listed, want) {
+		test.Errorf("list lacks %q:\n%s", want, listed)
+	}
+
+	fixture.mustRun("proxy", "remove", "ur-fetch-germany", "--yes")
+	if _, stderr := fixture.mustRun("fetch", "site.example", "-l", "germany"); !strings.HasPrefix(stderr, "Created the proxy \"ur-fetch-germany\"") {
+		test.Errorf("fetching after the proxy was removed printed %q", stderr)
+	}
+}
+
+func TestFetchesAtTheSameTimeShareAProxy(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	// Every fetch finds no proxy before the first one is there.
+	const together = 4
+	var arrived sync.WaitGroup
+	arrived.Add(together)
+	var lists sync.Mutex
+	waiting := together
+	fixture.server.Before(apitest.PathListProxies, func() {
+		lists.Lock()
+		isFirst := waiting > 0
+		waiting--
+		lists.Unlock()
+		if isFirst {
+			arrived.Done()
+			arrived.Wait()
+		}
+	})
+	var fetches sync.WaitGroup
+	for range together {
+		app := *fixture.app
+		var stdout, stderr strings.Builder
+		app.Stdout, app.Stderr = &stdout, &stderr
+		fetches.Go(func() {
+			if exitCode := app.Run(context.Background(), []string{"fetch", "site.example"}); exitCode != 0 || stdout.String() != "the page" {
+				test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
+			}
+		})
+	}
+	fetches.Wait()
+	if names := fixture.proxyNames(); len(names) != 1 {
+		test.Errorf("the fetches made %q, want one proxy", names)
+	}
+}
+
+func TestFetchWithoutASettingsFolder(test *testing.T) {
+	if runtime.GOOS == "windows" {
+		test.Skip("the folder is chosen differently on Windows")
+	}
+	test.Setenv("HOME", "")
+	test.Setenv("XDG_CONFIG_HOME", "")
+	fixture, _ := newFetchFixture(test)
+	fixture.app.Settings = settings.DefaultDirectory()
+	fixture.server.Accept("urn_environment")
+	fixture.app.EnvironmentToken = "urn_environment"
+	if stdout, _ := fixture.mustRun("fetch", "site.example"); stdout != "the page" {
+		test.Errorf("stdout = %q", stdout)
+	}
+}
+
+func TestFetchToAFile(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	network.AddSite("missing.example", respond(http.StatusNotFound, "no such page"))
+	network.AddSite("cut.example", cutShort)
+	fixture.mustRun("fetch", "site.example") // so that the proxy exists
+	folder := test.TempDir()
+	path := filepath.Join(folder, "page.html")
+
+	fixture.mustFail("The website at missing.example answered with HTTP 404 (Not Found), so nothing was saved to "+path+".", "fetch", "missing.example", "--out", path)
+	fixture.mustFail("The connection to cut.example ended before the page was complete.", "fetch", "http://cut.example", "--out", path)
+	if entries, err := os.ReadDir(folder); err != nil || len(entries) != 0 {
+		test.Errorf("failed fetches left %v, %v", entries, err)
+	}
+
+	if err := os.WriteFile(path, []byte("a longer page from before"), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	fixture.mustFail("answered with HTTP 404", "fetch", "missing.example", "--out", path)
+	fixture.mustFail("ended before the page was complete", "fetch", "http://cut.example", "--out", path)
+	expectFile(test, path, "a longer page from before")
+
+	link := filepath.Join(folder, "link.html")
+	if err := os.Symlink(path, link); err != nil {
+		test.Skip("links can't be made here")
+	}
+	stdout, stderr := fixture.mustRun("fetch", "site.example", "-o", link)
+	if want := fetchingBest + "Saved 8 B to " + link + ".\n"; stdout != "" || stderr != want {
+		test.Errorf("stdout = %q, stderr = %q, want %q", stdout, stderr, want)
+	}
+	expectFile(test, path, "the page")
+	if information, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && information.Mode().Perm() != 0o600) {
+		test.Errorf("Stat = %v, %v, want the mode that the file had", information, err)
+	}
+	if entries, err := os.ReadDir(folder); err != nil || len(entries) != 2 {
+		test.Errorf("the folder holds %v, %v, want the page and the link", entries, err)
+	}
+	if stdout, _ := fixture.mustRun("fetch", "site.example", "-o", "-"); stdout != "the page" {
+		test.Errorf("--out - printed %q", stdout)
+	}
+}
+
+func expectFile(test *testing.T, path, want string) {
+	test.Helper()
+	if contents, err := os.ReadFile(path); err != nil || string(contents) != want {
+		test.Errorf("the file holds %q, %v, want %q", contents, err, want)
+	}
+}
+
+func TestFetchFindsOutFirstThatAFileCannotBeWritten(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	folder := test.TempDir()
+	fixture.mustFail("Couldn't save to "+folder+"/missing/page.html, because its folder doesn't exist.",
+		"fetch", "site.example", "-o", folder+"/missing/page.html")
+	fixture.mustFail("Couldn't save to "+folder+", because it's a folder. Add a file name to it.", "fetch", "site.example", "-o", folder)
+	fixture.mustFail("--out is empty.", "fetch", "site.example", "--out", "")
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		path := filepath.Join(folder, "read-only.html")
+		if err := os.WriteFile(path, []byte("keep"), 0o400); err != nil {
+			test.Fatal(err)
+		}
+		fixture.mustFail("Couldn't save to "+path+": permission denied.", "fetch", "site.example", "-o", path)
+		expectFile(test, path, "keep")
+	}
+	if requests := len(fixture.server.Requests(apitest.PathListProxies)); requests != 0 {
+		test.Errorf("ur asked URnetwork for the proxies %d times before it checked the file", requests)
+	}
+}
+
+func TestFetchToADevice(test *testing.T) {
+	if runtime.GOOS == "windows" {
+		test.Skip("Windows has no /dev/null")
+	}
+	fixture, _ := newFetchFixture(test)
+	if _, stderr := fixture.mustRun("fetch", "site.example", "-o", os.DevNull); !strings.HasSuffix(stderr, "Saved 8 B to /dev/null.\n") {
+		test.Errorf("stderr = %q", stderr)
+	}
+	if information, err := os.Stat(os.DevNull); err != nil || information.Mode().IsRegular() {
+		test.Fatalf("Stat = %v, %v, so the device was replaced", information, err)
+	}
+}
+
+func TestFetchToATerminal(test *testing.T) {
+	const binary = "\x89PNG\r\n\x1a\n\x00\x00"
+	fixture, network := newFetchFixture(test)
+	network.AddSite("codes.example", respond(http.StatusOK, "\x1b[2Jred\r\ntext"))
+	network.AddSite("line.example", respond(http.StatusOK, "a line\n"))
+	network.AddSite("empty.example", respond(http.StatusOK, ""))
+	network.AddSite("picture.example", respond(http.StatusOK, binary))
+	network.AddSite("bad-picture.example", respond(http.StatusInternalServerError, binary))
+	network.AddSite("cut.example", cutShort)
+	for address, want := range map[string][2]string{ // in a pipe, and in a terminal
+		"codes.example": {"\x1b[2Jred\r\ntext", "[2Jred\ntext\n"}, "line.example": {"a line\n", "a line\n"}, "empty.example": {"", ""},
+	} {
+		for index, isTerminal := range []bool{false, true} {
+			fixture.app.StdoutIsTerminal = isTerminal
+			if stdout, _ := fixture.mustRun("fetch", address); stdout != want[index] {
+				test.Errorf("%s in a terminal=%v printed %q, want %q", address, isTerminal, stdout, want[index])
+			}
+		}
+	}
+	fixture.mustFail("The page isn't text, so ur doesn't show it here. Save it to a file with --out.", "fetch", "picture.example")
+	fixture.mustFail("The website at bad-picture.example answered with HTTP 500 (Internal Server Error).\nThe page isn't text", "fetch", "bad-picture.example")
+	if stdout, stderr, exitCode := fixture.run("fetch", "http://cut.example"); exitCode != 1 || stdout != "part" ||
+		!strings.Contains(stderr, "ended before the page was complete") {
+		test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	fixture.app.StdoutIsTerminal = false
+	if stdout, _ := fixture.mustRun("fetch", "picture.example"); stdout != binary {
+		test.Errorf("a picture in a pipe is %q", stdout)
+	}
+}
+
+func TestFetchPrintsErrorPages(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	network.AddSite("missing.example", respond(http.StatusNotFound, "no such page"))
+	network.AddSite("odd.example", respond(599, ""))
+	fixture.mustRun("fetch", "site.example")
+	for address, want := range map[string][2]string{
+		"missing.example": {"no such page", "Error: The website at missing.example answered with HTTP 404 (Not Found).\n"},
+		"odd.example":     {"", "Error: The website at odd.example answered with HTTP 599.\n"},
+	} {
+		stdout, stderr, exitCode := fixture.run("fetch", address)
+		if exitCode != 1 || stdout != want[0] || !strings.HasSuffix(stderr, want[1]) {
+			test.Errorf("%s: exit %d, stdout = %q, stderr = %q, want %q", address, exitCode, stdout, stderr, want)
+		}
+	}
+}
+
+func TestFetchProblems(test *testing.T) {
+	newFixture(test).mustFail("You're not signed in. Run `ur login` first.", "fetch", "site.example")
+
+	fixture, network := newFetchFixture(test)
+	fixture.mustFail("Say what to fetch, such as `ur fetch example.com`.", "fetch")
+	fixture.mustFail(`doesn't know what to do with "york". Put quotes around a place`, "fetch", "site.example", "--location", "new", "york")
+	fixture.mustFail("--location is empty.", "fetch", "site.example", "--location", " ")
+	fixture.mustFail("Ur can't fetch ftp: addresses, only https:// and http:// ones.", "fetch", "ftp://site.example")
+	fixture.mustFail(`"192.168.1.1" is on this computer or your own network, which a proxy can't reach.`, "fetch", "192.168.1.1/admin")
+	if requests := len(fixture.server.Requests(apitest.PathListProxies)); requests != 0 {
+		test.Errorf("%d of these reached URnetwork, want none", requests)
+	}
+	fixture.mustFail(`"georgia" is more than one place.`, "fetch", "site.example", "--location", "georgia")
+
+	limit := "Your plan's limit of 1 active proxy is reached."
+	fixture.server.Refuse(apitest.PathCreateProxy, limit)
+	fixture.mustFail("Couldn't create \"ur-fetch-germany\", the proxy to fetch with: "+limit+"\n", "fetch", "site.example", "-l", "germany")
+	if len(network.Tunnels()) != 0 {
+		test.Error("something was fetched without a proxy to fetch with")
+	}
+}
+
+func TestFetchNeverShowsTheProxysToken(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	fixture.mustRun("fetch", "site.example")
+	token := fixture.server.Proxies()[0].Access.Token
+	network.FailDial(errors.New("lookup " + strings.ToLower(token) + ".connect.proxy.example: no route"))
+	_, stderr, exitCode := fixture.run("fetch", "site.example")
+	if exitCode != 1 || !strings.HasSuffix(stderr, "Error: Couldn't connect to the proxy: lookup the proxy: no route.\n") {
+		test.Errorf("exit %d, stderr = %q", exitCode, stderr)
+	}
+}
+
+func TestCancelledFetch(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	network.AddSite("slow.example", func(response http.ResponseWriter, request *http.Request) {
+		_, _ = io.WriteString(response, "part")
+		_ = http.NewResponseController(response).Flush()
+		cancel()
+		<-request.Context().Done()
+	})
+	folder := test.TempDir()
+	exitCode := fixture.app.Run(ctx, []string{"fetch", "slow.example", "--out", filepath.Join(folder, "page.html")})
+	if stderr := fixture.stderr.String(); exitCode != 130 || !strings.HasSuffix(stderr, "Cancelled.\n") {
+		test.Errorf("exit %d, stderr = %q", exitCode, stderr)
+	}
+	if entries, err := os.ReadDir(folder); err != nil || len(entries) != 0 {
+		test.Errorf("a cancelled fetch left %v, %v", entries, err)
+	}
+}
+
+func TestOnlyFetchToAFileCompletesFileNames(test *testing.T) {
+	const offersFiles, offersNoFiles = "\n:0\n", "\n:4\n"
+	fixture := newFixture(test)
+	for arguments, want := range map[string]string{
+		"fetch --out ": offersFiles, "fetch ": offersNoFiles, "fetch --location ": offersNoFiles, "proxy url ": offersNoFiles,
+	} {
+		stdout, _ := fixture.mustRun(append([]string{"__complete"}, strings.Split(arguments, " ")...)...)
+		if !strings.HasSuffix("\n"+stdout, want) {
+			test.Errorf("completing `ur %s` gave %q, want it to end in %q", arguments, stdout, want)
+		}
+	}
+}
