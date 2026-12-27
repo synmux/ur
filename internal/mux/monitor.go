@@ -173,6 +173,9 @@ func (tracked *trackedConnection) Write(contents []byte) (int, error) {
 	count, err := tracked.Conn.Write(contents)
 	tracked.live.sent.Add(int64(count))
 	tracked.live.monitor.sent.Add(int64(count))
+	if err != nil && tracked.exit.lifetime.Err() != nil {
+		return count, &reportedError{cause: errReplaced}
+	}
 	return count, err
 }
 

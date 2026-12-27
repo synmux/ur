@@ -520,6 +520,82 @@ func TestNewProxiesInterruptAPage(test *testing.T) {
 	fixture.expectFailures()
 }
 
+func TestNewProxiesInterruptAnUpload(test *testing.T) {
+	fixture := newFixture(test, true, "Germany")
+	arrived, finished := make(chan struct{}), make(chan struct{})
+	defer close(finished)
+	fixture.network.AddSite("site.example", func(http.ResponseWriter, *http.Request) {
+		close(arrived) // without reading, so that sending gets stuck
+		<-finished     // the request's context doesn't end while there is something to read
+	})
+	go func() {
+		<-arrived
+		time.Sleep(50 * time.Millisecond) // until the buffers are full
+		fixture.rotation.Suspend()
+	}()
+	endless, sending := io.Pipe()
+	go func() {
+		for {
+			if _, err := sending.Write(make([]byte, 1<<20)); err != nil {
+				return
+			}
+		}
+	}()
+	defer func() { _ = endless.Close() }()
+	response, err := fixture.client().Post("http://site.example/", "application/octet-stream", endless)
+	if err == nil {
+		contents, _ := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if want := "ur: the connection ended because its location gets a new proxy.\n"; string(contents) != want {
+			test.Errorf("got %q, want %q", contents, want)
+		}
+	}
+	fixture.expectConnections(0)
+	fixture.expectFailures()
+}
+
+func TestAWebsiteThatFinishesAndStopsReading(test *testing.T) {
+	test.Cleanup(mux.SetLongestGoodbye(100 * time.Millisecond))
+	connect := func() (inside, outside *net.TCPConn) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			test.Fatal(err)
+		}
+		defer func() { _ = listener.Close() }()
+		dialled, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			test.Fatal(err)
+		}
+		accepted, err := listener.Accept()
+		if err != nil {
+			test.Fatal(err)
+		}
+		test.Cleanup(func() { _, _ = dialled.Close(), accepted.Close() })
+		return accepted.(*net.TCPConn), dialled.(*net.TCPConn)
+	}
+	client, program := connect()
+	towardsWebsite, website := connect()
+	go func() {
+		for {
+			if _, err := program.Write(make([]byte, 1<<20)); err != nil {
+				return
+			}
+		}
+	}()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		mux.Relay(client, towardsWebsite)
+	}()
+	time.Sleep(50 * time.Millisecond) // until the buffers are full
+	_ = website.CloseWrite()
+	select {
+	case <-ended:
+	case <-time.After(longestWait):
+		test.Error("the connection never ended")
+	}
+}
+
 func TestAConnectionBeingMadeMovesToTheNewProxy(test *testing.T) {
 	fixture := newFixture(test, false, "Germany")
 	fixture.network.AddServer("echo.example:7", "", echo)

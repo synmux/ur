@@ -6,12 +6,11 @@ import (
 	"time"
 )
 
-const (
-	relayBufferBytes = 32 << 10
-	// longestGoodbye is how long a program can still send after the website has
-	// finished.
-	longestGoodbye = 30 * time.Second
-)
+const relayBufferBytes = 32 << 10
+
+// longestGoodbye is how long a program can still send after the website has
+// finished. It is a variable so that a test doesn't have to wait.
+var longestGoodbye = 30 * time.Second
 
 // clientConnection is a program's connection to this proxy. Some of what the
 // program sent can be in the reader already.
@@ -78,7 +77,9 @@ func relay(client, website net.Conn) {
 	}
 	if readError == nil && writeError == nil {
 		closeWrite(client)
-		_ = client.SetReadDeadline(time.Now().Add(longestGoodbye))
+		goodbye := time.Now().Add(longestGoodbye)
+		_ = client.SetReadDeadline(goodbye)
+		_ = website.SetWriteDeadline(goodbye) // the website may have stopped reading too
 		<-sending
 	}
 	_ = client.Close()

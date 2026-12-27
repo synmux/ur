@@ -316,7 +316,7 @@ func (relayed *datagramRelay) send() {
 		}
 		_, err = relayed.website.Write(buffer[:length])
 		switch {
-		case errors.Is(err, net.ErrClosed):
+		case errors.Is(err, net.ErrClosed), errors.Is(err, errReplaced):
 			return
 		case err != nil:
 			relayed.server.monitor.fail(relayed.website.exit.name, err)
