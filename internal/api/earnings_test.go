@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,14 +150,18 @@ func TestProblemDetailsAreReadable(test *testing.T) {
 func TestSharingDays(test *testing.T) {
 	server, client := newServerAndClient(test)
 	server.SetAnswer(apitest.PathSharingDays, `{"created_time": "2026-12-27T12:00:00.5Z", "providers": [
-		{"client_id": "one", "connected": true, "uptime_last_24h": 1.13, "transfer_data_last_24h": 1.5, "payout_last_24h": 0}
+		{"client_id": "one", "connected": true, "uptime_last_24h": 1.13, "transfer_data_last_24h": 1.5, "payout_last_24h": 0},
+		{"client_id": "two-connections", "connected": true, "uptime_last_24h": 47.9, "transfer_data_last_24h": 0}
 	]}`)
 	days, madeAt, err := client.SharingDays(context.Background())
 	if err != nil {
 		test.Fatal(err)
 	}
-	want := api.SharingDay{ClientID: "one", Connected: true, ConnectedTime: time.Hour + 468*time.Second, SharedBytes: 3 << 29}
-	if len(days) != 1 || days[0] != want || !madeAt.Equal(time.Date(2026, 12, 27, 12, 0, 0, 5e8, time.UTC)) {
+	want := []api.SharingDay{
+		{ClientID: "one", Connected: true, ConnectedTime: time.Hour + 468*time.Second, SharedBytes: 3 << 29},
+		{ClientID: "two-connections", Connected: true, ConnectedTime: 24 * time.Hour},
+	}
+	if !slices.Equal(days, want) || !madeAt.Equal(time.Date(2026, 12, 27, 12, 0, 0, 5e8, time.UTC)) {
 		test.Errorf("got %+v at %v, want %+v", days, madeAt, want)
 	}
 }

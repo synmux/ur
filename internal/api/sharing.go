@@ -28,11 +28,16 @@ func (client *Client) Devices(ctx context.Context) ([]Device, error) {
 type SharingDay struct {
 	ClientID  string
 	Connected bool
-	// ConnectedTime is how much of the 24 hours the device was connected for.
+	// ConnectedTime is the most that the device can have been connected for, and
+	// never more than the 24 hours. URnetwork adds up the time of each
+	// connection, and a device that has both IPv4 and IPv6 keeps one for each.
 	ConnectedTime time.Duration
 	// SharedBytes covers 24 whole hours, which ended one or two hours ago.
 	SharedBytes int64
 }
+
+// day is the time that a SharingDay covers.
+const day = 24 * time.Hour
 
 // SharingDays returns the last 24 hours of every device that shares its
 // connection, and when URnetwork put that together, which can be hours ago.
@@ -51,10 +56,11 @@ func (client *Client) SharingDays(ctx context.Context) (days []SharingDay, madeA
 		return nil, time.Time{}, err
 	}
 	for _, provider := range answer.Providers {
+		connectedTime := time.Duration(math.Round(provider.ConnectedHours * float64(time.Hour)))
 		days = append(days, SharingDay{
 			ClientID:      provider.ClientID,
 			Connected:     provider.Connected,
-			ConnectedTime: time.Duration(math.Round(provider.ConnectedHours * float64(time.Hour))),
+			ConnectedTime: min(connectedTime, day),
 			SharedBytes:   int64(math.Round(provider.SharedGiB * (1 << 30))),
 		})
 	}

@@ -198,7 +198,8 @@ Shed    limited by URnetwork  256.00 MiB     12.5 h            1 time
 - You collect what is ready to claim in URnetwork's own app. What is confirming can be claimed later. These amounts are those of the wallets that are connected now. They include what other accounts earned with the same wallet, and leave out a wallet that you used before, so they don't have to match the weeks.
 - The data of this week is about three hours behind, and that of each device one or two hours.
 - Offered is how often URnetwork suggested the device to somebody who was looking for a connection. Not everybody who gets the suggestion uses it.
-- A device that is limited by URnetwork didn't pass one of its checks against abuse. It never says which one. The device can still be offered.
+- A device that has both IPv4 and IPv6 has two connections to URnetwork, which counts the time of both. So for such a device, the connected time is the most that it can have been, up to 24 hours.
+- A device that is limited by URnetwork didn't pass one of its checks. It never says which one. If the device is still offered to people, the usual reason is that URnetwork doesn't recognise its internet address, or one of them, as a home connection. It can still share and earn, but URnetwork prefers other devices for people who ask for the best connections.
 - `--weeks` shows more than the last 8 settled weeks, up to 104. The list has your 20 busiest devices, and `--json` has them all. In the JSON, amounts of data are in bytes, and earnings are SN25α as text, so that no program rounds them.
 
 ### Scripts
