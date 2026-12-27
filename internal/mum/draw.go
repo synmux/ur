@@ -94,8 +94,14 @@ func (show *show) drawOpening(drawn *canvas) {
 
 // drawTiny is for a terminal that has no room for nonsense.
 func (show *show) drawTiny(drawn *canvas) {
-	column, row := (show.width-len(reversalWord))/2, show.height/2
-	for index, glyph := range []rune(reversalWord) {
+	text := []rune(reversalWord)
+	if count := len(show.bubbles); count > 0 {
+		if answer := []rune(show.bubbles[count-1].text); len(answer) <= show.width {
+			text = answer
+		}
+	}
+	column, row := (show.width-len(text))/2, show.height/2
+	for index, glyph := range text {
 		drawn.put(column+index, row, glyph, hue(show.hueTurn+float64(index)*0.12))
 	}
 	hint := quitHint

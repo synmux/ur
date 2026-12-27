@@ -4,9 +4,11 @@ import (
 	"context"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -31,17 +33,13 @@ func TestMumIsASecret(test *testing.T) {
 		{"__complete", ""}, {"__complete", "m"}, {"__complete", "mu"}, {"__complete", "help", "m"},
 		{"completion", "bash"}, {"completion", "fish"}, {"completion", "powershell"}, {"completion", "zsh"},
 	} {
-		stdout, stderr := fixture.mustRun(arguments...)
-		for _, word := range strings.FieldsFunc(stdout+stderr, func(character rune) bool { return !isLetter(character) }) {
-			if strings.EqualFold(word, secret) {
-				test.Errorf("ur %s gives it away", strings.Join(arguments, " "))
-				break
-			}
+		if stdout, stderr := fixture.mustRun(arguments...); hasWord(stdout+stderr, secret) {
+			test.Errorf("ur %s gives it away", strings.Join(arguments, " "))
 		}
 	}
 	for _, typo := range []string{"mun", "mu", "muz", "mumm", "umm"} {
 		_, stderr, exitCode := fixture.run(typo)
-		if exitCode == 0 || strings.Contains(stderr, secret+"\n") || strings.Contains(stderr, "ur "+secret) {
+		if exitCode == 0 || hasWord(stderr, secret) {
 			test.Errorf("ur %s exits with %d and gives it away: %s", typo, exitCode, stderr)
 		}
 	}
@@ -49,13 +47,15 @@ func TestMumIsASecret(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if strings.Contains(string(readme), "ur "+secret) {
+	if hasWord(string(readme), secret) {
 		test.Error("the README gives it away")
 	}
 }
 
-func isLetter(character rune) bool {
-	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
+// hasWord finds a word whatever is around it, and in small or capital letters.
+func hasWord(text, wanted string) bool {
+	words := strings.FieldsFunc(text, func(character rune) bool { return !unicode.IsLetter(character) })
+	return slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(word, wanted) })
 }
 
 func TestMumRunsUntilTheUserGivesUp(test *testing.T) {

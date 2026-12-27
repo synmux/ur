@@ -3,6 +3,8 @@ package mum
 import (
 	"math"
 	"slices"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // The card that means the same as the words. W is white, and C is the colour of
@@ -172,9 +174,11 @@ const (
 	bubbleLife   = 1.5
 	bubbleHeight = 4
 	mostBubbles  = 12
+	// unspeakable stands for a key such as あ, which is two columns wide.
+	unspeakable = "that"
 )
 
-// bubble answers a key.
+// bubble answers a key. In a small terminal, it has no place of its own.
 type bubble struct {
 	column, row int
 	text        string
@@ -183,9 +187,19 @@ type bubble struct {
 
 // answer says the only thing that there is to say.
 func (show *show) answer(what string) {
+	for _, glyph := range what {
+		if ansi.StringWidth(string(glyph)) != 1 {
+			what = unspeakable // it wouldn't fit into the cells
+			break
+		}
+	}
 	text := []rune(what + "? no u")
 	if len(show.bubbles) >= mostBubbles {
 		show.bubbles = show.bubbles[1:]
+	}
+	if show.isTiny() {
+		show.bubbles = append(show.bubbles, bubble{text: string(text)})
+		return
 	}
 	spare := vector{float64(show.width - len(text) - 4), float64(show.height - bubbleHeight - topRows - bottomRows)}
 	if spare.column < 0 || spare.row < 0 {

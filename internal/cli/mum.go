@@ -31,7 +31,9 @@ func (app *App) showMum(ctx context.Context) error {
 		}
 		return nil
 	}
-	screen := mum.NewScreen(ctx.Done())
+	watched, stop := context.WithCancel(ctx)
+	defer stop() // the screen waits for this
+	screen := mum.NewScreen(watched.Done())
 	if err := app.runScreen(screen); err != nil {
 		return fmt.Errorf("couldn't show the answer: %w", err)
 	}

@@ -130,7 +130,7 @@ func (show *show) resize(width, height int) {
 		show.background[index] = backdrop{math.Atan2(down, across) / (2 * math.Pi), math.Hypot(across, down)}
 	}
 	show.fonts = fitting(width, height)
-	show.flights, show.shown = nil, nil
+	show.flights, show.shown, show.bubbles = nil, nil, nil
 	if show.settingIndex >= 0 {
 		show.changePose()
 		show.flights = nil // they would start in the wrong places
@@ -196,6 +196,7 @@ func (show *show) advance(seconds float64) {
 		show.bang()
 	}
 	show.steer(seconds)
+	show.moveBubbles(seconds)
 	if show.isTiny() {
 		return
 	}
@@ -205,7 +206,6 @@ func (show *show) advance(seconds float64) {
 	for index := range show.logos {
 		show.moveLogo(&show.logos[index], seconds)
 	}
-	show.moveBubbles(seconds)
 	if show.clock-show.shownAt > flightTime {
 		show.flights = nil // they have arrived
 	}
@@ -306,11 +306,11 @@ func (show *show) press(name, text string) {
 		show.clock = bangAt // some people can't wait
 		return
 	}
+	show.comebacks++
+	show.answer(name)
 	if show.isTiny() {
 		return
 	}
-	show.comebacks++
-	show.answer(name)
 	show.launch(clickBurst)
 	show.typed += strings.ToLower(text)
 	show.typed = show.typed[max(len(show.typed)-len(reversalWord), 0):]

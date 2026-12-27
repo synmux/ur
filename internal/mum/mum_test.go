@@ -177,11 +177,45 @@ func TestEveryKeyIsAnswered(test *testing.T) {
 			test.Errorf("%q doesn't count", key)
 		}
 	}
+	for _, wide := range []string{"あ", "😀", "e\u0301"} {
+		show.press(wide, wide)
+		if !strings.Contains(show.draw().plain(), "│ that? no u │") {
+			test.Errorf("%q isn't answered:\n%s", wide, show.draw().plain())
+		}
+		for _, line := range strings.Split(show.draw().plain(), "\n") {
+			if ansi.StringWidth(line) != show.width {
+				test.Errorf("%q moves the line %q", wide, line)
+			}
+		}
+		show.bubbles = nil
+	}
 	for range 100 {
 		show.press("a", "a")
 	}
 	if len(show.bubbles) > mostBubbles {
 		test.Errorf("there are %d answers at once", len(show.bubbles))
+	}
+}
+
+func TestSmallTerminalsAnswerToo(test *testing.T) {
+	show := newTestShow(fewestColumns-1, fewestRows-1)
+	show.advanceTo(4)
+	for _, press := range []struct{ key, want string }{
+		{"x", "x? no u"}, {"ctrl+shift+alt+pgdown", " no u"}, // the second one is too long
+	} {
+		show.press(press.key, "")
+		if drawn := show.draw().plain(); !strings.Contains(drawn, press.want) || strings.Contains(drawn, "pgdown") {
+			test.Errorf("the answer to %s is\n%s", press.key, drawn)
+		}
+	}
+	show.advanceTo(4 + bubbleLife + 0.1)
+	if drawn := show.draw().plain(); strings.Contains(drawn, "?") {
+		test.Errorf("the answer stays:\n%s", drawn)
+	}
+	show.press("x", "x")
+	show.resize(100, 32)
+	if len(show.bubbles) > 0 {
+		test.Error("an answer without a place stays when the terminal grows")
 	}
 }
 
