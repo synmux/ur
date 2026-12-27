@@ -53,8 +53,12 @@ func TestDescribeScores(test *testing.T) {
 		}}),
 		"250 ms more than expected (should be at most 200 ms)": describeScore(
 			&api.SharingScore{Value: number(250), Maximum: number(200)}, formatDelay, " more than expected"),
-		"0 ms":       describeScore(&api.SharingScore{Value: number(-3), Passes: true}, formatDelay, ""),
-		"12.35 MB/s": describeScore(&api.SharingScore{Value: number(12_345_678)}, formatSpeed, ""),
+		"95% over an hour (just misses the limit)": describeReliability(api.SharingStatus{Scores: []api.SharingScore{
+			{Name: api.ScoreReliability1Hour, Value: number(0.9499), Minimum: number(0.95)},
+		}}),
+		"200 ms (just misses the limit)": describeScore(&api.SharingScore{Value: number(200.4), Maximum: number(200)}, formatDelay, ""),
+		"0 ms":                           describeScore(&api.SharingScore{Value: number(-3), Passes: true}, formatDelay, ""),
+		"12.35 MB/s":                     describeScore(&api.SharingScore{Value: number(12_345_678)}, formatSpeed, ""),
 		"3 of 20 test pages loaded (should be at least 80%). Nothing loads over IPv6.": (&App{}).describeWebsites(
 			api.SharingStatus{Scores: []api.SharingScore{{
 				Name: api.ScoreWebsites, Value: number(0.15), Minimum: number(0.8), Count: 3, Total: 20, Problem: "Nothing loads over IPv6.",

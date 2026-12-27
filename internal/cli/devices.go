@@ -63,11 +63,12 @@ func (app *App) showDevices(ctx context.Context, references []string, short, asJ
 		if shown, err = findDevices(shown, references); err != nil {
 			return err
 		}
-		for index := range shown {
-			if !known.IsPartial || known.StatusesErr != nil {
-				break
+		if known.IsPartial {
+			for index := range shown {
+				// One failure doesn't say anything about the next device.
+				known.StatusesErr = cmp.Or(known.StatusesErr, shown[index].ReadStatus(ctx, client))
 			}
-			known.StatusesErr = shown[index].ReadStatus(ctx, client)
+			known.IsPartial = false // since URnetwork was asked about each of these
 		}
 	}
 

@@ -348,8 +348,18 @@ func TestDevicesThatURnetworkLeavesOut(test *testing.T) {
 		test.Errorf("got:\n%s\nstderr: %s", stdout, stderr)
 	}
 	fixture.server.SetAnswer(apitest.PathSharingStatuses+"?client_id="+shedID, `{"error": {"message": "Not now."}}`)
+	const problem = "Error: Couldn't read how sharing is going: Not now.\n"
 	stdout, stderr, exitCode := fixture.run("devices", "shed[2J")
-	if exitCode != 1 || !strings.Contains(stdout, "switched on") || !strings.HasSuffix(stderr, "Couldn't read how sharing is going: Not now.\n") {
+	if exitCode != 1 || !strings.Contains(stdout, "switched on") || stderr != problem {
+		test.Errorf("ur exits with %d and prints:\n%s\nstderr: %s", exitCode, stdout, stderr)
+	}
+
+	// A device after the one that fails still gets its status.
+	fixture.server.SetAnswer(apitest.PathSharingStatuses, `{"truncated": true, "providers": []}`)
+	fixture.server.SetAnswer(apitest.PathSharingStatuses+"?client_id="+atticID, `{"error": {"message": "Not now."}}`)
+	fixture.server.SetAnswer(apitest.PathSharingStatuses+"?client_id="+shedID, `{"providers": [`+shedStatus+`]}`)
+	stdout, stderr, exitCode = fixture.run("devices", atticID, shedID)
+	if exitCode != 1 || strings.Count(stdout, "switched on") != 1 || !strings.HasSuffix(stdout, shedCard()) || stderr != problem {
 		test.Errorf("ur exits with %d and prints:\n%s\nstderr: %s", exitCode, stdout, stderr)
 	}
 }

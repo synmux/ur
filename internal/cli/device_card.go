@@ -229,16 +229,19 @@ func describeScore(score *api.SharingScore, format func(float64) string, suffix 
 	return format(*score.Value) + suffix + describeShortfall(*score, format)
 }
 
+// describeShortfall says what a score that was measured should be, if it isn't.
 func describeShortfall(score api.SharingScore, format func(float64) string) string {
-	switch {
-	case score.Passes:
-		return ""
-	case score.Minimum != nil:
-		return fmt.Sprintf(" (should be at least %s)", format(*score.Minimum))
-	case score.Maximum != nil:
-		return fmt.Sprintf(" (should be at most %s)", format(*score.Maximum))
+	limit, direction := score.Minimum, "at least"
+	if limit == nil {
+		limit, direction = score.Maximum, "at most"
 	}
-	return ""
+	switch {
+	case score.Passes || limit == nil:
+		return ""
+	case format(*score.Value) == format(*limit):
+		return " (just misses the limit)" // which would look the same after rounding
+	}
+	return fmt.Sprintf(" (should be %s %s)", direction, format(*limit))
 }
 
 func (app *App) describeWebsites(status api.SharingStatus) string {
