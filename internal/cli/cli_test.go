@@ -678,7 +678,7 @@ func TestCreatePicksFromLists(test *testing.T) {
 			if len(fixture.prompter.asked) != 1 || !strings.HasPrefix(fixture.prompter.asked[0], testCase.asked) {
 				test.Errorf("asked %q, want %q", fixture.prompter.asked, testCase.asked)
 			}
-			if got := fixture.server.Proxies()[0].DeviceSpec; got != testCase.location {
+			if got := fixture.server.Proxies()[0].Note; got != testCase.location {
 				test.Errorf("stored location = %q, want %q", got, testCase.location)
 			}
 		})
@@ -690,11 +690,11 @@ func TestListShowsIDsOnlyWhenNamesClash(test *testing.T) {
 	if _, stderr := fixture.mustRun("proxy", "ls"); !strings.Contains(stderr, "You have no proxies. Make one with `ur proxy create`.") {
 		test.Errorf("stderr = %q", stderr)
 	}
-	first := fixture.server.AddProxy("web", "Chrome", time.Date(2026, 3, 2, 12, 0, 0, 0, time.Local))
+	first := fixture.server.AddProxy("web", "", time.Date(2026, 3, 2, 12, 0, 0, 0, time.Local))
 	if stdout, _ := fixture.mustRun("proxy", "ls"); stdout != "NAME  LOCATION  CREATED\nweb   unknown   2 Mar 2026\n" {
 		test.Errorf("list = %q", stdout)
 	}
-	second := fixture.server.AddProxy("web", "Chrome", time.Date(2026, 3, 3, 12, 0, 0, 0, time.Local))
+	second := fixture.server.AddProxy("web", "", time.Date(2026, 3, 3, 12, 0, 0, 0, time.Local))
 	stdout, _ := fixture.mustRun("proxy", "ls")
 	if !strings.Contains(stdout, first.ClientID) || !strings.Contains(stdout, second.ClientID) {
 		test.Errorf("list doesn't tell the proxies apart:\n%s", stdout)
@@ -807,7 +807,7 @@ func TestPickersTellTwinsApart(test *testing.T) {
 	fixture := newSignedInFixture(test)
 	var twins []string
 	for range 2 {
-		twins = append(twins, fixture.server.AddProxy("web", "Chrome", time.Now()).ClientID)
+		twins = append(twins, fixture.server.AddProxy("web", "", time.Now()).ClientID)
 	}
 	inGermany := fixture.server.AddProxy("web", "ur: Germany", time.Now()).ClientID
 	fixture.app.Interactive = true

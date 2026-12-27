@@ -7,12 +7,15 @@ import (
 	"time"
 )
 
-// Limits that URnetwork's database puts on what a proxy is stored with, in
-// characters.
+// Limits on what URnetwork stores with a proxy.
 const (
-	MaximumProxyNameLength = 256
-	MaximumProxySpecLength = 64
+	MaximumProxyNameLength = 256 // in characters
+	MaximumProxyNoteLength = 256 // in bytes
 )
+
+// deviceSpec is the kind of device that made a proxy. URnetwork replaces it when
+// the proxy is first used.
+const deviceSpec = "ur"
 
 // exitClassResidential limits a proxy to exits that URnetwork classes as home
 // broadband or mobile connections. It is the only class there is.
@@ -23,7 +26,7 @@ type ProxyRecord struct {
 	ClientID    string       `json:"client_id"`
 	Description string       `json:"description"`
 	DeviceName  string       `json:"device_name"`
-	DeviceSpec  string       `json:"device_spec"`
+	Note        string       `json:"principal"`
 	CreateTime  time.Time    `json:"create_time"`
 	Access      *ProxyAccess `json:"proxy_client"`
 	Exit        *ProxyExit   `json:"exit"`
@@ -51,8 +54,9 @@ func (exit ProxyExit) IsResidentialOnly() bool { return exit.Class == exitClassR
 // NewProxy describes a hosted proxy to create.
 type NewProxy struct {
 	Name string
-	// Spec is free text, stored with the proxy and returned when listing.
-	Spec string
+	// Note is free text, returned when listing. URnetwork calls it the principal,
+	// gives it no meaning and never changes it.
+	Note string
 	// Location is where the proxy comes out. Nil means the best available.
 	Location *Location
 	// ResidentialOnly keeps the proxy to home broadband and mobile connections.
@@ -90,6 +94,7 @@ type proxyConfig struct {
 type createProxyBody struct {
 	Description string      `json:"description"`
 	DeviceSpec  string      `json:"device_spec"`
+	Principal   string      `json:"principal,omitempty"`
 	ProxyConfig proxyConfig `json:"proxy_config"`
 }
 
@@ -136,7 +141,8 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 		path:   "/network/auth-client",
 		body: createProxyBody{
 			Description: wanted.Name,
-			DeviceSpec:  wanted.Spec,
+			DeviceSpec:  deviceSpec,
+			Principal:   wanted.Note,
 			ProxyConfig: config,
 		},
 		repeatable:     true,
@@ -152,7 +158,7 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 		ClientID:    answer.ClientID,
 		Description: wanted.Name,
 		DeviceName:  wanted.Name,
-		DeviceSpec:  wanted.Spec,
+		Note:        wanted.Note,
 		Access:      answer.Access,
 	}, nil
 }

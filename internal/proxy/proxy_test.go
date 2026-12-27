@@ -69,21 +69,21 @@ func TestRecordedChoices(test *testing.T) {
 		want            string
 		residentialOnly bool
 	}{
-		"made with ur": {record: api.ProxyRecord{DeviceSpec: "ur: Munich, Germany"}, want: "Munich, Germany"},
+		"made with ur": {record: api.ProxyRecord{Note: "ur: Munich, Germany"}, want: "Munich, Germany"},
 		"residential": {
-			record: api.ProxyRecord{DeviceSpec: "ur residential: Munich, Germany"},
+			record: api.ProxyRecord{Note: "ur residential: Munich, Germany"},
 			want:   "Munich, Germany", residentialOnly: true,
 		},
-		"made elsewhere": {record: api.ProxyRecord{DeviceSpec: "web"}},
+		"made elsewhere": {record: api.ProxyRecord{Note: "someone"}},
 		"exit of its own": {
-			record: api.ProxyRecord{DeviceSpec: "web", Exit: &api.ProxyExit{City: "Munich", CountryCode: "de"}},
+			record: api.ProxyRecord{Note: "someone", Exit: &api.ProxyExit{City: "Munich", CountryCode: "de"}},
 			want:   "Munich, DE",
 		},
 		"residential exit of its own": {
-			record: api.ProxyRecord{DeviceSpec: "web", Exit: &api.ProxyExit{CountryCode: "de", Class: "residential"}},
+			record: api.ProxyRecord{Note: "someone", Exit: &api.ProxyExit{CountryCode: "de", Class: "residential"}},
 			want:   "DE", residentialOnly: true,
 		},
-		"escape codes": {record: api.ProxyRecord{DeviceSpec: "ur: \x1b[2JMunich"}, want: "[2JMunich"},
+		"escape codes": {record: api.ProxyRecord{Note: "ur: \x1b[2JMunich"}, want: "[2JMunich"},
 	}
 	for name, testCase := range cases {
 		test.Run(name, func(test *testing.T) {
@@ -98,52 +98,29 @@ func TestRecordedChoices(test *testing.T) {
 	}
 }
 
-func TestSpecForFitsAndSurvives(test *testing.T) {
-	long := strings.Repeat("é", 40)
-	cases := map[string]struct {
-		place           *api.Location
-		residentialOnly bool
-		want            string
-	}{
-		"best available":             {want: "Best available"},
-		"best available residential": {residentialOnly: true, want: "Best available"},
-		"city": {
-			place: &api.Location{Type: api.LocationTypeCity, Name: "Munich", Region: "Bavaria", Country: "Germany"},
-			want:  "Munich, Bavaria, Germany",
-		},
-		"long region": {
-			place: &api.Location{Type: api.LocationTypeCity, Name: "Munich", Region: long + long, Country: "Germany"},
-			want:  "Munich, Germany",
-		},
-		"long everything": {
-			place: &api.Location{Type: api.LocationTypeCity, Name: long, Region: long, Country: long},
-			want:  long + ", " + strings.Repeat("é", 17) + "…",
-		},
-		"long everything residential": {
-			place:           &api.Location{Type: api.LocationTypeCity, Name: long, Region: long, Country: long},
-			residentialOnly: true,
-			want:            long + ", " + strings.Repeat("é", 5) + "…",
-		},
-	}
-	for name, testCase := range cases {
-		test.Run(name, func(test *testing.T) {
-			spec := proxy.SpecFor(testCase.place, testCase.residentialOnly)
-			if length := len([]rune(spec)); length > api.MaximumProxySpecLength {
-				test.Errorf("spec has %d characters, over the limit of %d", length, api.MaximumProxySpecLength)
+func TestNotesFitAndSurvive(test *testing.T) {
+	long := strings.Repeat("é", 65) // 130 bytes
+	for want, place := range map[string]*api.Location{
+		"Best available":           nil,
+		"Munich, Bavaria, Germany": {ID: "1", Type: api.LocationTypeCity, Name: "Munich", Region: "Bavaria", Country: "Germany"},
+		"Munich, " + long:          {ID: "2", Type: api.LocationTypeRegion, Name: "Munich", Country: long},
+		"3":                        {ID: "3", Type: api.LocationTypeCity, Name: long, Region: long, Country: "Germany"},
+	} {
+		for _, residentialOnly := range []bool{false, true} {
+			note := proxy.NoteFor(place, residentialOnly)
+			if len(note) > api.MaximumProxyNoteLength {
+				test.Errorf("note %q has %d bytes, over the limit of %d", note, len(note), api.MaximumProxyNoteLength)
 			}
-			converted, err := proxy.FromRecord(api.ProxyRecord{DeviceSpec: spec})
-			if err != nil || converted.Location != testCase.want {
-				test.Errorf("location = %q, %v, want %q", converted.Location, err, testCase.want)
+			converted, err := proxy.FromRecord(api.ProxyRecord{Note: note})
+			if err != nil || converted.Location != want || converted.ResidentialOnly != residentialOnly {
+				test.Errorf("note %q gave %+v, %v, want %q and residential only = %v", note, converted, err, want, residentialOnly)
 			}
-			if converted.ResidentialOnly != testCase.residentialOnly {
-				test.Errorf("residential only = %v, want %v", converted.ResidentialOnly, testCase.residentialOnly)
-			}
-		})
+		}
 	}
 }
 
 func TestFetchProxiesBelongToOnePlaceAndKind(test *testing.T) {
-	long := strings.Repeat("é", 40)
+	long := strings.Repeat("é", 120) // 240 bytes
 	places := map[string]*api.Location{
 		"best available": nil,
 		"country":        {ID: "1", Type: api.LocationTypeCountry, Name: "Georgia", Country: "Georgia"},
@@ -162,15 +139,15 @@ func TestFetchProxiesBelongToOnePlaceAndKind(test *testing.T) {
 				test.Errorf("%s, residential=%v, got the proxy of another place", name, residentialOnly)
 			}
 			wanted := proxy.NewForFetch(place, residentialOnly, nil)
-			if length := len([]rune(wanted.Spec)); length > api.MaximumProxySpecLength {
-				test.Errorf("spec %q has %d characters, over the limit of %d", wanted.Spec, length, api.MaximumProxySpecLength)
+			if len(wanted.Note) > api.MaximumProxyNoteLength {
+				test.Errorf("note %q has %d bytes, over the limit of %d", wanted.Note, len(wanted.Note), api.MaximumProxyNoteLength)
 			}
 			owner := fmt.Sprintf("%s, residential=%v", name, residentialOnly)
 			if wanted.Location != place || wanted.ResidentialOnly != residentialOnly {
 				test.Errorf("%s: the new proxy is %+v", owner, wanted)
 			}
-			owners[owner] = wanted.Spec
-			record := api.ProxyRecord{ClientID: owner, DeviceSpec: wanted.Spec}
+			owners[owner] = wanted.Note
+			record := api.ProxyRecord{ClientID: owner, Note: wanted.Note}
 			records = append(records, record)
 			converted, err := proxy.FromRecord(record)
 			if err != nil || converted.ResidentialOnly != residentialOnly || converted.Location == "" {
@@ -186,7 +163,7 @@ func TestFetchProxiesBelongToOnePlaceAndKind(test *testing.T) {
 			}
 		}
 	}
-	ordinary := []api.ProxyRecord{{DeviceSpec: proxy.SpecFor(nil, false)}, {DeviceSpec: proxy.SpecFor(nil, true)}}
+	ordinary := []api.ProxyRecord{{Note: proxy.NoteFor(nil, false)}, {Note: proxy.NoteFor(nil, true)}}
 	if found, isFound := proxy.FindForFetch(ordinary, nil, false); isFound {
 		test.Errorf("a fetch would use %+v, which the user made for something else", found)
 	}
@@ -194,11 +171,11 @@ func TestFetchProxiesBelongToOnePlaceAndKind(test *testing.T) {
 
 func TestFetchUsesTheOldestProxy(test *testing.T) {
 	now := time.Now()
-	spec := proxy.NewForFetch(nil, false, nil).Spec
+	note := proxy.NewForFetch(nil, false, nil).Note
 	found, _ := proxy.FindForFetch([]api.ProxyRecord{
-		{ClientID: "new", DeviceSpec: spec, CreateTime: now},
-		{ClientID: "old", DeviceSpec: spec, CreateTime: now.Add(-time.Hour)},
-		{ClientID: "other", DeviceSpec: "web", CreateTime: now.Add(-2 * time.Hour)},
+		{ClientID: "new", Note: note, CreateTime: now},
+		{ClientID: "old", Note: note, CreateTime: now.Add(-time.Hour)},
+		{ClientID: "other", Note: "someone", CreateTime: now.Add(-2 * time.Hour)},
 	}, nil, false)
 	if found.ClientID != "old" {
 		test.Errorf("found %q, want the older proxy", found.ClientID)

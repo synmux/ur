@@ -187,10 +187,10 @@ func (server *Server) Before(path string, action func()) {
 }
 
 // AddProxy adds a proxy as another app would have made it.
-func (server *Server) AddProxy(name, spec string, created time.Time) api.ProxyRecord {
+func (server *Server) AddProxy(name, note string, created time.Time) api.ProxyRecord {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
-	return server.addProxy(name, spec, created)
+	return server.addProxy(name, note, created)
 }
 
 // Proxies returns the proxies that exist now.
@@ -213,13 +213,13 @@ func (server *Server) Requests(path string) []Request {
 	return matching
 }
 
-func (server *Server) addProxy(name, spec string, created time.Time) api.ProxyRecord {
+func (server *Server) addProxy(name, note string, created time.Time) api.ProxyRecord {
 	token := "Token" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	record := api.ProxyRecord{
 		ClientID:    uuid.NewString(),
 		Description: name,
 		DeviceName:  name,
-		DeviceSpec:  spec,
+		Note:        note,
 		CreateTime:  created,
 		Access: &api.ProxyAccess{
 			Token:    token,
@@ -373,6 +373,7 @@ func (server *Server) createProxy(response http.ResponseWriter, request *http.Re
 	var arguments struct {
 		Description string `json:"description"`
 		DeviceSpec  string `json:"device_spec"`
+		Principal   string `json:"principal"`
 		ProxyConfig struct {
 			InitialDeviceState struct {
 				Location struct {
@@ -396,13 +397,16 @@ func (server *Server) createProxy(response http.ResponseWriter, request *http.Re
 		refuse(response, `exit_class must be "residential".`)
 		return
 	}
-	// The real database rejects text that is too long, which ends as a 500.
-	if len([]rune(arguments.Description)) > api.MaximumProxyNameLength ||
-		len([]rune(arguments.DeviceSpec)) > api.MaximumProxySpecLength {
+	if len(arguments.Principal) > api.MaximumProxyNoteLength {
+		refuse(response, fmt.Sprintf("Principal too long (limit %d).", api.MaximumProxyNoteLength))
+		return
+	}
+	// The real database rejects other text that is too long, which ends as a 500.
+	if len([]rune(arguments.Description)) > api.MaximumProxyNameLength || arguments.DeviceSpec == "" {
 		http.Error(response, "Internal server error.", http.StatusInternalServerError)
 		return
 	}
-	record := server.addProxy(arguments.Description, arguments.DeviceSpec, time.Now())
+	record := server.addProxy(arguments.Description, arguments.Principal, time.Now())
 	created := encode(map[string]any{
 		"client_id":           record.ClientID,
 		"by_client_jwt":       "unused",

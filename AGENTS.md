@@ -56,7 +56,8 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 
 - A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, except those about an idempotency key, which are JSON with `error` and `code` strings.
 - `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
-- `/network/proxies` doesn't return a proxy's location or exit class, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` or `ur residential: <place>` in `device_spec` when it creates one. The database allows 64 characters there and 256 in `description`, and more than that is a 500.
+- `/network/proxies` doesn't return a proxy's location or exit class, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` or `ur residential: <place>` as the proxy's `principal` when it creates one. URnetwork gives that no meaning, never changes it, and shows it only inside the account. It allows 256 bytes there. `description` holds 256 characters, and more than that is a 500.
+- Don't store anything in `device_spec`. URnetwork overwrites it with `resident proxy` when a proxy is first used.
 - `https_proxy_url` usually has the token in its host name. `socks_proxy_url` never has it, and is empty when the plan leaves SOCKS out. `internal/proxy` adds what is missing.
 - `net/http` resends a request that has an `Idempotency-Key` by itself when a reused connection breaks, and reports only the last answer. `api.Client` counts the sends, so that it can still say when a change may have been made.
 - `proxy_config.exit_class` makes a proxy residential only, and `residential` is its only value. It needs UR Pro, can't be changed afterwards, and has no fallback: a location without a residential exit is a refusal, and a proxy that loses its last one stops working. The location lists don't say which places have one.
@@ -68,7 +69,7 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - The proxy answers `CONNECT` with a 502, 503 or 504 when it can't reach a website, and says why in the body, such as `no such host`. For a plain request for an `http://` page, that answer would look like the website's, so `internal/fetch` uses `CONNECT` for those too.
 - URnetwork's security policy treats a connection to a private or loopback address as an attack on the person who shares their connection, and can report the account for it. `internal/fetch` refuses such addresses before it uses the proxy, after a redirect too. Don't test them on the live service.
 - Websites see `fetch/1.0` as the `User-Agent` of `ur fetch`. Wikipedia refuses Go's default, and naming `ur` would mark every visitor as a URnetwork user.
-- `ur fetch` finds its proxies by `ur fetch: <place>` or `ur fetch residential: <place>` in `device_spec`. A shortened place has a checksum of its ID after it, because two places can have the same short name.
+- `ur fetch` finds its proxies by `ur fetch: <place>` or `ur fetch residential: <place>` as the `principal`.
 - `plan_label` is the plan's name for people: `Free`, `Pro` or `Pro (Founder)`. The `plan` fields say `supporter` for both kinds of Pro. The account's proxy limit isn't in the answer.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
