@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/fang/v2"
 	"golang.org/x/term"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
 	"github.com/synmux/ur/internal/text"
+	"github.com/synmux/ur/internal/tunnel"
 )
 
 const (
@@ -50,7 +52,9 @@ type App struct {
 	EnvironmentToken string
 	APIURL           string
 	APIOptions       []api.Option
+	TunnelOptions    []tunnel.Option
 	FetchOptions     []fetch.Option
+	ScreenOptions    []tea.ProgramOption
 	Version          string
 	Now              func() time.Time
 }
@@ -115,29 +119,43 @@ func (app *App) anonymousClient() (*api.Client, error) {
 // signedInClient returns a client that acts for the user. It renews a saved
 // sign-in that is getting old.
 func (app *App) signedInClient(ctx context.Context) (*api.Client, error) {
-	if app.EnvironmentToken != "" {
-		return api.New(app.APIURL, app.EnvironmentToken, app.APIOptions...)
-	}
-	token, err := app.Store.Load()
+	signIn, err := app.currentSignIn()
 	if err != nil {
 		return nil, err
 	}
+	client, _, err := app.clientFor(ctx, signIn)
+	return client, err
+}
+
+// currentSignIn returns the token that the user is signed in with now.
+func (app *App) currentSignIn() (credentials.Token, error) {
+	if app.EnvironmentToken != "" {
+		// ur leaves this one as it is, so it has no use for the expiry.
+		return credentials.Token{Secret: app.EnvironmentToken}, nil
+	}
+	return app.Store.Load()
+}
+
+// clientFor returns a client that acts for the owner of a token. The token that
+// it returns takes the place of the old one, which it renews in time.
+func (app *App) clientFor(ctx context.Context, token credentials.Token) (*api.Client, credentials.Token, error) {
 	client, err := api.New(app.APIURL, token.Secret, app.APIOptions...)
 	if err != nil || !token.NeedsRenewal(app.Now()) {
-		return client, err
+		return client, token, err
 	}
 	renewed, err := app.renew(ctx, client, token)
 	switch {
 	case err == nil:
-		return api.New(app.APIURL, renewed.Secret, app.APIOptions...)
+		client, err = api.New(app.APIURL, renewed.Secret, app.APIOptions...)
+		return client, renewed, err
 	case errors.Is(err, api.ErrSignInRejected), isCancelled(err):
-		return nil, err
+		return nil, token, err
 	case token.Expired(app.Now()):
-		return nil, fmt.Errorf("your sign-in has expired and couldn't be renewed: %w", err)
+		return nil, token, fmt.Errorf("your sign-in has expired and couldn't be renewed: %w", err)
 	default:
 		// The old token still works, so the command can go ahead.
 		app.note("Warning: couldn't renew your sign-in, which works until %s: %v", formatDate(token.Expires), err)
-		return client, nil
+		return client, token, nil
 	}
 }
 

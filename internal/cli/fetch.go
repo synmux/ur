@@ -13,9 +13,9 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/fetch"
-	"github.com/synmux/ur/internal/location"
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
+	"github.com/synmux/ur/internal/tunnel"
 )
 
 const (
@@ -23,9 +23,6 @@ const (
 	// Listing the proxies and creating one can each take a minute when
 	// URnetwork is slow.
 	longestFetchLockWait = 2 * time.Minute
-	// Hosted proxies get the United States when no place is asked for. That is
-	// URnetwork's choice, so it could change.
-	usualBestAvailable = "usually the United States"
 )
 
 // fetchChoices are the options of `ur fetch`.
@@ -112,16 +109,13 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 	if used.HTTPURL == "" {
 		return missingURLError(used, "HTTP")
 	}
-	fetcher, err := fetch.New(used.HTTPURL, app.FetchOptions...)
+	through, err := tunnel.NewHTTPS(used.HTTPURL, app.TunnelOptions...)
 	if err != nil {
 		return err
 	}
+	fetcher := fetch.New(through, app.FetchOptions...)
 
-	label := location.BestAvailable + ", " + usualBestAvailable
-	if place != nil {
-		label = location.Label(*place)
-	}
-	app.note("Fetching %s. Location: %s.", address.Hostname(), describeExits(label, choices.residentialOnly))
+	app.note("Fetching %s. Location: %s.", address.Hostname(), describeExits(describePlace(place), choices.residentialOnly))
 	return app.savePage(ctx, fetcher, address, output)
 }
 
@@ -166,8 +160,8 @@ func (app *App) fetchProxy(
 	if err != nil {
 		return proxy.Proxy{}, err
 	}
-	if kept, found := proxy.FindForFetch(records, place, residentialOnly); found {
-		return proxy.FromRecord(kept)
+	if kept := proxy.FindKept(records, proxy.ForFetch, place, residentialOnly); len(kept) > 0 {
+		return proxy.FromRecord(kept[0])
 	}
 
 	var made proxy.Proxy
@@ -177,8 +171,8 @@ func (app *App) fetchProxy(
 		if err != nil {
 			return err
 		}
-		if kept, found := proxy.FindForFetch(records, place, residentialOnly); found {
-			made, err = proxy.FromRecord(kept)
+		if kept := proxy.FindKept(records, proxy.ForFetch, place, residentialOnly); len(kept) > 0 {
+			made, err = proxy.FromRecord(kept[0])
 			return err
 		}
 		made, err = app.createFetchProxy(ctx, client, records, place, residentialOnly)
@@ -205,7 +199,7 @@ func (app *App) createFetchProxy(
 	if err != nil {
 		return proxy.Proxy{}, err
 	}
-	wanted := proxy.NewForFetch(place, residentialOnly, existing)
+	wanted := proxy.NewKept(proxy.ForFetch, place, residentialOnly, existing)
 	record, err := client.CreateProxy(ctx, wanted)
 	if err != nil {
 		return proxy.Proxy{}, failedChange(err,

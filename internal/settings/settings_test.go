@@ -60,6 +60,28 @@ func TestOnlyOneActionRunsUnderALock(test *testing.T) {
 	}
 }
 
+func TestAClaimLastsUntilItIsReleased(test *testing.T) {
+	directory := settings.NewDirectory(filepath.Join(test.TempDir(), "ur"))
+	release, err := directory.Claim("one.lock")
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := directory.Claim("one.lock"); !errors.Is(err, settings.ErrBusy) {
+		test.Errorf("a second claim = %v, want ErrBusy", err)
+	}
+	releaseOther, err := directory.Claim("two.lock")
+	if err != nil {
+		test.Fatalf("a claim to another lock = %v", err)
+	}
+	releaseOther()
+	release()
+	releaseAgain, err := directory.Claim("one.lock")
+	if err != nil {
+		test.Fatalf("the claim wasn't released: %v", err)
+	}
+	releaseAgain()
+}
+
 func TestWithoutAFolderThereIsNoLock(test *testing.T) {
 	file := filepath.Join(test.TempDir(), "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -79,6 +101,9 @@ func TestWithoutAFolderThereIsNoLock(test *testing.T) {
 		var lockError *settings.LockError
 		if !errors.As(err, &lockError) {
 			test.Errorf("%s: WhileLocked = %v, want a LockError", name, err)
+		}
+		if _, err := directory.Claim("one.lock"); !errors.As(err, &lockError) {
+			test.Errorf("%s: Claim = %v, want a LockError", name, err)
 		}
 	}
 }

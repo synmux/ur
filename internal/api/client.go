@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -36,6 +37,9 @@ const (
 	attemptTimeout   = 30 * time.Second
 	firstRetryDelay  = 500 * time.Millisecond
 	longestRetryWait = 5 * time.Second
+	// longestRetryAfter is where a delay that the server asks for is cut off. It is
+	// far longer than anybody waits.
+	longestRetryAfter = 24 * time.Hour
 	// An account can hold 1,000 proxies at a few kilobytes each.
 	maximumResponseBytes = 64 << 20
 	maximumErrorLength   = 300
@@ -215,15 +219,27 @@ func (client *Client) send(ctx context.Context, operation call, body []byte) ([]
 func refusalIn(answer []byte) error {
 	var refused struct {
 		Error *struct {
-			Message string `json:"message"`
+			Message           string          `json:"message"`
+			RetryAfterSeconds json.RawMessage `json:"retry_after_seconds"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(answer, &refused); err != nil || refused.Error == nil {
 		return nil // an answer that can't be read is reported when it is decoded
 	}
 	return &RefusalError{
-		Message: cmp.Or(tidyMessage(refused.Error.Message), "URnetwork refused the request without saying why"),
+		Message:    cmp.Or(tidyMessage(refused.Error.Message), "URnetwork refused the request without saying why"),
+		RetryAfter: retryDelay(refused.Error.RetryAfterSeconds),
 	}
+}
+
+// retryDelay reads how many seconds to wait. An unreadable number counts as none,
+// because the refusal matters more.
+func retryDelay(sent json.RawMessage) time.Duration {
+	seconds, _ := strconv.ParseFloat(strings.Trim(string(sent), `"`), 64)
+	if math.IsNaN(seconds) {
+		return 0
+	}
+	return time.Duration(min(max(seconds, 0), longestRetryAfter.Seconds()) * float64(time.Second))
 }
 
 func newStatusError(response *http.Response, body []byte) *StatusError {

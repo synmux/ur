@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,6 +47,9 @@ type Fault struct {
 	Header http.Header
 	// Drop closes the connection instead of answering.
 	Drop bool
+	// Refusal answers with a refusal instead, and with how many seconds to wait.
+	Refusal    string
+	RetryAfter float64
 	// AfterActing handles the request before failing, as when an answer is lost
 	// on its way back.
 	AfterActing bool
@@ -75,6 +79,7 @@ type Server struct {
 	refusals  map[string]string
 	faults    map[string][]Fault
 	before    map[string]func()
+	after     map[string]func()
 	requests  []Request
 	noSOCKS   bool
 	balance   map[string]any
@@ -95,6 +100,7 @@ func NewServer(test testing.TB) *Server {
 		refusals:  map[string]string{},
 		faults:    map[string][]Fault{},
 		before:    map[string]func(){},
+		after:     map[string]func(){},
 	}
 	listener := httptest.NewServer(http.HandlerFunc(server.serve))
 	test.Cleanup(listener.Close)
@@ -186,6 +192,14 @@ func (server *Server) Before(path string, action func()) {
 	server.before[path] = action
 }
 
+// After runs a function whenever the answer to a request to a path is ready, and
+// sends the answer when that returns.
+func (server *Server) After(path string, action func()) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.after[path] = action
+}
+
 // AddProxy adds a proxy as another app would have made it.
 func (server *Server) AddProxy(name, note string, created time.Time) api.ProxyRecord {
 	server.mutex.Lock()
@@ -236,13 +250,10 @@ func (server *Server) addProxy(name, note string, created time.Time) api.ProxyRe
 
 func (server *Server) serve(response http.ResponseWriter, request *http.Request) {
 	server.mutex.Lock()
-	action := server.before[request.URL.Path]
-	server.mutex.Unlock()
-	if action != nil {
-		action() // without the lock, because it can call the server's methods
-	}
-	server.mutex.Lock()
 	defer server.mutex.Unlock()
+	if action := server.before[request.URL.Path]; action != nil {
+		server.withoutLock(action)
+	}
 
 	var body json.RawMessage
 	if request.ContentLength != 0 {
@@ -263,7 +274,25 @@ func (server *Server) serve(response http.ResponseWriter, request *http.Request)
 		fail(response, queued[0])
 		return
 	}
-	server.route(response, request, body)
+	delayed := server.after[path]
+	if delayed == nil {
+		server.route(response, request, body)
+		return
+	}
+	ready := httptest.NewRecorder()
+	server.route(ready, request, body)
+	server.withoutLock(delayed)
+	maps.Copy(response.Header(), ready.Header())
+	response.WriteHeader(ready.Code)
+	_, _ = response.Write(ready.Body.Bytes())
+}
+
+// withoutLock calls a function that can call the server's methods. It takes the
+// lock again even when the function panics.
+func (server *Server) withoutLock(action func()) {
+	server.mutex.Unlock()
+	defer server.mutex.Lock()
+	action()
 }
 
 func fail(response http.ResponseWriter, fault Fault) {
@@ -273,6 +302,12 @@ func fail(response http.ResponseWriter, fault Fault) {
 			panic(err)
 		}
 		_ = connection.Close()
+		return
+	}
+	if fault.Refusal != "" {
+		answer(response, map[string]any{
+			"error": map[string]any{"message": fault.Refusal, "retry_after_seconds": fault.RetryAfter},
+		})
 		return
 	}
 	for name, values := range fault.Header {

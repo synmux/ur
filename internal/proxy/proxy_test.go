@@ -119,7 +119,7 @@ func TestNotesFitAndSurvive(test *testing.T) {
 	}
 }
 
-func TestFetchProxiesBelongToOnePlaceAndKind(test *testing.T) {
+func TestKeptProxiesBelongToOnePurposePlaceAndKind(test *testing.T) {
 	long := strings.Repeat("é", 120) // 240 bytes
 	places := map[string]*api.Location{
 		"best available": nil,
@@ -131,54 +131,88 @@ func TestFetchProxiesBelongToOnePlaceAndKind(test *testing.T) {
 		"long everything":    {ID: "5", Type: api.LocationTypeCity, Name: long, Region: long, Country: long},
 		"another everything": {ID: "6", Type: api.LocationTypeCity, Name: long, Region: long, Country: long + "!"},
 	}
-	var records []api.ProxyRecord
-	owners := map[string]string{}
-	for name, place := range places {
-		for _, residentialOnly := range []bool{false, true} {
-			if _, found := proxy.FindForFetch(records, place, residentialOnly); found {
-				test.Errorf("%s, residential=%v, got the proxy of another place", name, residentialOnly)
-			}
-			wanted := proxy.NewForFetch(place, residentialOnly, nil)
-			if len(wanted.Note) > api.MaximumProxyNoteLength {
-				test.Errorf("note %q has %d bytes, over the limit of %d", wanted.Note, len(wanted.Note), api.MaximumProxyNoteLength)
-			}
-			owner := fmt.Sprintf("%s, residential=%v", name, residentialOnly)
-			if wanted.Location != place || wanted.ResidentialOnly != residentialOnly {
-				test.Errorf("%s: the new proxy is %+v", owner, wanted)
-			}
-			owners[owner] = wanted.Note
-			record := api.ProxyRecord{ClientID: owner, Note: wanted.Note}
-			records = append(records, record)
-			converted, err := proxy.FromRecord(record)
-			if err != nil || converted.ResidentialOnly != residentialOnly || converted.Location == "" {
-				test.Errorf("%s is listed as %+v, %v", owner, converted, err)
+	purposes := map[string]proxy.Purpose{
+		"fetch": proxy.ForFetch, "mux": proxy.ForMux(1), "second mux": proxy.ForMux(2), "twenty-second mux": proxy.ForMux(22),
+	}
+	records := []api.ProxyRecord{{ClientID: "ordinary", Note: proxy.NoteFor(nil, false)}, {ClientID: "ordinary", Note: proxy.NoteFor(nil, true)}}
+	forEach := func(check func(owner string, purpose proxy.Purpose, place *api.Location, residentialOnly bool)) {
+		for purposeName, purpose := range purposes {
+			for placeName, place := range places {
+				for _, residentialOnly := range []bool{false, true} {
+					check(fmt.Sprintf("%s, %s, residential=%v", purposeName, placeName, residentialOnly), purpose, place, residentialOnly)
+				}
 			}
 		}
 	}
-	for name, place := range places {
-		for _, residentialOnly := range []bool{false, true} {
-			owner := fmt.Sprintf("%s, residential=%v", name, residentialOnly)
-			if found, _ := proxy.FindForFetch(records, place, residentialOnly); found.ClientID != owner {
-				test.Errorf("%s got the proxy of %q, stored as %q", owner, found.ClientID, owners[owner])
+	forEach(func(owner string, purpose proxy.Purpose, place *api.Location, residentialOnly bool) {
+		if found := proxy.FindKept(records, purpose, place, residentialOnly); len(found) > 0 {
+			test.Errorf("%s would use the proxies of others: %+v", owner, found)
+		}
+		wanted := proxy.NewKept(purpose, place, residentialOnly, nil)
+		if len(wanted.Note) > api.MaximumProxyNoteLength {
+			test.Errorf("note %q has %d bytes, over the limit of %d", wanted.Note, len(wanted.Note), api.MaximumProxyNoteLength)
+		}
+		if wanted.Location != place || wanted.ResidentialOnly != residentialOnly {
+			test.Errorf("%s: the new proxy is %+v", owner, wanted)
+		}
+		record := api.ProxyRecord{ClientID: owner, Note: wanted.Note}
+		records = append(records, record)
+		converted, err := proxy.FromRecord(record)
+		if err != nil || converted.ResidentialOnly != residentialOnly || converted.Location == "" {
+			test.Errorf("%s is listed as %+v, %v", owner, converted, err)
+		}
+	})
+	forEach(func(owner string, purpose proxy.Purpose, place *api.Location, residentialOnly bool) {
+		if found := proxy.FindKept(records, purpose, place, residentialOnly); len(found) != 1 || found[0].ClientID != owner {
+			test.Errorf("%s found %+v", owner, found)
+		}
+	})
+	for purposeName, purpose := range purposes {
+		for _, record := range records {
+			if belongs := strings.HasPrefix(record.ClientID, purposeName+", "); purpose.Fits(record) != belongs {
+				test.Errorf("%s fits the proxy of %q = %v", purposeName, record.ClientID, !belongs)
 			}
 		}
-	}
-	ordinary := []api.ProxyRecord{{Note: proxy.NoteFor(nil, false)}, {Note: proxy.NoteFor(nil, true)}}
-	if found, isFound := proxy.FindForFetch(ordinary, nil, false); isFound {
-		test.Errorf("a fetch would use %+v, which the user made for something else", found)
 	}
 }
 
-func TestFetchUsesTheOldestProxy(test *testing.T) {
+func TestNamesOfKeptProxies(test *testing.T) {
+	germany := &api.Location{ID: "1", Type: api.LocationTypeCountry, Name: "Germany", Country: "Germany"}
+	existing := []proxy.Proxy{{Name: "ur-mux-germany"}}
+	for want, name := range map[string]string{
+		"ur-fetch-germany":                    proxy.NewKept(proxy.ForFetch, germany, false, existing).Name,
+		"ur-fetch-best-available-residential": proxy.NewKept(proxy.ForFetch, nil, true, existing).Name,
+		"ur-mux-germany-2":                    proxy.NewKept(proxy.ForMux(1), germany, false, existing).Name,
+		"ur-mux-3-germany":                    proxy.NewKept(proxy.ForMux(3), germany, false, existing).Name,
+	} {
+		if name != want {
+			test.Errorf("the name is %q, want %q", name, want)
+		}
+	}
+}
+
+func TestNamesOfPlacesWithLongNames(test *testing.T) {
+	place := &api.Location{ID: "1", Type: api.LocationTypeCity, Name: strings.Repeat("abc ", 100)}
+	existing := []proxy.Proxy{{Name: proxy.NewKept(proxy.ForMux(22), place, true, nil).Name}}
+	for _, name := range []string{
+		proxy.NewKept(proxy.ForMux(22), place, true, existing).Name, proxy.DefaultName(place, existing),
+	} {
+		if len(name) > api.MaximumProxyNameLength || !strings.Contains(name, "abc-abc") || strings.Contains(name, "--") {
+			test.Errorf("the name is %q", name)
+		}
+	}
+}
+
+func TestTheOldestKeptProxyComesFirst(test *testing.T) {
 	now := time.Now()
-	note := proxy.NewForFetch(nil, false, nil).Note
-	found, _ := proxy.FindForFetch([]api.ProxyRecord{
+	note := proxy.NewKept(proxy.ForFetch, nil, false, nil).Note
+	found := proxy.FindKept([]api.ProxyRecord{
 		{ClientID: "new", Note: note, CreateTime: now},
 		{ClientID: "old", Note: note, CreateTime: now.Add(-time.Hour)},
 		{ClientID: "other", Note: "someone", CreateTime: now.Add(-2 * time.Hour)},
-	}, nil, false)
-	if found.ClientID != "old" {
-		test.Errorf("found %q, want the older proxy", found.ClientID)
+	}, proxy.ForFetch, nil, false)
+	if len(found) != 2 || found[0].ClientID != "old" {
+		test.Errorf("found %+v, want the older proxy first", found)
 	}
 }
 

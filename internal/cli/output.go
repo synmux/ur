@@ -19,13 +19,7 @@ var headingStyle = lipgloss.NewStyle().Bold(true)
 
 // writeTable prints rows in columns under their headings.
 func writeTable(output io.Writer, headings []string, rows [][]string) error {
-	widths := make([]int, len(headings))
-	for column, heading := range headings {
-		widths[column] = lipgloss.Width(heading)
-		for _, row := range rows {
-			widths[column] = max(widths[column], lipgloss.Width(row[column]))
-		}
-	}
+	widths := columnWidths(headings, rows)
 	if _, err := lipgloss.Fprintln(output, headingStyle.Render(alignRow(headings, widths))); err != nil {
 		return fmt.Errorf("couldn't print the table: %w", err)
 	}
@@ -35,6 +29,18 @@ func writeTable(output io.Writer, headings []string, rows [][]string) error {
 		}
 	}
 	return nil
+}
+
+// columnWidths returns how wide each column must be to hold its cells.
+func columnWidths(headings []string, rows [][]string) []int {
+	widths := make([]int, len(headings))
+	for column, heading := range headings {
+		widths[column] = lipgloss.Width(heading)
+		for _, row := range rows {
+			widths[column] = max(widths[column], lipgloss.Width(row[column]))
+		}
+	}
+	return widths
 }
 
 func alignRow(cells []string, widths []int) string {
@@ -86,4 +92,14 @@ func formatDate(moment time.Time) string {
 		return "unknown"
 	}
 	return moment.Local().Format("2 Jan 2006")
+}
+
+// formatTime shows when something happened, with the date unless that is a given
+// day.
+func formatTime(moment, day time.Time) string {
+	moment = moment.Local()
+	if formatDate(moment) == formatDate(day) {
+		return moment.Format(time.TimeOnly)
+	}
+	return moment.Format("2 Jan " + time.TimeOnly)
 }

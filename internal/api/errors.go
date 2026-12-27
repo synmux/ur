@@ -16,6 +16,9 @@ var ErrSignInRejected = errors.New("URnetwork didn't accept your sign-in")
 // message is written for people.
 type RefusalError struct {
 	Message string
+	// RetryAfter is how long to wait before trying again. It is zero when
+	// waiting wouldn't help, or when URnetwork doesn't say.
+	RetryAfter time.Duration
 }
 
 func (refusal *RefusalError) Error() string { return refusal.Message }

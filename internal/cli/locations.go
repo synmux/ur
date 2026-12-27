@@ -16,8 +16,13 @@ import (
 	"github.com/synmux/ur/internal/text"
 )
 
-// longestShortlist is how many near misses to offer in a picker.
-const longestShortlist = 10
+const (
+	// longestShortlist is how many near misses to offer in a picker.
+	longestShortlist = 10
+	// Hosted proxies get the United States when no place is asked for. That is
+	// URnetwork's choice, so it could change.
+	usualBestAvailable = "usually the United States"
+)
 
 type locationOutput struct {
 	ID          string           `json:"id"`
@@ -128,6 +133,22 @@ func (app *App) chooseLocation(ctx context.Context, finder location.Finder, quer
 			fmt.Sprintf("URnetwork has nowhere called %q right now.", text.Printable(query)), shortlist)
 	}
 	return nil, err
+}
+
+// placeLabel names a place that chooseLocation found.
+func placeLabel(place *api.Location) string {
+	if place == nil {
+		return location.BestAvailable
+	}
+	return location.Label(*place)
+}
+
+// describePlace names a place, and says where the best available usually is.
+func describePlace(place *api.Location) string {
+	if place == nil {
+		return location.BestAvailable + ", " + usualBestAvailable
+	}
+	return location.Label(*place)
 }
 
 func (app *App) pickCountry(ctx context.Context, finder location.Finder) (*api.Location, error) {
