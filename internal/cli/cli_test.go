@@ -508,6 +508,43 @@ func TestProxyJSON(test *testing.T) {
 	}
 }
 
+func TestResidentialOnlyIsShownWhereverAProxyIs(test *testing.T) {
+	fixture := newSignedInFixture(test)
+	fixture.mustRun("proxy", "create", "germany")
+	created, stderr := fixture.mustRun("proxy", "create", "germany", "--residential", "--json")
+	if want := "Created \"germany-2\". Location: Germany, residential only.\n"; stderr != want {
+		test.Errorf("stderr = %q, want %q", stderr, want)
+	}
+	if !strings.Contains(created, `"residential_only": true`) {
+		test.Errorf("create as JSON = %s, want that it is residential only", created)
+	}
+	var classes []bool
+	for _, request := range fixture.server.Requests(apitest.PathCreateProxy) {
+		classes = append(classes, strings.Contains(request.Body, `"exit_class":"residential"`))
+	}
+	if want := []bool{false, true}; !slices.Equal(classes, want) {
+		test.Errorf("asked URnetwork for residential exits: %v, want %v", classes, want)
+	}
+
+	listed, _ := fixture.mustRun("proxy", "list")
+	for _, want := range []string{"germany    Germany                    ", "germany-2  Germany, residential only  "} {
+		if !strings.Contains(listed, want) {
+			test.Errorf("list lacks %q:\n%s", want, listed)
+		}
+	}
+	listed, _ = fixture.mustRun("proxy", "list", "--json")
+	if count := strings.Count(listed, "residential_only"); count != 1 {
+		test.Errorf("list as JSON marks %d proxies as residential only, want 1:\n%s", count, listed)
+	}
+
+	fixture.app.Interactive = true
+	fixture.prompter.pick = "germany-2 (Germany, residential only)"
+	fixture.mustRun("proxy", "url")
+	if want := "|germany-2 (Germany, residential only)"; !strings.HasSuffix(fixture.prompter.asked[0], want) {
+		test.Errorf("asked %q, want a choice of %q", fixture.prompter.asked[0], want)
+	}
+}
+
 func TestCreateProblems(test *testing.T) {
 	fixture := newSignedInFixture(test)
 	fixture.server.AddProxy("Taken", "", time.Now())

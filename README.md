@@ -31,13 +31,13 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 
 ## Use
 
-| Command                   | What it does                                                  |
-| ------------------------- | ------------------------------------------------------------- |
-| `ur locations [search]`   | Lists countries, or searches for a country, region or city    |
-| `ur proxy create [place]` | Makes a proxy and prints its URLs. `--name` chooses its name  |
-| `ur proxy list`           | Lists your proxies                                            |
-| `ur proxy url [name]`     | Prints a proxy's URLs, or only one with `--http` or `--socks` |
-| `ur proxy remove [name]…` | Removes proxies for good, after asking. `--yes` doesn't ask   |
+| Command                   | What it does                                                                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ur locations [search]`   | Lists countries, or searches for a country, region or city                                                                                      |
+| `ur proxy create [place]` | Makes a proxy and prints its URLs. `--name` chooses its name, and `--residential` limits it to [home and mobile connections](#residential-only) |
+| `ur proxy list`           | Lists your proxies                                                                                                                              |
+| `ur proxy url [name]`     | Prints a proxy's URLs, or only one with `--http` or `--socks`                                                                                   |
+| `ur proxy remove [name]…` | Removes proxies for good, after asking. `--yes` doesn't ask                                                                                     |
 
 Leave out a place or a name and `ur` lets you pick from a list.
 
@@ -50,6 +50,21 @@ A place can be a country, a country code, a region or a city: `germany`, `de`, `
 Add the surroundings when several places share a name, as in `"georgia, us"`. When a state and a city in it share a name, `ur` takes the state, so `new york` is the state and `"new york, new york"` is the city.
 
 URnetwork doesn't report where a proxy is, so `ur` stores the place with each proxy that it makes. Proxies that you made elsewhere are listed with an unknown location, unless they have an exit of their own.
+
+### Residential only
+
+Some websites treat visitors from a data centre with suspicion. A residential-only proxy comes out only through connections that URnetwork classes as home broadband or mobile:
+
+```bash
+ur proxy create japan --residential
+```
+
+- You need a UR Pro plan.
+- It is decided when you make the proxy. To change your mind, remove the proxy and make another.
+- If the place has no such connection at the moment, no proxy is made. If it runs out of them later, the proxy stops working until there is one again, because it never falls back to another kind.
+- The proxy spreads its traffic over several connections, so your IP address can still change.
+
+`ur proxy list` marks these proxies as residential only. It can't tell for a proxy that you made elsewhere, unless that proxy has an exit of its own. With `--json`, a marked proxy has `"residential_only": true`, and the others don't have the field.
 
 ### URLs
 

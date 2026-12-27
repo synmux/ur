@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	// URnetwork doesn't say where an existing proxy comes out, so ur writes the
-	// place into the free text that URnetwork stores with the proxy. The prefix
-	// tells that text apart from what other apps write there.
-	specPrefix = "ur: "
+	// URnetwork doesn't say where an existing proxy comes out, or whether it is
+	// residential only, so ur writes both into the free text that URnetwork
+	// stores with the proxy. The prefix tells that text apart from what other
+	// apps write there.
+	specPrefix            = "ur: "
+	residentialSpecPrefix = "ur residential: "
 	// socksPassword is what ur.io puts in SOCKS URLs. URnetwork reads only the
 	// user name, but many programs refuse an empty SOCKS password.
 	socksPassword     = "x"
@@ -33,7 +35,10 @@ type Proxy struct {
 	Name string
 	// Location is empty when the proxy was made without ur.
 	Location string
-	Created  time.Time
+	// ResidentialOnly is false when ur can't tell, as for most proxies that
+	// were made without it.
+	ResidentialOnly bool
+	Created         time.Time
 	// HTTPURL and SOCKSURL include the token that gives access to the proxy, so
 	// they are as secret as a password. SOCKSURL is empty when the account's
 	// plan doesn't include SOCKS.
@@ -43,11 +48,13 @@ type Proxy struct {
 
 // FromRecord converts what the API returns.
 func FromRecord(record api.ProxyRecord) (Proxy, error) {
+	place, residentialOnly := recordedChoices(record)
 	converted := Proxy{
-		ID:       record.ClientID,
-		Name:     cmp.Or(text.Printable(record.DeviceName), text.Printable(record.Description)),
-		Location: recordedLocation(record),
-		Created:  record.CreateTime,
+		ID:              record.ClientID,
+		Name:            cmp.Or(text.Printable(record.DeviceName), text.Printable(record.Description)),
+		Location:        place,
+		ResidentialOnly: residentialOnly,
+		Created:         record.CreateTime,
 	}
 	if record.Access == nil {
 		return converted, nil
@@ -99,25 +106,34 @@ func withToken(address, token, password string) (string, error) {
 	return parsedAddress.String(), nil
 }
 
-// SpecFor returns the text to store with a new proxy so that its place can be
-// shown later.
-func SpecFor(place *api.Location) string {
+// SpecFor returns the text to store with a new proxy, so that ur can show its
+// place and whether it is residential only later.
+func SpecFor(place *api.Location, residentialOnly bool) string {
+	prefix := specPrefix
+	if residentialOnly {
+		prefix = residentialSpecPrefix
+	}
 	label := location.BestAvailable
 	if place != nil {
 		label = location.Label(*place)
-		if len([]rune(specPrefix+label)) > api.MaximumProxySpecLength && place.Country != "" {
+		if len([]rune(prefix+label)) > api.MaximumProxySpecLength && place.Country != "" {
 			label = text.Printable(place.Name) + ", " + text.Printable(place.Country)
 		}
 	}
-	return text.Truncate(specPrefix+label, api.MaximumProxySpecLength)
+	return text.Truncate(prefix+label, api.MaximumProxySpecLength)
 }
 
-func recordedLocation(record api.ProxyRecord) string {
+// recordedChoices returns where a proxy comes out and whether it is residential
+// only, as far as its record says.
+func recordedChoices(record api.ProxyRecord) (place string, residentialOnly bool) {
+	if label, found := strings.CutPrefix(record.DeviceSpec, residentialSpecPrefix); found {
+		return text.Printable(label), true
+	}
 	if label, found := strings.CutPrefix(record.DeviceSpec, specPrefix); found {
-		return text.Printable(label)
+		return text.Printable(label), false
 	}
 	if record.Exit == nil {
-		return ""
+		return "", false
 	}
 	var parts []string
 	for _, part := range []string{record.Exit.City, record.Exit.Region, strings.ToUpper(record.Exit.CountryCode)} {
@@ -125,7 +141,7 @@ func recordedLocation(record api.ProxyRecord) string {
 			parts = append(parts, part)
 		}
 	}
-	return strings.Join(parts, ", ")
+	return strings.Join(parts, ", "), record.Exit.IsResidentialOnly()
 }
 
 // DefaultName makes a name from a place that no existing proxy has: "germany",

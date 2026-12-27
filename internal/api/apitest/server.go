@@ -364,12 +364,18 @@ func (server *Server) createProxy(response http.ResponseWriter, request *http.Re
 					} `json:"connect_location_id"`
 				} `json:"location"`
 			} `json:"initial_device_state"`
+			ExitClass string `json:"exit_class"`
 		} `json:"proxy_config"`
 	}
 	decode(body, &arguments)
 	wanted := arguments.ProxyConfig.InitialDeviceState.Location.ConnectLocationID
 	if !wanted.BestAvailable && !server.hasPlace(wanted.LocationID) {
 		refuse(response, "Invalid location")
+		return
+	}
+	// The real API doesn't say afterwards that a proxy has an exit class.
+	if class := arguments.ProxyConfig.ExitClass; class != "" && class != "residential" {
+		refuse(response, `exit_class must be "residential".`)
 		return
 	}
 	// The real database rejects text that is too long, which ends as a 500.

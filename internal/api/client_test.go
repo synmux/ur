@@ -170,6 +170,29 @@ func sameJSON(test *testing.T, first, second string) bool {
 	return string(canonicalFirst) == string(canonicalSecond)
 }
 
+func TestCreateProxyResidentialOnly(test *testing.T) {
+	for residentialOnly, want := range map[bool]string{
+		true:  `{"initial_device_state":{"location":{"connect_location_id":{"best_available":true}}},"exit_class":"residential"}`,
+		false: `{"initial_device_state":{"location":{"connect_location_id":{"best_available":true}}}}`,
+	} {
+		server := apitest.NewServer(test)
+		if _, err := newClient(test, server).CreateProxy(
+			context.Background(), api.NewProxy{Name: "name", ResidentialOnly: residentialOnly},
+		); err != nil {
+			test.Fatal(err)
+		}
+		var body struct {
+			ProxyConfig json.RawMessage `json:"proxy_config"`
+		}
+		if err := json.Unmarshal([]byte(server.Requests(apitest.PathCreateProxy)[0].Body), &body); err != nil {
+			test.Fatal(err)
+		}
+		if got := string(body.ProxyConfig); !sameJSON(test, got, want) {
+			test.Errorf("residential only %v: proxy_config = %s\nwant %s", residentialOnly, got, want)
+		}
+	}
+}
+
 func TestCreateProxyRefusalIsFinal(test *testing.T) {
 	server := apitest.NewServer(test)
 	server.Refuse(apitest.PathCreateProxy, "Your plan's limit is reached.")

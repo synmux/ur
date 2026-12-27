@@ -62,16 +62,25 @@ func TestNameFallsBackToTheDescription(test *testing.T) {
 	}
 }
 
-func TestRecordedLocation(test *testing.T) {
+func TestRecordedChoices(test *testing.T) {
 	cases := map[string]struct {
-		record api.ProxyRecord
-		want   string
+		record          api.ProxyRecord
+		want            string
+		residentialOnly bool
 	}{
-		"made with ur":   {record: api.ProxyRecord{DeviceSpec: "ur: Munich, Germany"}, want: "Munich, Germany"},
+		"made with ur": {record: api.ProxyRecord{DeviceSpec: "ur: Munich, Germany"}, want: "Munich, Germany"},
+		"residential": {
+			record: api.ProxyRecord{DeviceSpec: "ur residential: Munich, Germany"},
+			want:   "Munich, Germany", residentialOnly: true,
+		},
 		"made elsewhere": {record: api.ProxyRecord{DeviceSpec: "web"}},
 		"exit of its own": {
 			record: api.ProxyRecord{DeviceSpec: "web", Exit: &api.ProxyExit{City: "Munich", CountryCode: "de"}},
 			want:   "Munich, DE",
+		},
+		"residential exit of its own": {
+			record: api.ProxyRecord{DeviceSpec: "web", Exit: &api.ProxyExit{CountryCode: "de", Class: "residential"}},
+			want:   "DE", residentialOnly: true,
 		},
 		"escape codes": {record: api.ProxyRecord{DeviceSpec: "ur: \x1b[2JMunich"}, want: "[2JMunich"},
 	}
@@ -81,6 +90,9 @@ func TestRecordedLocation(test *testing.T) {
 			if err != nil || converted.Location != testCase.want {
 				test.Errorf("location = %q, %v, want %q", converted.Location, err, testCase.want)
 			}
+			if converted.ResidentialOnly != testCase.residentialOnly {
+				test.Errorf("residential only = %v, want %v", converted.ResidentialOnly, testCase.residentialOnly)
+			}
 		})
 	}
 }
@@ -88,10 +100,12 @@ func TestRecordedLocation(test *testing.T) {
 func TestSpecForFitsAndSurvives(test *testing.T) {
 	long := strings.Repeat("é", 40)
 	cases := map[string]struct {
-		place *api.Location
-		want  string
+		place           *api.Location
+		residentialOnly bool
+		want            string
 	}{
-		"best available": {want: "Best available"},
+		"best available":             {want: "Best available"},
+		"best available residential": {residentialOnly: true, want: "Best available"},
 		"city": {
 			place: &api.Location{Type: api.LocationTypeCity, Name: "Munich", Region: "Bavaria", Country: "Germany"},
 			want:  "Munich, Bavaria, Germany",
@@ -104,16 +118,24 @@ func TestSpecForFitsAndSurvives(test *testing.T) {
 			place: &api.Location{Type: api.LocationTypeCity, Name: long, Region: long, Country: long},
 			want:  long + ", " + strings.Repeat("é", 17) + "…",
 		},
+		"long everything residential": {
+			place:           &api.Location{Type: api.LocationTypeCity, Name: long, Region: long, Country: long},
+			residentialOnly: true,
+			want:            long + ", " + strings.Repeat("é", 5) + "…",
+		},
 	}
 	for name, testCase := range cases {
 		test.Run(name, func(test *testing.T) {
-			spec := proxy.SpecFor(testCase.place)
+			spec := proxy.SpecFor(testCase.place, testCase.residentialOnly)
 			if length := len([]rune(spec)); length > api.MaximumProxySpecLength {
 				test.Errorf("spec has %d characters, over the limit of %d", length, api.MaximumProxySpecLength)
 			}
 			converted, err := proxy.FromRecord(api.ProxyRecord{DeviceSpec: spec})
 			if err != nil || converted.Location != testCase.want {
 				test.Errorf("location = %q, %v, want %q", converted.Location, err, testCase.want)
+			}
+			if converted.ResidentialOnly != testCase.residentialOnly {
+				test.Errorf("residential only = %v, want %v", converted.ResidentialOnly, testCase.residentialOnly)
 			}
 		})
 	}
