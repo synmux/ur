@@ -80,8 +80,8 @@ func TestFetchKeepsAProxyForEachPlaceAndKind(test *testing.T) {
 			proxies := fixture.server.Proxies()
 			index := slices.IndexFunc(proxies, func(record api.ProxyRecord) bool { return record.DeviceName == wanted.name })
 			tunnels := network.Tunnels()
-			if used := tunnels[len(tunnels)-1].Proxy; index < 0 || !strings.HasPrefix(used, strings.ToLower(proxies[index].Access.Token)) {
-				test.Errorf("%q used the proxy %q, want %q of %q", wanted.arguments, used, wanted.name, fixture.proxyNames())
+			if used := tunnels[len(tunnels)-1]; index < 0 || !isThrough(used, proxies[index]) {
+				test.Errorf("%q used the proxy %+v, want %q of %q", wanted.arguments, used, wanted.name, fixture.proxyNames())
 			}
 		}
 	}
@@ -419,9 +419,9 @@ func TestFetchNeverShowsTheProxysToken(test *testing.T) {
 	fixture, network := newFetchFixture(test)
 	fixture.mustRun("fetch", "site.example")
 	token := fixture.server.Proxies()[0].Access.Token
-	network.FailDial(errors.New("lookup " + strings.ToLower(token) + ".connect.proxy.example: no route"))
+	network.FailDial(errors.New("lookup connect.proxy.example for " + token + ": no route"))
 	_, stderr, exitCode := fixture.run("fetch", "site.example")
-	if exitCode != 1 || !strings.HasSuffix(stderr, "Error: Couldn't connect to the proxy: lookup the proxy: no route.\n") {
+	if exitCode != 1 || !strings.HasSuffix(stderr, "Error: Couldn't connect to the proxy: lookup the proxy for the proxy: no route.\n") {
 		test.Errorf("exit %d, stderr = %q", exitCode, stderr)
 	}
 }

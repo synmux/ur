@@ -252,10 +252,10 @@ func (session *muxSession) use(index int, ready proxy.Proxy) error {
 
 func (session *muxSession) dialer(through proxy.Proxy) (tunnel.Dialer, error) {
 	switch {
-	case session.useHTTP && through.HTTPURL == "":
+	case session.useHTTP && through.PrivateHTTPURL == "":
 		return nil, missingURLError(through, session.kind())
 	case session.useHTTP:
-		return tunnel.NewHTTPS(through.HTTPURL, session.app.TunnelOptions...)
+		return tunnel.NewHTTPS(through.PrivateHTTPURL, session.app.TunnelOptions...)
 	case through.SOCKSURL == "":
 		return nil, errors.New("your plan doesn't include SOCKS. Use `ur mux --http`, which works with every plan")
 	}

@@ -76,6 +76,10 @@ type Proxy struct {
 	// plan doesn't include SOCKS.
 	HTTPURL  string
 	SOCKSURL string
+	// PrivateHTTPURL is for ur's own connections. It leads to the same proxy as
+	// HTTPURL, but has the token as the user name and never in the host name, which
+	// the user's own network can see. Many programs can't use such a URL.
+	PrivateHTTPURL string
 }
 
 // FromRecord converts what the API returns.
@@ -92,10 +96,13 @@ func FromRecord(record api.ProxyRecord) (Proxy, error) {
 		return converted, nil
 	}
 	var err error
-	if converted.HTTPURL, err = withToken(record.Access.HTTPSURL, record.Access.Token, ""); err != nil {
+	if converted.HTTPURL, err = withToken(record.Access.HTTPSURL, record.Access.Token, "", tokenAnywhere); err != nil {
 		return Proxy{}, fmt.Errorf("couldn't read the HTTP address of proxy %s: %w", record.ClientID, err)
 	}
-	if converted.SOCKSURL, err = withToken(record.Access.SOCKSURL, record.Access.Token, socksPassword); err != nil {
+	if converted.PrivateHTTPURL, err = withToken(record.Access.HTTPSURL, record.Access.Token, "", tokenAsUserName); err != nil {
+		return Proxy{}, fmt.Errorf("couldn't read the HTTP address of proxy %s: %w", record.ClientID, err)
+	}
+	if converted.SOCKSURL, err = withToken(record.Access.SOCKSURL, record.Access.Token, socksPassword, tokenAsUserName); err != nil {
 		return Proxy{}, fmt.Errorf("couldn't read the SOCKS address of proxy %s: %w", record.ClientID, err)
 	}
 	return converted, nil
@@ -117,9 +124,19 @@ func FromRecords(records []api.ProxyRecord) ([]Proxy, error) {
 	return proxies, nil
 }
 
+// tokenPlace says where the token can be in the URL of a proxy.
+type tokenPlace int
+
+const (
+	// tokenAnywhere leaves it in the host name if it is there.
+	tokenAnywhere tokenPlace = iota
+	tokenAsUserName
+)
+
 // withToken adds the access token to a proxy address that lacks it. An HTTPS
 // address usually has the token as the first part of its host name already.
-func withToken(address, token, password string) (string, error) {
+// URnetwork takes it from either place, however the proxy was made.
+func withToken(address, token, password string, wanted tokenPlace) (string, error) {
 	if address == "" {
 		return "", nil
 	}
@@ -128,11 +145,14 @@ func withToken(address, token, password string) (string, error) {
 		// The error of url.Parse would repeat the address, which is a secret.
 		return "", fmt.Errorf("URnetwork sent an address that isn't a URL")
 	}
-	if strings.HasPrefix(strings.ToLower(parsedAddress.Host), strings.ToLower(token)+".") {
-		return address, nil
-	}
 	if token == "" {
 		return "", fmt.Errorf("URnetwork sent no access token")
+	}
+	if start, rest, _ := strings.Cut(parsedAddress.Host, "."); strings.EqualFold(start, token) {
+		if wanted == tokenAnywhere {
+			return address, nil
+		}
+		parsedAddress.Host = rest
 	}
 	parsedAddress.User = url.UserPassword(token, password)
 	return parsedAddress.String(), nil
