@@ -197,6 +197,7 @@ Shed    limited by URnetwork  256.00 MiB     12.5 h            1 time
 - Earnings are settled once a week, on a Friday, for the data of the week that ended on the Sunday before. Nobody can say earlier what the data of this week will earn, because it depends on what everybody else shared.
 - You collect what is ready to claim in URnetwork's own app. What is confirming can be claimed later. These amounts are those of the wallets that are connected now. They include what other accounts earned with the same wallet, and leave out a wallet that you used before, so they don't have to match the weeks.
 - The data of this week is about three hours behind, and that of each device one or two hours.
+- Devices with the same name have the start of their ID after it.
 - Offered is how often URnetwork suggested the device to somebody who was looking for a connection. Not everybody who gets the suggestion uses it.
 - A device that has both IPv4 and IPv6 has two connections to URnetwork, which counts the time of both. So for such a device, the connected time is the most that it can have been, up to 24 hours.
 - A device that is limited by URnetwork didn't pass one of its checks. It never says which one. If the device is still offered to people, the usual reason is that URnetwork doesn't recognise its internet address, or one of them, as a home connection. It can still share and earn, but URnetwork prefers other devices for people who ask for the best connections.

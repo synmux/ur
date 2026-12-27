@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/earnings"
-	"github.com/synmux/ur/internal/text"
 )
 
 const (
@@ -269,9 +267,10 @@ func (app *App) printDevices(devices earnings.Devices) error {
 	if err := app.printEarningsText("\n"); err != nil {
 		return err
 	}
+	names := deviceNames(devices.List)
 	shown := devices.List[:min(len(devices.List), mostDevicesShown)]
 	rows := make([][]string, 0, len(shown))
-	for _, device := range shown {
+	for position, device := range shown {
 		shared, connected, offers := unknownAmount, unknownAmount, unknownAmount
 		if device.Day != nil {
 			shared, connected = formatBytes(device.Day.SharedBytes), fmt.Sprintf("%.1f h", device.Day.ConnectedTime.Hours())
@@ -279,9 +278,7 @@ func (app *App) printDevices(devices earnings.Devices) error {
 		if device.Status != nil {
 			offers = countOf(int(device.Status.Offers), "time")
 		}
-		rows = append(rows, []string{
-			cmp.Or(text.Printable(device.Name), text.Printable(device.ClientID)), describeSharing(device), shared, connected, offers,
-		})
+		rows = append(rows, []string{names[position], describeSharing(device), shared, connected, offers})
 	}
 	headings := []string{"DEVICE", "STATUS", "SHARED (24 H)", "CONNECTED (24 H)", "OFFERED (1 H)"}
 	if err := writeTable(app.Stdout, headings, rows); err != nil {
