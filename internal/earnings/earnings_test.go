@@ -121,7 +121,7 @@ func TestWeeks(test *testing.T) {
 func TestReadWalletsCountsEachWalletOnce(test *testing.T) {
 	server, client := newClient(test)
 	server.SetAnswer(apitest.PathWallets, `{"wallets": [
-		{"coldkey_ss58": "5One"}, {"coldkey_ss58": "5One", "client_id": "a", "consent_scope": "provider"},
+		{"coldkey_ss58": "5One"}, {"coldkey_ss58": "5One", "client_id": "a", "consent_scope": "provider", "through_epoch": 9},
 		{"coldkey_ss58": "5Two", "client_id": "b"}, {"coldkey_ss58": ""}
 	]}`)
 	server.SetAnswer(apitest.PathLedger+"?coldkey=5One&partial=true",
@@ -132,7 +132,7 @@ func TestReadWalletsCountsEachWalletOnce(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	want := earnings.Wallets{WalletBalance: api.WalletBalance{Claimed: 11, Claimable: 23, Confirming: 5}, ArePaid: true}
+	want := earnings.Wallets{WalletBalance: api.WalletBalance{Claimed: 11, Claimable: 23, Confirming: 5}, PaidThrough: 9}
 	if wallets != want {
 		test.Errorf("got %+v, want %+v", wallets, want)
 	}
@@ -148,6 +148,41 @@ func TestReadWalletsThatAreNotPaid(test *testing.T) {
 	server.SetAnswer(apitest.PathLedger, `{"accounts":[],"unavailable_pools":[]}`)
 	if wallets, err := earnings.ReadWallets(context.Background(), client); err != nil || wallets != (earnings.Wallets{}) {
 		test.Errorf("a wallet that isn't for earnings gives %+v and %v", wallets, err)
+	}
+}
+
+func TestArePaidIn(test *testing.T) {
+	server, client := newClient(test)
+	server.SetAnswer(apitest.PathLedger, `{"accounts":[],"unavailable_pools":[]}`)
+	for connected, want := range map[string]map[int64]bool{
+		``: {0: false, 5: false},
+		`{"coldkey_ss58":"5One","through_epoch":9}`: {0: false, 5: false},
+		`{"coldkey_ss58":"5One","consent_scope":"network","from_epoch":3,"through_epoch":9}`: {
+			0: true, 2: true, 9: true, 10: false,
+		},
+		`{"coldkey_ss58":"5One","consent_scope":"network","through_epoch":9},
+			{"coldkey_ss58":"5One","consent_scope":"provider","through_epoch":4}`: {9: true, 10: false},
+		`{"coldkey_ss58":"5One","consent_scope":"hotkey"}`: {0: true, 1000: true},
+	} {
+		server.SetAnswer(apitest.PathWallets, `{"wallets":[`+connected+`]}`)
+		wallets, err := earnings.ReadWallets(context.Background(), client)
+		if err != nil {
+			test.Fatal(err)
+		}
+		for epoch, isPaid := range want {
+			if wallets.ArePaidIn(epoch) != isPaid {
+				test.Errorf("with the wallets [%s], ArePaidIn(%d) = %t, want %t", connected, epoch, !isPaid, isPaid)
+			}
+		}
+	}
+}
+
+func TestCurrentEpoch(test *testing.T) {
+	open, block := &api.OpenEpoch{Number: 12}, &api.OpenBlock{Epoch: 13}
+	for want, epochs := range map[int64]api.Epochs{0: {}, 12: {Open: open}, 13: {Open: open, Block: block}} {
+		if got := earnings.CurrentEpoch(epochs); got != want {
+			test.Errorf("CurrentEpoch = %d, want %d", got, want)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -125,10 +126,22 @@ type Wallet struct {
 	// Scope says what the wallet's owner agreed that it is paid for. Without
 	// that, URnetwork doesn't pay it.
 	Scope string `json:"consent_scope"`
+	// ThroughEpoch is the last epoch that the owner agreed to. It is 0 when
+	// URnetwork doesn't say. An agreement that has run out stays in the list.
+	ThroughEpoch int64 `json:"through_epoch"`
 }
 
-// IsPaid reports whether URnetwork pays earnings to the wallet.
-func (wallet Wallet) IsPaid() bool { return wallet.Scope != "" }
+// PaidThrough returns the last epoch that URnetwork pays the wallet for. It is 0
+// for a wallet that is never paid.
+func (wallet Wallet) PaidThrough() int64 {
+	switch {
+	case wallet.Scope == "":
+		return 0
+	case wallet.ThroughEpoch == 0:
+		return math.MaxInt64
+	}
+	return wallet.ThroughEpoch
+}
 
 // Wallets returns every wallet of the account. The same address can be there
 // more than once.

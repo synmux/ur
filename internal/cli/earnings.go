@@ -116,14 +116,15 @@ func (app *App) showEarnings(ctx context.Context, limit int, asJSON bool) error 
 		return err
 	}
 	weeks, wallets := earnings.Weeks(epochs), waitForWallets()
+	arePaid := wallets.answer.ArePaidIn(earnings.CurrentEpoch(epochs))
 	if asJSON {
 		devices := waitForDevices()
 		return errors.Join(
-			writeJSON(app.Stdout, describeEarnings(weeks, wallets, devices)), missingEarnings(wallets.err, devices.err),
+			writeJSON(app.Stdout, describeEarnings(weeks, wallets, arePaid, devices)), missingEarnings(wallets.err, devices.err),
 		)
 	}
 
-	if err := app.printWeeks(weeks, wallets); err != nil {
+	if err := app.printWeeks(weeks, wallets, arePaid); err != nil {
 		return err
 	}
 	if app.StdoutIsTerminal {
@@ -135,7 +136,7 @@ func (app *App) showEarnings(ctx context.Context, limit int, asJSON bool) error 
 			return err
 		}
 	}
-	app.noteUnpaid(weeks, wallets, devices.answer)
+	app.noteUnpaid(weeks, wallets.err == nil && !arePaid, devices.answer)
 	return missingEarnings(wallets.err, devices.err)
 }
 
@@ -153,14 +154,14 @@ func missingEarnings(walletsErr, devicesErr error) error {
 
 // describeEarnings puts everything together for other programs.
 func describeEarnings(
-	weeks []earnings.Week, wallets found[earnings.Wallets], devices found[earnings.Devices],
+	weeks []earnings.Week, wallets found[earnings.Wallets], arePaid bool, devices found[earnings.Devices],
 ) earningsOutput {
 	output := earningsOutput{Weeks: []weekOutput{}}
 	if wallets.err == nil {
 		output.Claimable = wallets.answer.Claimable.Decimal()
 		output.Confirming = wallets.answer.Confirming.Decimal()
 		output.Claimed = wallets.answer.Claimed.Decimal()
-		output.WalletConnected = &wallets.answer.ArePaid
+		output.WalletConnected = &arePaid
 	}
 	for _, week := range weeks {
 		described := weekOutput{
@@ -198,20 +199,25 @@ func inUTC(moment time.Time) time.Time {
 	return moment.UTC().Truncate(time.Second)
 }
 
-// hasShared reports whether there is any sign of data in the weeks.
+// hasShared reports whether there is any sign of data in the weeks. A settled
+// week with unknown earnings is one, because URnetwork leaves out only amounts that
+// aren't zero.
 func hasShared(weeks []earnings.Week) bool {
 	return slices.ContainsFunc(weeks, func(week earnings.Week) bool {
-		return week.SharedBytes != nil && *week.SharedBytes > 0 || week.Earned != nil && *week.Earned > 0
+		if week.State == earnings.Settled && (week.Earned == nil || *week.Earned > 0) {
+			return true
+		}
+		return week.SharedBytes != nil && *week.SharedBytes > 0
 	})
 }
 
-func (app *App) printWeeks(weeks []earnings.Week, wallets found[earnings.Wallets]) error {
+func (app *App) printWeeks(weeks []earnings.Week, wallets found[earnings.Wallets], arePaid bool) error {
 	var lines strings.Builder
 	balance := wallets.answer.WalletBalance
 	switch {
 	case wallets.err != nil:
 		fmt.Fprintf(&lines, "Ready to claim  %s\n\n", unknownAmount)
-	case wallets.answer.ArePaid || balance != api.WalletBalance{}:
+	case arePaid || balance != api.WalletBalance{}:
 		fmt.Fprintf(&lines, "Ready to claim  %s\n", balance.Claimable)
 		if balance.Confirming > 0 {
 			fmt.Fprintf(&lines, "Confirming      %s\n", balance.Confirming)
@@ -321,9 +327,9 @@ func describeSharing(device earnings.Device) string {
 }
 
 // noteUnpaid says when sharing earns nothing because there is nowhere to pay it.
-func (app *App) noteUnpaid(weeks []earnings.Week, wallets found[earnings.Wallets], devices earnings.Devices) {
+func (app *App) noteUnpaid(weeks []earnings.Week, isUnpaid bool, devices earnings.Devices) {
 	switch {
-	case wallets.err == nil && !wallets.answer.ArePaid:
+	case isUnpaid:
 		if hasShared(weeks) || len(devices.List) > 0 {
 			app.note("Your account has no wallet to pay, so sharing earns nothing. Connect one in URnetwork's app.")
 		}

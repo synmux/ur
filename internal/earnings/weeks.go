@@ -73,6 +73,18 @@ func Weeks(epochs api.Epochs) []Week {
 	return weeks
 }
 
+// CurrentEpoch returns the number of the epoch that data shared now belongs to, or
+// 0 when URnetwork doesn't say.
+func CurrentEpoch(epochs api.Epochs) int64 {
+	switch {
+	case epochs.Block != nil:
+		return epochs.Block.Epoch
+	case epochs.Open != nil:
+		return epochs.Open.Number
+	}
+	return 0
+}
+
 // unlistedWeeks returns the epochs that have ended but aren't settled yet.
 // URnetwork leaves them out of its answer, so all that is known is when they
 // ended.

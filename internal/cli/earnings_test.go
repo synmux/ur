@@ -159,10 +159,17 @@ func TestEarningsWithoutAWallet(test *testing.T) {
 	if stdout, stderr := fixture.mustRun("earnings"); stdout != weekTable()+deviceTable || stderr != note {
 		test.Errorf("got:\n%s\nstderr: %s", stdout, stderr)
 	}
-	// This wallet isn't paid any more, but what it holds can still be claimed.
-	fixture.server.SetAnswer(apitest.PathWallets, `{"wallets":[{"coldkey_ss58":"5Old"}]}`)
-	if stdout, stderr := fixture.mustRun("earnings"); !strings.HasPrefix(stdout, "Ready to claim  3.0000 SN25α\n") || stderr != note {
-		test.Errorf("with a wallet that isn't paid, got:\n%s\nstderr: %s", stdout, stderr)
+	// These wallets aren't paid any more, but what they hold can still be claimed.
+	for _, wallet := range []string{
+		`{"coldkey_ss58":"5Old"}`, `{"coldkey_ss58":"5Old","consent_scope":"network","from_epoch":1,"through_epoch":12}`,
+	} {
+		fixture.server.SetAnswer(apitest.PathWallets, `{"wallets":[`+wallet+`]}`)
+		if stdout, stderr := fixture.mustRun("earnings"); !strings.HasPrefix(stdout, "Ready to claim  3.0000 SN25α\n") || stderr != note {
+			test.Errorf("with the wallet %s, got:\n%s\nstderr: %s", wallet, stdout, stderr)
+		}
+		if stdout, _ := fixture.mustRun("earnings", "--json"); !strings.Contains(stdout, `"wallet_connected": false`) {
+			test.Errorf("with the wallet %s, the JSON is:\n%s", wallet, stdout)
+		}
 	}
 }
 
@@ -211,6 +218,11 @@ func TestEarningsWithoutSharing(test *testing.T) {
 	const want = "You haven't shared any data in these weeks.\n\nNone of your devices shares its connection.\n"
 	if stdout, stderr := fixture.mustRun("earnings"); stdout != want || stderr != "" {
 		test.Errorf("got:\n%s\nstderr: %s", stdout, stderr)
+	}
+	// A share without an amount isn't nothing, even without data.
+	fixture.server.SetAnswer(apitest.PathEpochs, `{"epochs":[{"epoch":1,"end_millis":1000,"share_bps":12,"served_byte_count":0}]}`)
+	if stdout, _ := fixture.mustRun("earnings"); !strings.Contains(stdout, "  0 B          unknown\n") {
+		test.Errorf("a week with an unknown amount is hidden:\n%s", stdout)
 	}
 	fixture.server.SetAnswer(apitest.PathEpochs, `{"epochs":[]}`)
 	stdout, _ := fixture.mustRun("earnings", "--json")
