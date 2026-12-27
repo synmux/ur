@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/text/unicode/norm"
+	"golang.org/x/net/idna"
 )
 
 // mailPort is where mail servers accept mail from each other. URnetwork blocks
@@ -36,6 +36,10 @@ var localDomains = []string{
 	"localhost", "local", "internal", "home.arpa",
 	"localdomain", "localdomain4", "localdomain6", // "localhost.localdomain" is this computer on many Linux systems
 }
+
+// lookupProfile reads names as URnetwork does before it looks them up, such as
+// "printer。ｌocal" as "printer.local". So does net/http, more or less.
+var lookupProfile = idna.New(idna.MapForLookup(), idna.Transitional(true), idna.StrictDomainName(false))
 
 func parsePrefixes(texts ...string) []netip.Prefix {
 	prefixes := make([]netip.Prefix, 0, len(texts))
@@ -92,9 +96,8 @@ func CheckPort(port string) (uint16, error) {
 // a local address isn't noticed, because looking it up here would tell the
 // user's own network what they fetch.
 func CheckHost(host string) error {
-	// net/http reads "１２７.0.0.１" as 127.0.0.1. This finds most such names before
-	// ur makes a proxy, and the tunnel checks what net/http made of the rest.
-	name, _, hasZone := strings.Cut(strings.ToLower(norm.NFKC.String(host)), "%") // as in "fe80::1%en0"
+	mapped, _ := lookupProfile.ToASCII(host)     // which does what it can with a bad name
+	name, _, hasZone := strings.Cut(mapped, "%") // as in "fe80::1%en0"
 	name = strings.TrimRight(name, ".")
 	if address, err := netip.ParseAddr(name); err == nil {
 		if isLocal(address) {

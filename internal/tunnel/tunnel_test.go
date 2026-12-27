@@ -82,6 +82,8 @@ func TestAddressesThatNeverReachTheProxy(test *testing.T) {
 		dialer := newDialer(test, network, proxyURL)
 		for _, address := range []string{
 			"localhost:80", "127.0.0.1:80", "[::1]:80", "[::ffff:10.0.0.1]:80", "192.168.1.1:443", "printer.local:631", "\uff11\uff12\uff17.0.0.1:80",
+			// URnetwork reads other full stops as dots, and leaves out characters that nobody can see.
+			"a.printer\u3002local:80", "a.printer\uff61local\u3002:80", "127.0\u30020.1:80", "printer.loc\u00adal:80", "printer.lo\u200bcal:80",
 		} {
 			if _, err := dialer.DialContext(test.Context(), "tcp", address); !errors.As(err, &local) {
 				test.Errorf("%s = %v, want LocalHostError", address, err)
@@ -336,6 +338,7 @@ func TestUDPEndsWithTheProxy(test *testing.T) {
 		test.Fatal(err)
 	}
 	_ = (<-proxySide).Close()
+	_ = relay.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := relay.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
 		test.Errorf("reading after the end = %v, want net.ErrClosed", err)
 	}
