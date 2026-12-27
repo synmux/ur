@@ -112,6 +112,10 @@ func write(path string, token Token) error {
 		return fmt.Errorf("couldn't save your sign-in: %w", err)
 	}
 	defer func() { _ = file.Discard() }()
+	// An unusual umask could otherwise save a sign-in that can't be read again.
+	if err := file.Chmod(credentialsMode); err != nil {
+		return fmt.Errorf("couldn't protect your sign-in: %w", err)
+	}
 	if _, err := file.Write(append(contents, '\n')); err != nil {
 		return fmt.Errorf("couldn't save your sign-in: %w", err)
 	}

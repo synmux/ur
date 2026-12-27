@@ -1,6 +1,8 @@
 package fetch_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -73,6 +75,29 @@ func TestEverythingGoesThroughTheProxy(test *testing.T) {
 				test.Errorf("%s used the tunnels %+v, want one with the authorization %q", address, tunnels, authorization)
 			}
 		}
+	}
+}
+
+func TestCompressedFilesStayAsTheyAre(test *testing.T) {
+	var archive bytes.Buffer
+	compressor := gzip.NewWriter(&archive)
+	if _, err := compressor.Write([]byte("contents")); err != nil {
+		test.Fatal(err)
+	}
+	if err := compressor.Close(); err != nil {
+		test.Fatal(err)
+	}
+	network := fetchtest.New(test)
+	network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
+		if asked := request.Header.Get("Accept-Encoding"); asked != "" {
+			test.Errorf("the website was asked for %s", asked)
+		}
+		response.Header().Set("Content-Encoding", "gzip") // as some do for a .gz file
+		_, _ = response.Write(archive.Bytes())
+	})
+	contents, _, err := get(test.Context(), newClient(test, network, hostProxy), "https://site.example/backup.gz")
+	if err != nil || contents != archive.String() {
+		test.Errorf("the file is %q, %v, want %q", contents, err, archive.String())
 	}
 }
 
@@ -319,6 +344,8 @@ func TestParseAddress(test *testing.T) {
 		"https://[2606:4700:4700::1111]/":           "https://[2606:4700:4700::1111]/",
 		"https://münchen.example/":                  "https://m%C3%BCnchen.example/",
 		"https://example.com/?to=http://localhost/": "https://example.com/?to=http://localhost/",
+		"example.com/?to=https://example.org/":      "https://example.com/?to=https://example.org/",
+		"example.com:8080/https://example.org/":     "https://example.com:8080/https://example.org/",
 	} {
 		address, err := fetch.ParseAddress(typed)
 		if err != nil || address.String() != want {
@@ -329,6 +356,8 @@ func TestParseAddress(test *testing.T) {
 		"":                             "the address is empty",
 		"https://":                     "the address has no website in it",
 		"https:///page":                "the address has no website in it",
+		"://example.com":               "the address has no website in it",
+		"ftp://example.com/":           "ur can't fetch ftp: addresses",
 		"file:///etc/passwd":           "ur can't fetch file: addresses",
 		"mailto:someone@example.com":   "ur can't fetch mailto: addresses",
 		"javascript:alert(1)":          "ur can't fetch javascript: addresses",

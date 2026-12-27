@@ -86,9 +86,12 @@ func New(proxyURL string, options ...Option) (*Client, error) {
 			Transport: &http.Transport{
 				// Every connection goes through the tunnel, so nothing can reach
 				// a website from the user's own address.
-				DialContext:           tunnel.DialContext,
-				TLSClientConfig:       &tls.Config{RootCAs: configured.rootCAs, MinVersion: tls.VersionTLS12},
-				ForceAttemptHTTP2:     true, // which a DialContext turns off
+				DialContext:       tunnel.DialContext,
+				TLSClientConfig:   &tls.Config{RootCAs: configured.rootCAs, MinVersion: tls.VersionTLS12},
+				ForceAttemptHTTP2: true, // which a DialContext turns off
+				// Go would ask for a compressed page and unpack it. That would
+				// also unpack a .gz file that some websites label as compressed.
+				DisableCompression:    true,
 				TLSHandshakeTimeout:   handshakeTimeout,
 				ResponseHeaderTimeout: configured.longestSilence,
 			},

@@ -13,9 +13,14 @@ import (
 
 const defaultScheme = "https"
 
-// typedScheme matches the start of an address such as "mailto:someone", but not
-// the host and port of "example.com:8080".
-var typedScheme = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):(?:[^0-9]|$)`)
+var (
+	// completeAddress matches the start of an address that has a scheme. Another
+	// address can follow later, such as in "example.com/?next=https://...".
+	completeAddress = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+	// typedScheme matches the start of an address such as "mailto:someone", but
+	// not the host and port of "example.com:8080".
+	typedScheme = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*):(?:[^0-9]|$)`)
+)
 
 // localPrefixes are the addresses that mean something only inside one network
 // or one computer. URnetwork treats a connection to one as an attack on the
@@ -56,7 +61,7 @@ func ParseAddress(typed string) (*url.URL, error) {
 	if typed == "" {
 		return nil, errors.New("the address is empty")
 	}
-	if !strings.Contains(typed, "://") {
+	if !completeAddress.MatchString(typed) {
 		if scheme := typedScheme.FindStringSubmatch(typed); scheme != nil {
 			return nil, unsupportedSchemeError(scheme[1])
 		}

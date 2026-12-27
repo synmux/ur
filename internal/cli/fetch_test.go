@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/fetch"
@@ -192,6 +194,48 @@ func TestFetchToAFile(test *testing.T) {
 	}
 }
 
+func TestFetchToALinkWithoutAFile(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	folder := test.TempDir()
+	for _, name := range []string{"deep/pages", "deep/other"} {
+		if err := os.MkdirAll(filepath.Join(folder, name), 0o700); err != nil {
+			test.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"direct.html":    filepath.Join(folder, "one.html"),
+		"relative.html":  "deep/pages/two.html",
+		"chain.html":     "deep/next.html",
+		"deep/next.html": "pages/three.html",
+		"shortcut":       "deep/pages",
+		"through.html":   "shortcut/../other/four.html", // in deep, not here
+		"lost.html":      "no-such-folder/five.html",
+	} {
+		if err := os.Symlink(target, filepath.Join(folder, link)); err != nil {
+			test.Skip("links can't be made here")
+		}
+	}
+	for link, file := range map[string]string{
+		"direct.html": "one.html", "relative.html": "deep/pages/two.html", "chain.html": "deep/pages/three.html",
+		"through.html": "deep/other/four.html", "shortcut/../six.html": "deep/six.html",
+	} {
+		// filepath.Join would work out the ".." itself.
+		fixture.mustRun("fetch", "site.example", "-o", folder+"/"+link)
+		expectFile(test, filepath.Join(folder, file), "the page")
+	}
+	for _, link := range []string{"direct.html", "relative.html", "chain.html", "deep/next.html", "through.html"} {
+		if information, err := os.Lstat(filepath.Join(folder, link)); err != nil || information.Mode()&os.ModeSymlink == 0 {
+			test.Errorf("%s is %v, %v, want a link", link, information, err)
+		}
+	}
+	lost := filepath.Join(folder, "lost.html")
+	fixture.mustFail("Couldn't save to "+lost+", because its folder doesn't exist.", "fetch", "site.example", "-o", lost)
+
+	test.Chdir(folder)
+	fixture.mustRun("fetch", "site.example", "-o", "plain.html")
+	expectFile(test, filepath.Join(folder, "plain.html"), "the page")
+}
+
 func expectFile(test *testing.T, path, want string) {
 	test.Helper()
 	if contents, err := os.ReadFile(path); err != nil || string(contents) != want {
@@ -230,6 +274,24 @@ func TestFetchToADevice(test *testing.T) {
 	if information, err := os.Stat(os.DevNull); err != nil || information.Mode().IsRegular() {
 		test.Fatalf("Stat = %v, %v, so the device was replaced", information, err)
 	}
+}
+
+func TestFetchToATerminalByItsPath(test *testing.T) {
+	const path = "/dev/ptmx" // makes a terminal whenever it is opened
+	terminal, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		test.Skip("terminals can't be made here")
+	}
+	isTerminal := term.IsTerminal(int(terminal.Fd()))
+	if err := terminal.Close(); err != nil || !isTerminal {
+		test.Skip("terminals can't be made here")
+	}
+	fixture, network := newFetchFixture(test)
+	network.AddSite("picture.example", respond(http.StatusOK, "\x89PNG\r\n\x1a\n\x00\x00"))
+	if _, stderr := fixture.mustRun("fetch", "site.example", "-o", path); strings.Contains(stderr, "Saved") {
+		test.Errorf("stderr = %q", stderr)
+	}
+	fixture.mustFail("The page isn't text, so ur doesn't show it here.", "fetch", "picture.example", "-o", path)
 }
 
 func TestFetchToATerminal(test *testing.T) {

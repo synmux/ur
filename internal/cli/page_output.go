@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/term"
+
 	"github.com/synmux/ur/internal/atomicfile"
 	"github.com/synmux/ur/internal/text"
 )
@@ -21,11 +23,12 @@ const (
 	// http.DetectContentType uses no more.
 	sniffedBytes = 512
 	newFileMode  = 0o666 // which the umask then limits
+	mostLinks    = 40    // as on Linux
 )
 
 // pageOutput is where a fetched page goes.
 type pageOutput struct {
-	// path is empty for standard output.
+	// path is empty for standard output, and for a terminal.
 	path        string
 	destination io.Writer
 	// isTerminal says that a person looks at the page as it arrives.
@@ -61,7 +64,11 @@ func (app *App) openPageOutput(path string) (*pageOutput, error) {
 func openPageFile(path string) (*pageOutput, error) {
 	information, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		file, err := atomicfile.Create(path, newFileMode)
+		target, err := missingFile(path)
+		if err != nil {
+			return nil, err
+		}
+		file, err := atomicfile.Create(target, newFileMode)
 		if err != nil {
 			return nil, err
 		}
@@ -78,6 +85,11 @@ func openPageFile(path string) (*pageOutput, error) {
 	existing, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return nil, err
+	}
+	if term.IsTerminal(int(existing.Fd())) { // such as /dev/tty
+		return &pageOutput{
+			destination: existing, isTerminal: true, commit: existing.Close, discard: func() { _ = existing.Close() },
+		}, nil
 	}
 	if !information.Mode().IsRegular() {
 		// There is nothing to replace in a pipe or a device such as /dev/null.
@@ -100,6 +112,33 @@ func openPageFile(path string) (*pageOutput, error) {
 		return nil, errors.Join(err, file.Discard())
 	}
 	return newFileOutput(path, file), nil
+}
+
+// missingFile returns the file to create for a path that leads to none. The path
+// can be a link to it, which would otherwise be replaced.
+func missingFile(path string) (string, error) {
+	next := path
+	for range mostLinks {
+		// Split and "+" keep a ".." that follows a link, which filepath.Dir and
+		// filepath.Join would work out as if it were an ordinary folder.
+		folder, name := filepath.Split(next)
+		folder, err := filepath.EvalSymlinks(folder)
+		if err != nil {
+			return "", err
+		}
+		missing := filepath.Join(folder, name)
+		next, err = os.Readlink(missing)
+		if errors.Is(err, fs.ErrNotExist) {
+			return missing, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(next) {
+			next = folder + string(filepath.Separator) + next
+		}
+	}
+	return "", fmt.Errorf("couldn't save to %s, because it leads through too many links", path)
 }
 
 func newFileOutput(path string, file *atomicfile.File) *pageOutput {
