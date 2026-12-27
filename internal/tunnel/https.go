@@ -72,7 +72,7 @@ func NewHTTPS(proxyURL string, options ...Option) (*HTTPS, error) {
 
 // DialContext opens a connection to a website, given as a host and port.
 func (proxy *HTTPS) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := checkedAddress(address)
+	host, port, err := CheckAddress(address)
 	if err != nil {
 		return nil, err
 	}

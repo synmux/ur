@@ -127,9 +127,9 @@ func newUpstream(proxyURL *url.URL, defaultPort string, secrets []string, option
 	return created, nil
 }
 
-// checkedAddress returns the parts of a website's address, or what would stop a
-// connection to it.
-func checkedAddress(address string) (host string, port uint16, err error) {
+// CheckAddress returns the host and port of a website's address, or what would
+// stop a connection to it.
+func CheckAddress(address string) (host string, port uint16, err error) {
 	host, typedPort, err := net.SplitHostPort(address)
 	if err != nil {
 		return "", 0, fmt.Errorf("couldn't read the website's address: %w", err)

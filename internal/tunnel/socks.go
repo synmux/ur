@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"syscall"
 
 	"github.com/synmux/ur/internal/socks5"
 )
@@ -55,7 +56,7 @@ func NewSOCKS(proxyURL string, options ...Option) (*SOCKS, error) {
 
 // DialContext opens a connection to a website, given as a host and port.
 func (proxy *SOCKS) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := checkedAddress(address)
+	host, port, err := CheckAddress(address)
 	if err != nil {
 		return nil, err
 	}
@@ -222,6 +223,9 @@ type association struct {
 func (relay *association) Read(buffer []byte) (int, error) {
 	for {
 		length, source, err := relay.ReadFromUDPAddrPort(buffer)
+		if IsUnwantedDatagram(err) {
+			continue
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -237,13 +241,25 @@ func (relay *association) Write(datagram []byte) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("couldn't read a UDP datagram: %w", err)
 	}
-	if _, _, err := checkedAddress(address.String()); err != nil {
+	if _, _, err := CheckAddress(address.String()); err != nil {
 		return 0, err
 	}
 	if len(contents) > MaximumDatagram {
 		return 0, fmt.Errorf("a UDP datagram for %s is larger than URnetwork carries", address)
 	}
-	return relay.WriteToUDPAddrPort(datagram, relay.relay)
+	length, err := relay.WriteToUDPAddrPort(datagram, relay.relay)
+	if err != nil && !errors.Is(err, net.ErrClosed) {
+		err = &Error{message: "couldn't send a UDP datagram to the proxy", cause: err}
+	}
+	return length, err
+}
+
+// IsUnwantedDatagram reports whether an error of a UDP socket is only about an
+// earlier datagram that nobody received. Windows gives it, with this number, to
+// the next one who reads.
+func IsUnwantedDatagram(err error) bool {
+	const connectionReset = syscall.Errno(10054)
+	return errors.Is(err, connectionReset)
 }
 
 func (relay *association) RemoteAddr() net.Addr { return net.UDPAddrFromAddrPort(relay.relay) }

@@ -1,0 +1,85 @@
+package mux
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"syscall"
+	"time"
+)
+
+const (
+	highestPort = 65535
+	// longestPortCheck is how long another program has to accept a connection.
+	// On this computer that takes no time.
+	longestPortCheck = 200 * time.Millisecond
+)
+
+// loopbackHosts are the addresses that programs try for "localhost". Only this
+// computer can reach them.
+var loopbackHosts = []string{"127.0.0.1", "::1"}
+
+// takenErrors say that another program has a port. The numbers are those of
+// Windows, for a port that is in use and for one that is set aside.
+var takenErrors = []error{syscall.EADDRINUSE, syscall.Errno(10048), syscall.Errno(10013)}
+
+// Listen opens the first free port from the wanted one up. It returns the port,
+// and a listener for each kind of IP address that this computer has.
+func Listen(ctx context.Context, wanted int) ([]net.Listener, int, error) {
+	for port := wanted; port <= highestPort; port++ {
+		listeners, err := listenOn(ctx, port)
+		if err == nil {
+			return listeners, port, nil
+		}
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
+		if !isTaken(err) {
+			return nil, 0, fmt.Errorf("couldn't listen on port %d: %w", port, err)
+		}
+	}
+	return nil, 0, fmt.Errorf("every port from %d up is taken", wanted)
+}
+
+func isTaken(err error) bool {
+	return slices.ContainsFunc(takenErrors, func(taken error) bool { return errors.Is(err, taken) })
+}
+
+// listenOn opens one port, or fails with one of takenErrors.
+func listenOn(ctx context.Context, port int) ([]net.Listener, error) {
+	var listeners []net.Listener
+	for _, host := range loopbackHosts {
+		address := net.JoinHostPort(host, strconv.Itoa(port))
+		// macOS lets a program take 127.0.0.1 away from another one that listens
+		// on every address, so a free port isn't enough.
+		if isAnswered(ctx, address) {
+			closeAll(listeners)
+			return nil, syscall.EADDRINUSE
+		}
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", address)
+		switch {
+		case err == nil:
+			listeners = append(listeners, listener)
+		case len(listeners) > 0 && !isTaken(err):
+			// This computer has no IPv6.
+		default:
+			closeAll(listeners)
+			return nil, err
+		}
+	}
+	return listeners, nil
+}
+
+// isAnswered reports whether a program accepts connections at an address of this
+// computer.
+func isAnswered(ctx context.Context, address string) bool {
+	connection, err := (&net.Dialer{Timeout: longestPortCheck}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
+}
