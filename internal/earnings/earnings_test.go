@@ -156,7 +156,8 @@ func TestArePaidIn(test *testing.T) {
 	server.SetAnswer(apitest.PathLedger, `{"accounts":[],"unavailable_pools":[]}`)
 	for connected, want := range map[string]map[int64]bool{
 		``: {0: false, 5: false},
-		`{"coldkey_ss58":"5One","through_epoch":9}`: {0: false, 5: false},
+		`{"coldkey_ss58":"5One","through_epoch":9}`:     {0: false, 5: false},
+		`{"coldkey_ss58":"","consent_scope":"network"}`: {0: false, 5: false},
 		`{"coldkey_ss58":"5One","consent_scope":"network","from_epoch":3,"through_epoch":9}`: {
 			0: true, 2: true, 9: true, 10: false,
 		},

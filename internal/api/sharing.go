@@ -54,7 +54,7 @@ func (client *Client) SharingDays(ctx context.Context) (days []SharingDay, madeA
 		days = append(days, SharingDay{
 			ClientID:      provider.ClientID,
 			Connected:     provider.Connected,
-			ConnectedTime: time.Duration(provider.ConnectedHours * float64(time.Hour)),
+			ConnectedTime: time.Duration(math.Round(provider.ConnectedHours * float64(time.Hour))),
 			SharedBytes:   int64(math.Round(provider.SharedGiB * (1 << 30))),
 		})
 	}

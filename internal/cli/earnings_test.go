@@ -234,6 +234,13 @@ func TestEarningsWithoutSharing(test *testing.T) {
 	if stdout, _ := fixture.mustRun("earnings"); !strings.Contains(stdout, "  0 B          unknown\n") {
 		test.Errorf("a week with an unknown amount is hidden:\n%s", stdout)
 	}
+	// Epoch 2 has ended, and URnetwork's answer leaves it out until it is settled.
+	fixture.server.SetAnswer(apitest.PathEpochs, `{
+		"epochs":[{"epoch":1,"end_millis":1000,"amount_rao":"0"}], "current_epoch":{"epoch":3,"start_millis":2000,"end_millis":3000}
+	}`)
+	if stdout, _ := fixture.mustRun("earnings"); !strings.Contains(stdout, "  unknown      not settled yet\n") {
+		test.Errorf("a week with unknown data is hidden:\n%s", stdout)
+	}
 	fixture.server.SetAnswer(apitest.PathEpochs, `{"epochs":[]}`)
 	stdout, _ := fixture.mustRun("earnings", "--json")
 	if !strings.Contains(stdout, `"weeks": []`) || !strings.Contains(stdout, `"devices": []`) || strings.Contains(stdout, "as_of") {

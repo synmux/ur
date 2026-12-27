@@ -59,7 +59,7 @@ trunk check
 
 The specification is at <https://ur.io/openapi.yml>. These points are easy to get wrong:
 
-- A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, except those about an idempotency key, which are JSON with `error` and `code` strings.
+- A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, with two exceptions: those about an idempotency key are JSON with `error` and `code` strings, and those of `/sn/ledger/account` are problem details (RFC 9457) with `title` and `detail`.
 - `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
 - `/network/proxies` doesn't return a proxy's location or exit class, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` or `ur residential: <place>` as the proxy's `principal` when it creates one. URnetwork gives that no meaning, never changes it, and shows it only inside the account. It allows 256 bytes there. `description` holds 256 characters, and more than that is a 500.
 - `device_spec` can't be empty, so `ur` always sends `ur`. Don't keep anything there, because URnetwork overwrites it with `resident proxy` when a proxy is first used.

@@ -33,7 +33,7 @@ func (amount Alpha) String() string {
 	if amount > 0 && amount < alphaStep {
 		return amount.Decimal() + symbol
 	}
-	steps := (amount + alphaStep/2) / alphaStep
+	steps := amount/alphaStep + (amount%alphaStep+alphaStep/2)/alphaStep
 	return fmt.Sprintf("%d.%04d", steps/(alphaUnit/alphaStep), steps%(alphaUnit/alphaStep)) + symbol
 }
 

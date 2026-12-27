@@ -35,9 +35,12 @@ func ReadWallets(ctx context.Context, client *api.Client) (Wallets, error) {
 	var total Wallets
 	var added []string
 	for _, wallet := range connected {
+		if wallet.Address == "" {
+			continue
+		}
 		total.PaidThrough = max(total.PaidThrough, wallet.PaidThrough())
 		// One wallet is usually connected to several devices.
-		if wallet.Address == "" || slices.Contains(added, wallet.Address) {
+		if slices.Contains(added, wallet.Address) {
 			continue
 		}
 		added = append(added, wallet.Address)

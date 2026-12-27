@@ -199,15 +199,15 @@ func inUTC(moment time.Time) time.Time {
 	return moment.UTC().Truncate(time.Second)
 }
 
-// hasShared reports whether there is any sign of data in the weeks. A settled
-// week with unknown earnings is one, because URnetwork leaves out only amounts that
-// aren't zero.
-func hasShared(weeks []earnings.Week) bool {
+// mayHaveShared reports whether there can be data in the weeks. What is unknown
+// counts: URnetwork leaves out a settled amount only when it isn't zero, and says
+// nothing about a week that has ended but isn't settled.
+func mayHaveShared(weeks []earnings.Week) bool {
 	return slices.ContainsFunc(weeks, func(week earnings.Week) bool {
 		if week.State == earnings.Settled && (week.Earned == nil || *week.Earned > 0) {
 			return true
 		}
-		return week.SharedBytes != nil && *week.SharedBytes > 0
+		return week.SharedBytes == nil || *week.SharedBytes > 0
 	})
 }
 
@@ -224,7 +224,7 @@ func (app *App) printWeeks(weeks []earnings.Week, wallets found[earnings.Wallets
 		}
 		fmt.Fprintf(&lines, "Claimed before  %s\n\n", balance.Claimed)
 	}
-	if !hasShared(weeks) {
+	if !mayHaveShared(weeks) {
 		return app.printEarningsText(lines.String() + "You haven't shared any data in these weeks.\n")
 	}
 	if err := app.printEarningsText(lines.String()); err != nil {
@@ -330,7 +330,7 @@ func describeSharing(device earnings.Device) string {
 func (app *App) noteUnpaid(weeks []earnings.Week, isUnpaid bool, devices earnings.Devices) {
 	switch {
 	case isUnpaid:
-		if hasShared(weeks) || len(devices.List) > 0 {
+		if mayHaveShared(weeks) || len(devices.List) > 0 {
 			app.note("Your account has no wallet to pay, so sharing earns nothing. Connect one in URnetwork's app.")
 		}
 	case devices.UnpaidBytes > 0:
