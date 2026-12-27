@@ -18,6 +18,7 @@ import (
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/cli"
 	"github.com/synmux/ur/internal/credentials"
+	"github.com/synmux/ur/internal/settings"
 )
 
 const day = 24 * time.Hour
@@ -73,10 +74,11 @@ type fixture struct {
 // newFixture starts signed out, with nobody to answer prompts.
 func newFixture(test *testing.T) *fixture {
 	test.Helper()
+	directory := settings.NewDirectory(test.TempDir())
 	created := &fixture{
 		test:     test,
 		server:   apitest.NewServer(test),
-		store:    credentials.NewStore(test.TempDir()),
+		store:    credentials.NewStore(directory),
 		prompter: &scriptedPrompter{},
 	}
 	created.app = &cli.App{
@@ -246,7 +248,7 @@ func TestOnlySavedSignInsNeedAHomeFolder(test *testing.T) {
 	test.Setenv("HOME", "")
 	test.Setenv("XDG_CONFIG_HOME", "")
 	fixture := newFixture(test)
-	fixture.app.Store = credentials.DefaultStore()
+	fixture.app.Store = credentials.NewStore(settings.DefaultDirectory())
 	fixture.mustRun("--help")
 	fixture.mustRun("locations")
 	fixture.mustFail("Couldn't find your home folder", "proxy", "list")

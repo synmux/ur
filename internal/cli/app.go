@@ -17,6 +17,7 @@ import (
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/credentials"
 	"github.com/synmux/ur/internal/proxy"
+	"github.com/synmux/ur/internal/settings"
 	"github.com/synmux/ur/internal/text"
 )
 
@@ -64,7 +65,7 @@ func NewApp(version string) *App {
 		Interactive:      stdinIsTerminal && term.IsTerminal(int(os.Stderr.Fd())),
 		StdinIsTerminal:  stdinIsTerminal,
 		Prompter:         &terminalPrompter{input: os.Stdin, output: os.Stderr},
-		Store:            credentials.DefaultStore(),
+		Store:            credentials.NewStore(settings.DefaultDirectory()),
 		EnvironmentToken: strings.TrimSpace(os.Getenv(tokenVariable)),
 		APIURL:           apiURL,
 		Version:          version,

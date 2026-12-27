@@ -14,6 +14,7 @@ import (
 
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/credentials"
+	"github.com/synmux/ur/internal/settings"
 )
 
 func parse(test *testing.T, secret string) credentials.Token {
@@ -61,7 +62,7 @@ func TestParseTokenRejectsOtherText(test *testing.T) {
 
 func TestStoreKeepsTheSignInPrivate(test *testing.T) {
 	directory := filepath.Join(test.TempDir(), "config", "ur")
-	store := credentials.NewStore(directory)
+	store := credentials.NewStore(settings.NewDirectory(directory))
 	if _, err := store.Load(); !errors.Is(err, credentials.ErrNotSignedIn) {
 		test.Fatalf("Load before Save = %v, want ErrNotSignedIn", err)
 	}
@@ -81,7 +82,7 @@ func TestStoreKeepsTheSignInPrivate(test *testing.T) {
 	}
 	if runtime.GOOS != "windows" {
 		lock := filepath.Join(directory, "credentials.lock")
-		for path, want := range map[string]os.FileMode{store.Path(): 0o600, lock: 0o600, directory: 0o700} {
+		for path, want := range map[string]os.FileMode{filepath.Join(directory, "credentials.json"): 0o600, lock: 0o600, directory: 0o700} {
 			information, err := os.Stat(path)
 			if err != nil {
 				test.Fatal(err)
@@ -100,7 +101,7 @@ func TestStoreKeepsTheSignInPrivate(test *testing.T) {
 
 func TestReplaceWaitsForOtherChanges(test *testing.T) {
 	directory := test.TempDir()
-	store := credentials.NewStore(directory)
+	store := credentials.NewStore(settings.NewDirectory(directory))
 	old, renewed := parse(test, "urn_old"), parse(test, "urn_renewed")
 	if err := store.Save(old); err != nil {
 		test.Fatal(err)
@@ -124,7 +125,7 @@ func TestReplaceWaitsForOtherChanges(test *testing.T) {
 		test.Fatalf("Replace = %+v while another ur held the lock", early)
 	case <-time.After(50 * time.Millisecond):
 	}
-	if err := os.WriteFile(store.Path(), []byte(`{"token":"urn_newer"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "credentials.json"), []byte(`{"token":"urn_newer"}`), 0o600); err != nil {
 		test.Fatal(err)
 	}
 	if err := otherLock.Unlock(); err != nil {
@@ -140,7 +141,7 @@ func TestReplaceWaitsForOtherChanges(test *testing.T) {
 
 func TestChangesGiveUpOnAStuckLock(test *testing.T) {
 	directory := test.TempDir()
-	store := credentials.NewStore(directory)
+	store := credentials.NewStore(settings.NewDirectory(directory))
 	store.SetLockWait(20 * time.Millisecond)
 	old, other := parse(test, "urn_old"), parse(test, "urn_other")
 	if err := store.Save(old); err != nil {
@@ -167,7 +168,7 @@ func TestChangesGiveUpOnAStuckLock(test *testing.T) {
 
 func TestPrepareNoticesAFolderThatCannotBeWrittenTo(test *testing.T) {
 	directory := test.TempDir()
-	store := credentials.NewStore(directory)
+	store := credentials.NewStore(settings.NewDirectory(directory))
 	if err := store.Prepare(); err != nil {
 		test.Fatal(err)
 	}
@@ -189,7 +190,7 @@ func TestPrepareNoticesAFolderThatCannotBeWrittenTo(test *testing.T) {
 
 func TestSigningOutWithoutASignInLeavesNoFolder(test *testing.T) {
 	directory := filepath.Join(test.TempDir(), "ur")
-	if deleted, err := credentials.NewStore(directory).Delete(); deleted || err != nil {
+	if deleted, err := credentials.NewStore(settings.NewDirectory(directory)).Delete(); deleted || err != nil {
 		test.Errorf("Delete = %v, %v", deleted, err)
 	}
 	if _, err := os.Stat(directory); !errors.Is(err, fs.ErrNotExist) {
@@ -203,7 +204,7 @@ func TestStoreWithoutAHomeFolder(test *testing.T) {
 	}
 	test.Setenv("HOME", "")
 	test.Setenv("XDG_CONFIG_HOME", "")
-	store := credentials.DefaultStore()
+	store := credentials.NewStore(settings.DefaultDirectory())
 	_, loadError := store.Load()
 	_, deleteError := store.Delete()
 	for action, err := range map[string]error{
@@ -217,32 +218,14 @@ func TestStoreWithoutAHomeFolder(test *testing.T) {
 
 func TestLoadReportsDamage(test *testing.T) {
 	directory := test.TempDir()
-	store := credentials.NewStore(directory)
+	store := credentials.NewStore(settings.NewDirectory(directory))
 	for _, contents := range []string{"not JSON", `{"token":"secret-looking"}`} {
-		if err := os.WriteFile(store.Path(), []byte(contents), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(directory, "credentials.json"), []byte(contents), 0o600); err != nil {
 			test.Fatal(err)
 		}
 		_, err := store.Load()
 		if err == nil || !strings.Contains(err.Error(), "damaged") || strings.Contains(err.Error(), "secret-looking") {
 			test.Errorf("Load of %q = %v, want a report of damage without the contents", contents, err)
-		}
-	}
-}
-
-func TestDefaultDirectory(test *testing.T) {
-	if runtime.GOOS == "windows" {
-		test.Skip("the folder is chosen differently on Windows")
-	}
-	home := test.TempDir()
-	test.Setenv("HOME", home)
-	for configured, want := range map[string]string{
-		"":         filepath.Join(home, ".config", "ur"),
-		"relative": filepath.Join(home, ".config", "ur"),
-		"/custom":  "/custom/ur",
-	} {
-		test.Setenv("XDG_CONFIG_HOME", configured)
-		if got, err := credentials.DefaultDirectory(); err != nil || got != want {
-			test.Errorf("with XDG_CONFIG_HOME=%q: %q, %v, want %q", configured, got, err, want)
 		}
 	}
 }
