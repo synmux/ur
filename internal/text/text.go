@@ -27,15 +27,18 @@ const minimumIDFragment = 4
 // it as its ID, or else all that have it as their name, or else all whose ID starts
 // with it. The function returns the ID and the name of an item.
 func FindNamed[Item any](items []Item, reference string, identify func(Item) (itemID, name string)) []Item {
-	reference = Fold(reference)
+	reference = strings.TrimSpace(reference)
 	if reference == "" {
 		return nil
 	}
+	foldedReference := Fold(reference)
 	for _, fits := range []func(itemID, name string) bool{
-		func(itemID, _ string) bool { return Fold(itemID) == reference },
-		func(_, name string) bool { return Fold(name) == reference },
+		// Only capitals are the same here, because a name that differs from an ID by
+		// an accent is still the name of something else.
+		func(itemID, _ string) bool { return strings.EqualFold(itemID, reference) },
+		func(_, name string) bool { return Fold(name) == foldedReference },
 		func(itemID, _ string) bool {
-			return len(reference) >= minimumIDFragment && strings.HasPrefix(Fold(itemID), reference)
+			return len(reference) >= minimumIDFragment && strings.HasPrefix(strings.ToLower(itemID), strings.ToLower(reference))
 		},
 	} {
 		var matches []Item
