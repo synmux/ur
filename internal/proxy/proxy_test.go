@@ -13,18 +13,31 @@ import (
 
 func TestFromRecordURLs(test *testing.T) {
 	cases := map[string]struct {
-		access api.ProxyAccess
-		http   string
-		socks  string
+		access  api.ProxyAccess
+		http    string
+		private string
+		socks   string
 	}{
 		"token in the host name": {
-			access: api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abc.proxy.example:8443", SOCKSURL: "socks5h://proxy.example:1080"},
-			http:   "https://abc.proxy.example:8443",
-			socks:  "socks5h://AbC:x@proxy.example:1080",
+			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abc.proxy.example:8443", SOCKSURL: "socks5h://proxy.example:1080"},
+			http:    "https://abc.proxy.example:8443",
+			private: "https://AbC:@proxy.example:8443",
+			socks:   "socks5h://AbC:x@proxy.example:1080",
+		},
+		"token with a full stop in the host name": {
+			access:  api.ProxyAccess{Token: "Ab.C", HTTPSURL: "https://ab.c.proxy.example:8443"},
+			http:    "https://ab.c.proxy.example:8443",
+			private: "https://Ab.C:@proxy.example:8443",
+		},
+		"host name that only starts like the token": {
+			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abcd.proxy.example:8443"},
+			http:    "https://AbC:@abcd.proxy.example:8443",
+			private: "https://AbC:@abcd.proxy.example:8443",
 		},
 		"token sent apart": {
-			access: api.ProxyAccess{Token: "AbC", HTTPSURL: "https://proxy.example:8443"},
-			http:   "https://AbC:@proxy.example:8443",
+			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://proxy.example:8443"},
+			http:    "https://AbC:@proxy.example:8443",
+			private: "https://AbC:@proxy.example:8443",
 		},
 	}
 	for name, testCase := range cases {
@@ -35,6 +48,9 @@ func TestFromRecordURLs(test *testing.T) {
 			}
 			if converted.HTTPURL != testCase.http || converted.SOCKSURL != testCase.socks {
 				test.Errorf("HTTP = %q, SOCKS = %q", converted.HTTPURL, converted.SOCKSURL)
+			}
+			if converted.PrivateHTTPURL != testCase.private {
+				test.Errorf("the private address is %q, want %q", converted.PrivateHTTPURL, testCase.private)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/tunnel/tunneltest"
 )
@@ -171,14 +173,24 @@ func (running *runningMux) mustGet(address string) {
 	}
 }
 
+// isThrough reports whether a connection went through a proxy, with the token
+// where the user's own network can't see it, as far as that is possible.
+func isThrough(reached tunneltest.Tunnel, record api.ProxyRecord) bool {
+	token := record.Access.Token
+	if reached.Authorization == "" {
+		return reached.User == token // SOCKS has no other way
+	}
+	credentials := base64.StdEncoding.EncodeToString([]byte(token + ":"))
+	return reached.Authorization == "Basic "+credentials && !strings.Contains(strings.ToLower(reached.Proxy), strings.ToLower(token))
+}
+
 // usedProxies returns the sorted names of the proxies that connections went
 // through.
 func (running *runningMux) usedProxies() []string {
 	var names []string
 	for _, reached := range running.network.Tunnels() {
 		for _, record := range running.fixture.server.Proxies() {
-			token := record.Access.Token
-			if reached.User == token || strings.HasPrefix(reached.Proxy, strings.ToLower(token)) {
+			if isThrough(reached, record) {
 				names = append(names, record.DeviceName)
 			}
 		}
