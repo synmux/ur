@@ -119,7 +119,11 @@ func splitLocations(list string) ([]string, error) {
 }
 
 func (app *App) runMux(ctx context.Context, choices muxChoices) error {
-	client, err := app.signedInClient(ctx)
+	signIn, err := app.currentSignIn()
+	if err != nil {
+		return err
+	}
+	client, signIn, err := app.clientFor(ctx, signIn)
 	if err != nil {
 		return err
 	}
@@ -137,7 +141,7 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 	running, stop := context.WithCancel(ctx)
 	defer stop()
 	session := newMuxSession(running, app, proxy.ForMux(number), places, choices)
-	session.port = port
+	session.port, session.signIn = port, signIn
 	if err := session.prepare(running, client, choices.fresh); err != nil {
 		for _, listener := range listeners {
 			_ = listener.Close()

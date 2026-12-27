@@ -53,6 +53,11 @@ func ForMux(number int) Purpose {
 	return Purpose{words: "mux " + strconv.Itoa(number)}
 }
 
+// Fits reports whether ur keeps a proxy for the purpose, wherever it comes out.
+func (purpose Purpose) Fits(record api.ProxyRecord) bool {
+	return strings.HasPrefix(record.Note, notePrefix(purpose, false)) || strings.HasPrefix(record.Note, notePrefix(purpose, true))
+}
+
 // Proxy is a hosted proxy.
 type Proxy struct {
 	ID   string
@@ -139,14 +144,7 @@ func NoteFor(place *api.Location, residentialOnly bool) string {
 // noteFor names a place in full. Should that ever be too long, the place's ID
 // stands in for it, because a shortened name could be another place's too.
 func noteFor(purpose Purpose, place *api.Location, residentialOnly bool) string {
-	prefix := noteStart
-	if purpose.words != "" {
-		prefix += " " + purpose.words
-	}
-	if residentialOnly {
-		prefix += noteResidential
-	}
-	prefix += noteSeparator
+	prefix := notePrefix(purpose, residentialOnly)
 	if place == nil {
 		return prefix + location.BestAvailable
 	}
@@ -154,6 +152,18 @@ func noteFor(purpose Purpose, place *api.Location, residentialOnly bool) string 
 		return note
 	}
 	return prefix + place.ID
+}
+
+// notePrefix returns what comes before the place in a note.
+func notePrefix(purpose Purpose, residentialOnly bool) string {
+	prefix := noteStart
+	if purpose.words != "" {
+		prefix += " " + purpose.words
+	}
+	if residentialOnly {
+		prefix += noteResidential
+	}
+	return prefix + noteSeparator
 }
 
 // recordedChoices returns where a proxy comes out and whether it is residential
@@ -176,7 +186,7 @@ func recordedChoices(record api.ProxyRecord) (place string, residentialOnly bool
 
 // FindKept returns the proxies that ur keeps for a purpose and a place, the oldest
 // first. There is more than one when urs on different computers made one each.
-// They should all use the first.
+// They should all choose in the same way, so that the others fall out of use.
 func FindKept(records []api.ProxyRecord, purpose Purpose, place *api.Location, residentialOnly bool) []api.ProxyRecord {
 	note := noteFor(purpose, place, residentialOnly)
 	var kept []api.ProxyRecord

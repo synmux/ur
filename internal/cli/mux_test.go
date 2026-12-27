@@ -417,6 +417,63 @@ func TestMuxNoticesAProxyThatWasRemoved(test *testing.T) {
 	}
 }
 
+func TestFreshRemovesTheProxiesOfOtherPlaces(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	for name, note := range map[string]string{
+		"mine": "ur: Japan", "ur-fetch-japan": "ur fetch: Japan", "ur-mux-2-japan": "ur mux 2: Japan", "ur-mux-japan": "ur mux: Japan",
+	} {
+		fixture.server.AddProxy(name, note, time.Now().Add(-day))
+	}
+	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany", "--fresh")
+	names := fixture.proxyNames()
+	slices.Sort(names)
+	if want := []string{"mine", "ur-fetch-japan", "ur-mux-2-japan", "ur-mux-germany"}; !slices.Equal(names, want) {
+		test.Errorf("the account has %q, want %q", names, want)
+	}
+	// A plan can have room for only one proxy.
+	if want := "Removed the old proxy \"ur-mux-japan\".\nCreated the proxy \"ur-mux-germany\""; !strings.Contains(running.stderr.String(), want) {
+		test.Errorf("stderr = %q, want %q", running.stderr.String(), want)
+	}
+}
+
+func TestMuxPrefersTheNewestProxy(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	fixture.server.AddProxy("newer", "ur mux: Germany", time.Now().Add(-time.Hour))
+	fixture.server.AddProxy("older", "ur mux: Germany", time.Now().Add(-day))
+	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
+	running.mustGet("https://site.example")
+	if used := running.usedProxies(); !slices.Equal(used, []string{"newer"}) {
+		test.Errorf("the connection went through %q", used)
+	}
+}
+
+func TestMuxStaysWithItsAccount(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	var elapsed atomic.Int64
+	fixture.app.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+	first := fixture.savedToken()
+	renewed := apitest.Token(time.Now().Add(60 * day))
+	other := apitest.TokenFor("other-network", time.Now().Add(60*day))
+	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
+	fixture.mustRun("proxy", "remove", "ur-mux-germany", "--yes")
+
+	// The user signs in to another account. Much later, the first sign-in gets old.
+	fixture.saveToken(other)
+	fixture.server.RenewWith(first, renewed)
+	elapsed.Store(int64(20 * day))
+	if page, err := running.get("https://missing.example"); err == nil {
+		test.Errorf("got %q from a website that doesn't exist", page)
+	}
+	running.eventually("the place that is out of use", func() bool { return strings.Contains(running.stderr.String(), "Germany is out of use.") })
+	requests := fixture.server.Requests(apitest.PathListProxies)
+	if used := requests[len(requests)-1].Header.Get("Authorization"); used != "Bearer "+renewed {
+		test.Errorf("ur mux asked for the proxies with %q, want its own sign-in, renewed", used)
+	}
+	if fixture.savedToken() != other {
+		test.Error("ur mux replaced the sign-in to the other account")
+	}
+}
+
 func TestMuxScreenMakesNewProxies(test *testing.T) {
 	fixture, network := newFetchFixture(test)
 	fixture.app.Interactive = true

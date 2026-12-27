@@ -167,6 +167,13 @@ func TestKeptProxiesBelongToOnePurposePlaceAndKind(test *testing.T) {
 			test.Errorf("%s found %+v", owner, found)
 		}
 	})
+	for purposeName, purpose := range purposes {
+		for _, record := range records {
+			if belongs := strings.HasPrefix(record.ClientID, purposeName+", "); purpose.Fits(record) != belongs {
+				test.Errorf("%s fits the proxy of %q = %v", purposeName, record.ClientID, !belongs)
+			}
+		}
+	}
 }
 
 func TestNamesOfKeptProxies(test *testing.T) {

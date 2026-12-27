@@ -121,7 +121,7 @@ ur mux --port 1080 --fresh
 - Without `--locations`, everything comes out of the best available place. Put double quotes around a name that has a comma in it.
 - Press `n` to remove its proxies and make new ones. That interrupts every connection until the new proxies are ready, which takes a few seconds. If URnetwork can't be reached, the old ones stay in use.
 - It listens on port 6800, or on 6880 with `--http`. If that port is taken, it uses the next free one, and says so.
-- It makes a proxy for each place, such as `ur-mux-germany`, and uses it again the next time. `--fresh` replaces those at the start. On the Free plan, you can only have one proxy, so you can only use one place.
+- It makes a proxy for each place, such as `ur-mux-germany`, and uses it again the next time. `--fresh` removes all of those at the start and makes new ones. On the Free plan, you can only have one proxy, so you can only use one place, and need `--fresh` to change it.
 - You can run several at once. Each has proxies of its own, such as `ur-mux-2-germany`. Two computers that share an account also share these proxies, so `n` on one interrupts the other.
 - Only programs on your computer can use it, but all of them can, because it asks for no password.
 - When there is no terminal to draw on, it prints its URL to standard output, and errors as lines to standard error. That is how to run it in the background: `ur mux </dev/null &`.

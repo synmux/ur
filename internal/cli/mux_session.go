@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/credentials"
 	"github.com/synmux/ur/internal/mux"
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/tunnel"
@@ -56,6 +57,9 @@ type muxSession struct {
 	background sync.WaitGroup
 
 	mutex sync.Mutex
+	// signIn is for the account that the proxies are on. The user may sign in to
+	// another one in the meantime.
+	signIn credentials.Token
 	// While isReplacing is set, only the replacement uses proxies.
 	isReplacing bool
 	// replacements counts how often a replacement has started.
@@ -138,7 +142,8 @@ func (session *muxSession) prepare(ctx context.Context, client *api.Client, fres
 	for index, place := range session.places {
 		var ready proxy.Proxy
 		if kept := proxy.FindKept(records, session.purpose, place, false); len(kept) > 0 {
-			ready, err = proxy.FromRecord(kept[0])
+			// The newest is the one that n made, if another computer has one too.
+			ready, err = proxy.FromRecord(kept[len(kept)-1])
 		} else {
 			wanted := proxy.NewKept(session.purpose, place, false, existing)
 			ready, err = session.create(ctx, client, wanted, func(problem string) { session.app.note("%s", problem) })
@@ -157,21 +162,23 @@ func (session *muxSession) prepare(ctx context.Context, client *api.Client, fres
 	return nil
 }
 
-// removeKept removes the proxies from the last time, and returns the records of
-// the others.
+// removeKept removes the proxies from the last time, wherever they come out, and
+// returns the records of the others. A plan can be too small to keep both.
 func (session *muxSession) removeKept(
 	ctx context.Context, client *api.Client, records []api.ProxyRecord,
 ) ([]api.ProxyRecord, error) {
-	for _, place := range session.places {
-		for _, kept := range proxy.FindKept(records, session.purpose, place, false) {
-			if err := removeOld(ctx, client, kept.ClientID, kept.DeviceName); err != nil {
-				return nil, err
-			}
-			session.app.note("Removed the old proxy %q.", kept.DeviceName)
-			records = slices.DeleteFunc(records, func(record api.ProxyRecord) bool { return record.ClientID == kept.ClientID })
+	var others []api.ProxyRecord
+	for _, record := range records {
+		if !session.purpose.Fits(record) {
+			others = append(others, record)
+			continue
 		}
+		if err := removeOld(ctx, client, record.ClientID, record.DeviceName); err != nil {
+			return nil, err
+		}
+		session.app.note("Removed the old proxy %q.", record.DeviceName)
 	}
-	return records, nil
+	return others, nil
 }
 
 // removeOld removes a proxy that is about to be replaced. It is fine if somebody
@@ -253,7 +260,17 @@ func (session *muxSession) dialer(through proxy.Proxy) (tunnel.Dialer, error) {
 func (session *muxSession) quietClient(ctx context.Context) (*api.Client, error) {
 	quiet := *session.app
 	quiet.Stderr = io.Discard
-	return quiet.signedInClient(ctx)
+	session.mutex.Lock()
+	signIn := session.signIn
+	session.mutex.Unlock()
+	client, signIn, err := quiet.clientFor(ctx, signIn)
+	if err != nil {
+		return nil, err
+	}
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	session.signIn = signIn
+	return client, nil
 }
 
 // startReplacing gives every place a new proxy in the background, unless that is
