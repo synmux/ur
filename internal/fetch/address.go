@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const defaultScheme = "https"
@@ -102,7 +104,9 @@ func checkAddress(address *url.URL) error {
 // a local address isn't noticed, because looking it up here would tell the
 // user's own network what they fetch.
 func checkHost(host string) error {
-	name := strings.TrimSuffix(strings.ToLower(host), ".")
+	// net/http reads "１２７.0.0.１" as 127.0.0.1. This finds most such names before
+	// ur makes a proxy, and the tunnel checks what net/http made of the rest.
+	name := strings.TrimSuffix(strings.ToLower(norm.NFKC.String(host)), ".")
 	if address, err := netip.ParseAddr(name); err == nil {
 		address = address.Unmap().WithZone("")
 		if slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) }) {

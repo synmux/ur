@@ -71,6 +71,9 @@ func newTunneller(proxyURL string) (*tunneller, error) {
 		credentials := base64.StdEncoding.EncodeToString([]byte(token + ":" + password))
 		created.authorization = "Basic " + credentials
 		secrets = append(secrets, regexp.QuoteMeta(token), regexp.QuoteMeta(credentials))
+		if password != "" {
+			secrets = append(secrets, regexp.QuoteMeta(password))
+		}
 	} else if token, _, found := strings.Cut(parsedURL.Hostname(), "."); found {
 		secrets = append(secrets, regexp.QuoteMeta(token))
 	}
@@ -159,10 +162,11 @@ func (tunnel *tunneller) request(connection net.Conn, address string) (*refusal,
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode == http.StatusOK {
+	if response.StatusCode >= 200 && response.StatusCode <= 299 {
 		return nil, nil
 	}
-	defer func() { _ = response.Body.Close() }()
+	// Closing the body would read all of it, however long it is. The caller
+	// closes the connection instead.
 	message, err := io.ReadAll(io.LimitReader(response.Body, maximumProxyMessage))
 	if err != nil {
 		message = nil // the status is enough

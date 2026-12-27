@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -118,7 +119,7 @@ func openPageFile(path string) (*pageOutput, error) {
 // can be a link to it, which would otherwise be replaced.
 func missingFile(path string) (string, error) {
 	next := path
-	for range mostLinks {
+	for range mostLinks + 1 { // the last one looks at what the last link leads to
 		// Split and "+" keep a ".." that follows a link, which filepath.Dir and
 		// filepath.Join would work out as if it were an ordinary folder.
 		folder, name := filepath.Split(next)
@@ -176,14 +177,13 @@ func writeToTerminal(terminal io.Writer, page io.Reader) error {
 	cleaned := text.NewTerminalWriter(terminal)
 	ending := &lastByte{}
 	_, copyError := io.Copy(io.MultiWriter(cleaned, ending), buffered)
-	if err := errors.Join(copyError, cleaned.Close()); err != nil {
-		return err
-	}
+	err := errors.Join(copyError, cleaned.Close())
 	if ending.wasWritten && ending.value != '\n' {
-		_, err := io.WriteString(terminal, "\n") // or the next prompt would share the line
-		return err
+		// Or the next prompt, or the error, would share the line.
+		_, endingError := io.WriteString(terminal, "\n")
+		err = cmp.Or(err, endingError)
 	}
-	return nil
+	return err
 }
 
 // describedWriter says what failed when it can't write.

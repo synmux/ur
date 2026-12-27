@@ -3,6 +3,7 @@ package cli_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -228,6 +229,19 @@ func TestFetchToALinkWithoutAFile(test *testing.T) {
 			test.Errorf("%s is %v, %v, want a link", link, information, err)
 		}
 	}
+	previous := "end.html"
+	for number := range 40 { // the most that Linux follows
+		link := fmt.Sprintf("link-%d.html", number)
+		if err := os.Symlink(previous, filepath.Join(folder, link)); err != nil {
+			test.Fatal(err)
+		}
+		previous = link
+	}
+	if _, err := os.Stat(filepath.Join(folder, previous)); errors.Is(err, os.ErrNotExist) { // other systems follow fewer
+		fixture.mustRun("fetch", "site.example", "-o", filepath.Join(folder, previous))
+		expectFile(test, filepath.Join(folder, "end.html"), "the page")
+	}
+
 	lost := filepath.Join(folder, "lost.html")
 	fixture.mustFail("Couldn't save to "+lost+", because its folder doesn't exist.", "fetch", "site.example", "-o", lost)
 
@@ -315,7 +329,7 @@ func TestFetchToATerminal(test *testing.T) {
 	}
 	fixture.mustFail("The page isn't text, so ur doesn't show it in a terminal. To save it, give --out the name of a file.", "fetch", "picture.example")
 	fixture.mustFail("The website at bad-picture.example answered with HTTP 500 (Internal Server Error).\nThe page isn't text", "fetch", "bad-picture.example")
-	if stdout, stderr, exitCode := fixture.run("fetch", "http://cut.example"); exitCode != 1 || stdout != "part" ||
+	if stdout, stderr, exitCode := fixture.run("fetch", "http://cut.example"); exitCode != 1 || stdout != "part\n" ||
 		!strings.Contains(stderr, "ended before the page was complete") {
 		test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}

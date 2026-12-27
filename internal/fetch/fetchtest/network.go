@@ -59,6 +59,7 @@ type Tunnel struct {
 type refusal struct {
 	statusCode int
 	message    string
+	isEndless  bool
 }
 
 // New starts a proxy without websites. It stops when the test ends.
@@ -148,6 +149,13 @@ func (network *Network) Refuse(address string, statusCode int, message string) {
 	network.refusals[address] = refusal{statusCode: statusCode, message: message}
 }
 
+// RefuseEndlessly is Refuse with a message that is repeated and never ends.
+func (network *Network) RefuseEndlessly(address string, statusCode int, message string) {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.refusals[address] = refusal{statusCode: statusCode, message: message, isEndless: true}
+}
+
 // Tunnels returns the requests for a connection, in order.
 func (network *Network) Tunnels() []Tunnel {
 	network.mutex.Lock()
@@ -197,6 +205,15 @@ func (network *Network) serveProxy(response http.ResponseWriter, request *http.R
 	network.mutex.Unlock()
 	if isSilent {
 		<-request.Context().Done()
+		return
+	}
+	if isRefused && refused.isEndless {
+		response.WriteHeader(refused.statusCode)
+		for request.Context().Err() == nil {
+			if _, err := io.WriteString(response, refused.message); err != nil {
+				return
+			}
+		}
 		return
 	}
 	if isRefused {

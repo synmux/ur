@@ -67,6 +67,9 @@ func (file *File) Discard() error {
 		return nil
 	}
 	file.finished = true
-	_ = file.temporaryFile.Close() // it may be closed already
-	return os.Remove(file.temporaryFile.Name())
+	err := file.temporaryFile.Close()
+	if errors.Is(err, fs.ErrClosed) { // by Commit
+		err = nil
+	}
+	return errors.Join(err, os.Remove(file.temporaryFile.Name()))
 }

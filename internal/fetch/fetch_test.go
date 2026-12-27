@@ -143,7 +143,10 @@ func TestRedirects(test *testing.T) {
 func TestLocalAddressesNeverReachTheProxy(test *testing.T) {
 	network := fetchtest.New(test)
 	client := newClient(test, network, hostProxy)
-	for _, address := range []string{"http://127.0.0.1/", "https://router/", "http://１２７.0.0.１/", "http://printer.ｌocal/"} {
+	for _, address := range []string{
+		"http://127.0.0.1/", "https://router/",
+		"http://127.0.0.1\u00ad/", "http://printer.loc\u00adal/", // net/http drops the soft hyphens
+	} {
 		if _, _, err := get(test.Context(), client, address); err == nil {
 			test.Errorf("%s was fetched", address)
 		}
@@ -298,6 +301,29 @@ func TestUntrustedProxy(test *testing.T) {
 	}
 }
 
+func TestEndlessRefusal(test *testing.T) {
+	network := fetchtest.New(test)
+	network.RefuseEndlessly("site.example:443", http.StatusForbidden, "no ")
+	client := newClient(test, network, hostProxy, fetch.WithTimeouts(5*time.Second, time.Minute))
+	started := time.Now()
+	_, _, err := get(test.Context(), client, "https://site.example/")
+	if err == nil || !strings.HasPrefix(err.Error(), "URnetwork couldn't connect to site.example (HTTP 403): no no ") {
+		test.Errorf("error = %v", err)
+	}
+	if waited := time.Since(started); waited > 3*time.Second {
+		test.Errorf("the refusal took %s, so ur read all of it", waited)
+	}
+}
+
+func TestProxyPasswordIsSecret(test *testing.T) {
+	network := fetchtest.New(test)
+	network.Refuse("site.example:443", http.StatusForbidden, "someone:hunter2 may not")
+	client := newClient(test, network, "https://someone:hunter2@connect.proxy.example:8443")
+	if _, _, err := get(test.Context(), client, "https://site.example/"); err == nil || strings.Contains(err.Error(), "hunter2") {
+		test.Errorf("error = %v, want one without the password", err)
+	}
+}
+
 func TestStuckProxy(test *testing.T) {
 	network := fetchtest.New(test)
 	network.IgnoreClients()
@@ -393,7 +419,7 @@ func TestParseAddress(test *testing.T) {
 	}
 	for _, host := range []string{
 		"localhost", "LocalHost.", "app.localhost:3000", "router", "printer.local", "nas.home.arpa", "metadata.google.internal",
-		"127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.1.1:8080", "169.254.169.254", "100.100.100.100", "0.0.0.0", "255.255.255.255",
+		"１２７.0.0.１", "printer.ｌocal", "127.0.0.1", "10.1.2.3", "172.31.0.1", "192.168.1.1:8080", "169.254.169.254", "100.100.100.100", "0.0.0.0", "255.255.255.255",
 		"[::1]", "[::]", "[::ffff:192.168.1.1]", "[fe80::1%25en0]", "[fd00::1]", "[64:ff9b::a00:1]",
 	} {
 		_, err := fetch.ParseAddress("http://" + host + "/")
