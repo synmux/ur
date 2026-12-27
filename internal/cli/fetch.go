@@ -106,10 +106,10 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 	if err != nil {
 		return err
 	}
-	if used.HTTPURL == "" {
+	if used.PrivateHTTPURL == "" {
 		return missingURLError(used, "HTTP")
 	}
-	through, err := tunnel.NewHTTPS(used.HTTPURL, app.TunnelOptions...)
+	through, err := tunnel.NewHTTPS(used.PrivateHTTPURL, app.TunnelOptions...)
 	if err != nil {
 		return err
 	}
