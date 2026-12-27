@@ -64,14 +64,21 @@ func (app *App) showMuxScreen(ctx context.Context, session *muxSession) error {
 	if !session.useHTTP {
 		screen.introduction += " " + unencryptedNote
 	}
+	if err := app.runScreen(screen); err != nil {
+		return fmt.Errorf("couldn't show what goes on: %w", err)
+	}
+	return nil
+}
+
+// runScreen shows a display until it quits. It has to do that by itself when
+// the context ends.
+func (app *App) runScreen(screen tea.Model) error {
 	options := []tea.ProgramOption{
 		tea.WithInput(app.Stdin), tea.WithOutput(app.Stderr),
 		tea.WithoutSignalHandler(), // the signals end the context
 	}
-	if _, err := tea.NewProgram(screen, append(options, app.ScreenOptions...)...).Run(); err != nil {
-		return fmt.Errorf("couldn't show what goes on: %w", err)
-	}
-	return nil
+	_, err := tea.NewProgram(screen, append(options, app.ScreenOptions...)...).Run()
+	return err
 }
 
 // Init starts the refreshing.
