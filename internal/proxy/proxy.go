@@ -35,7 +35,6 @@ const (
 	// The end of the names of proxies that ur keeps for itself, such as
 	// "ur-fetch-germany-residential". Those are only for people to read.
 	residentialNameSuffix = "-residential"
-	minimumIDFragment     = 4
 )
 
 // recordedNote matches every note of NoteFor and NewKept.
@@ -199,13 +198,19 @@ func recordedChoices(record api.ProxyRecord) (place string, residentialOnly bool
 	if record.Exit == nil {
 		return "", false
 	}
+	return PlaceOf(*record.Exit), record.Exit.IsResidentialOnly()
+}
+
+// PlaceOf names the place of an exit that belongs to one proxy or device, as far
+// as URnetwork says where that is.
+func PlaceOf(exit api.ProxyExit) string {
 	var parts []string
-	for _, part := range []string{record.Exit.City, record.Exit.Region, strings.ToUpper(record.Exit.CountryCode)} {
+	for _, part := range []string{exit.City, exit.Region, strings.ToUpper(exit.CountryCode)} {
 		if part = text.Printable(part); part != "" {
 			parts = append(parts, part)
 		}
 	}
-	return strings.Join(parts, ", "), record.Exit.IsResidentialOnly()
+	return strings.Join(parts, ", ")
 }
 
 // FindKept returns the proxies that ur keeps for a purpose and a place, the oldest
@@ -298,36 +303,14 @@ func (ambiguous *AmbiguousError) Error() string {
 }
 
 // Find returns the one proxy that has the given ID or name, or whose ID starts
-// with the reference. A whole ID wins over a name, and a name over part of an
-// ID.
+// with the reference.
 func Find(proxies []Proxy, reference string) (Proxy, error) {
-	reference = strings.TrimSpace(reference)
-	if reference == "" {
-		return Proxy{}, &NotFoundError{Reference: reference}
+	matches := text.FindNamed(proxies, reference, func(candidate Proxy) (string, string) { return candidate.ID, candidate.Name })
+	switch len(matches) {
+	case 0:
+		return Proxy{}, &NotFoundError{Reference: strings.TrimSpace(reference)}
+	case 1:
+		return matches[0], nil
 	}
-	foldedReference := text.Fold(reference)
-	rules := []func(Proxy) bool{
-		func(candidate Proxy) bool { return strings.EqualFold(candidate.ID, reference) },
-		func(candidate Proxy) bool { return text.Fold(candidate.Name) == foldedReference },
-		func(candidate Proxy) bool {
-			return len(reference) >= minimumIDFragment && strings.HasPrefix(strings.ToLower(candidate.ID), foldedReference)
-		},
-	}
-	for _, fits := range rules {
-		var matches []Proxy
-		for _, candidate := range proxies {
-			if fits(candidate) {
-				matches = append(matches, candidate)
-			}
-		}
-		switch len(matches) {
-		case 0:
-			continue
-		case 1:
-			return matches[0], nil
-		default:
-			return Proxy{}, &AmbiguousError{Reference: reference, Matches: matches}
-		}
-	}
-	return Proxy{}, &NotFoundError{Reference: reference}
+	return Proxy{}, &AmbiguousError{Reference: strings.TrimSpace(reference), Matches: matches}
 }
