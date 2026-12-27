@@ -277,6 +277,20 @@ func TestWhereDatagramsGo(test *testing.T) {
 	}
 }
 
+func TestRelaysThatCannotBeReached(test *testing.T) {
+	for name, address := range map[string]socks5.Address{
+		"no port":                      {Host: "198.51.100.9"},
+		"IPv6 from an IPv4 connection": {Host: "2606:4700::1", Port: 5000},
+	} {
+		network := tunneltest.New(test)
+		network.SetRelayAddress(address)
+		relay, err := newDialer(test, network, socksProxy).(*tunnel.SOCKS).Associate(test.Context())
+		if err == nil || err.Error() != "couldn't send a UDP datagram to the proxy" {
+			test.Errorf("%s: %v, %v, want an error", name, relay, err)
+		}
+	}
+}
+
 func TestDatagramsThatNeverReachTheProxy(test *testing.T) {
 	network := tunneltest.New(test)
 	relay := associate(test, network)

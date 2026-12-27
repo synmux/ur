@@ -187,14 +187,17 @@ func (proxy *SOCKS) Associate(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 	created := &association{UDPConn: packets, control: control, relay: relayAddress(relay, control.RemoteAddr())}
+	// Another relay could ask for a first datagram soon, so this one claims its
+	// address now. This also shows whether datagrams can go there at all.
+	if _, err := packets.WriteToUDPAddrPort(emptyDatagram, created.relay); err != nil || relay.Port == 0 {
+		_ = created.Close()
+		return nil, &Error{message: "couldn't send a UDP datagram to the proxy", cause: err}
+	}
 	go func() {
 		// The relay lasts as long as this connection, which stays silent.
 		_, _ = io.Copy(io.Discard, control)
 		_ = created.Close()
 	}()
-	// Another relay could ask for a first datagram soon, so this one claims its
-	// address now.
-	_, _ = packets.WriteToUDPAddrPort(emptyDatagram, created.relay)
 	return created, nil
 }
 

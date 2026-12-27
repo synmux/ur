@@ -90,8 +90,14 @@ func (network *Network) serveUDP(client net.Conn) {
 			}
 		}
 	}()
-	_ = socks5.WriteReply(client, socks5.Succeeded, socks5.Address{
+	relay := socks5.Address{
 		Host: "10.0.0.2", Port: packets.LocalAddr().(*net.UDPAddr).AddrPort().Port(), // the address inside its own network
-	})
+	}
+	network.mutex.Lock()
+	if network.relayAddress != nil {
+		relay = *network.relayAddress
+	}
+	network.mutex.Unlock()
+	_ = socks5.WriteReply(client, socks5.Succeeded, relay)
 	_, _ = io.Copy(io.Discard, client)
 }

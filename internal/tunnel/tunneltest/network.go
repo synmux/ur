@@ -53,6 +53,7 @@ type Network struct {
 	isSilent       bool
 	refusesSignIns bool
 	refusesUDP     bool
+	relayAddress   *socks5.Address
 }
 
 // Tunnel is a request for a connection that the proxy received.
@@ -212,6 +213,13 @@ func (network *Network) RefuseUDP() {
 	network.refusesUDP = true
 }
 
+// SetRelayAddress makes the SOCKS proxy give a wrong address for UDP.
+func (network *Network) SetRelayAddress(address socks5.Address) {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.relayAddress = &address
+}
+
 // Refuse makes the proxy refuse connections to a host and port.
 func (network *Network) Refuse(address string, statusCode int, message string) {
 	network.mutex.Lock()
@@ -266,6 +274,7 @@ func (network *Network) listen(serve func(net.Conn)) net.Listener {
 	var serving sync.WaitGroup
 	var mutex sync.Mutex
 	var connections []net.Conn
+	hasEnded := false
 	serving.Go(func() {
 		for {
 			connection, err := listener.Accept()
@@ -274,6 +283,9 @@ func (network *Network) listen(serve func(net.Conn)) net.Listener {
 			}
 			mutex.Lock()
 			connections = append(connections, connection)
+			if hasEnded { // just after this one was accepted
+				_ = connection.Close()
+			}
 			mutex.Unlock()
 			serving.Go(func() {
 				defer func() { _ = connection.Close() }()
@@ -284,6 +296,7 @@ func (network *Network) listen(serve func(net.Conn)) net.Listener {
 	network.test.Cleanup(func() {
 		_ = listener.Close()
 		mutex.Lock()
+		hasEnded = true
 		for _, connection := range connections {
 			_ = connection.Close()
 		}
