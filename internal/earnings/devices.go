@@ -12,10 +12,13 @@ import (
 
 // Device is a device that shares its connection, or did in the last 24 hours.
 type Device struct {
-	api.SharingDay
+	ClientID string
 	// Name is what the account's owner calls the device, or its ID when it has
 	// no name.
 	Name string
+	// Day is nil when the device started to share after URnetwork put the figures
+	// of the last 24 hours together.
+	Day *api.SharingDay
 	// Status is nil when URnetwork left the device out, because it only looks at
 	// 32 of them.
 	Status *api.SharingStatus
@@ -23,7 +26,7 @@ type Device struct {
 
 // Devices is how an account's devices are doing.
 type Devices struct {
-	// List has those that shared the most first.
+	// List has those that shared the most first, and those without figures last.
 	List []Device
 	// MadeAt is when URnetwork put the figures of the last 24 hours together. It
 	// keeps them for up to 6 hours when it is busy.
@@ -86,18 +89,35 @@ func join(days []api.SharingDay, named []api.Device, statuses []api.SharingStatu
 	for _, device := range named {
 		names[device.ClientID] = cmp.Or(device.Name, device.Description)
 	}
-	statusOf := map[string]*api.SharingStatus{}
-	for _, status := range statuses {
-		statusOf[status.ClientID] = &status
+	// Either list can have a device that the other one lacks.
+	var devices []Device
+	indexes := map[string]int{}
+	deviceWith := func(clientID string) *Device {
+		index, isKnown := indexes[clientID]
+		if !isKnown {
+			index = len(devices)
+			indexes[clientID] = index
+			devices = append(devices, Device{ClientID: clientID, Name: cmp.Or(names[clientID], clientID)})
+		}
+		return &devices[index]
 	}
-	devices := make([]Device, 0, len(days))
 	for _, day := range days {
-		devices = append(devices, Device{
-			SharingDay: day, Name: cmp.Or(names[day.ClientID], day.ClientID), Status: statusOf[day.ClientID],
-		})
+		deviceWith(day.ClientID).Day = &day
+	}
+	for _, status := range statuses {
+		deviceWith(status.ClientID).Status = &status
 	}
 	slices.SortStableFunc(devices, func(one, other Device) int {
-		return cmp.Or(cmp.Compare(other.SharedBytes, one.SharedBytes), cmp.Compare(one.Name, other.Name))
+		return cmp.Or(cmp.Compare(other.sharedOrUnknown(), one.sharedOrUnknown()), cmp.Compare(one.Name, other.Name))
 	})
 	return devices
+}
+
+// sharedOrUnknown returns how much the device shared, or less than nothing when
+// that isn't known.
+func (device Device) sharedOrUnknown() int64 {
+	if device.Day == nil {
+		return -1
+	}
+	return device.Day.SharedBytes
 }

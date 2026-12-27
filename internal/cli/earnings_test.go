@@ -178,10 +178,35 @@ func TestEarningsWithUnpaidData(test *testing.T) {
 	}
 }
 
+// URnetwork can keep the figures of the last 24 hours for hours, so a device that
+// is new may only be in the list of statuses.
+func TestEarningsOfANewDevice(test *testing.T) {
+	fixture := newEarningsFixture(test)
+	fixture.server.SetAnswer(apitest.PathSharingDays, noDevices)
+	stdout, _ := fixture.mustRun("earnings")
+	const want = `
+DEVICE   STATUS                SHARED (24 H)  CONNECTED (24 H)  OFFERED (1 H)
+Attic    sharing               unknown        unknown           42 times
+Shed[2J  limited by URnetwork  unknown        unknown           1 time
+`
+	if !strings.HasSuffix(stdout, want) {
+		test.Errorf("got:\n%s\nwant it to end with:\n%s", stdout, want)
+	}
+	stdout, _ = fixture.mustRun("earnings", "--json")
+	if !strings.Contains(stdout, `"offers_1h": 42`) || strings.Contains(stdout, "_24h") || strings.Contains(stdout, `"connected"`) {
+		test.Errorf("the JSON of new devices is:\n%s", stdout)
+	}
+	fixture.server.SetAnswer(apitest.PathSharingStatuses, `{"providers":[{"client_id":"attic-id","reason_code":"brand_new"}]}`)
+	if stdout, _ = fixture.mustRun("earnings"); !strings.Contains(stdout, "Attic   unknown  unknown        unknown           0 times\n") {
+		test.Errorf("a device in a state that ur doesn't know gives:\n%s", stdout)
+	}
+}
+
 func TestEarningsWithoutSharing(test *testing.T) {
 	fixture := newEarningsFixture(test)
 	fixture.server.SetAnswer(apitest.PathWallets, noWallets)
 	fixture.server.SetAnswer(apitest.PathSharingDays, noDevices)
+	fixture.server.SetAnswer(apitest.PathSharingStatuses, noDevices)
 	fixture.server.SetAnswer(apitest.PathEpochs, `{"epochs":[{"epoch":1,"end_millis":1000,"amount_rao":"0"}]}`)
 	const want = "You haven't shared any data in these weeks.\n\nNone of your devices shares its connection.\n"
 	if stdout, stderr := fixture.mustRun("earnings"); stdout != want || stderr != "" {
@@ -208,7 +233,7 @@ func TestEarningsOfManyDevices(test *testing.T) {
 	if strings.Count(stdout, "device-") != 20 || !strings.Contains(stdout, "device-03") || strings.Contains(stdout, "device-02") {
 		test.Errorf("want the 20 busiest devices, got:\n%s", stdout)
 	}
-	want := "3 more devices shared less. `ur earnings --json` has them all.\n" +
+	want := "The list leaves out 5 devices. `ur earnings --json` has them all.\n" +
 		"URnetwork last looked at your devices at " + old.Local().Format(time.TimeOnly) + ".\n"
 	if stderr != want {
 		test.Errorf("stderr is %q, want %q", stderr, want)

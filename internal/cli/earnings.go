@@ -49,11 +49,12 @@ type weekOutput struct {
 }
 
 type deviceOutput struct {
-	ID             string           `json:"id"`
-	Name           string           `json:"name"`
-	Connected      bool             `json:"connected"`
-	SharedBytes    int64            `json:"shared_bytes_24h"`
-	ConnectedHours float64          `json:"connected_hours_24h"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// These three are left out for a device that has only just begun to share.
+	Connected      *bool            `json:"connected,omitempty"`
+	SharedBytes    *int64           `json:"shared_bytes_24h,omitempty"`
+	ConnectedHours *float64         `json:"connected_hours_24h,omitempty"`
 	State          api.SharingState `json:"state,omitempty"`
 	Offers         *int64           `json:"offers_1h,omitempty"`
 }
@@ -176,9 +177,10 @@ func describeEarnings(
 	output.DevicesAsOf = inUTC(devices.answer.MadeAt)
 	output.Devices = []deviceOutput{}
 	for _, device := range devices.answer.List {
-		described := deviceOutput{
-			ID: device.ClientID, Name: device.Name, Connected: device.Connected,
-			SharedBytes: device.SharedBytes, ConnectedHours: device.ConnectedTime.Hours(),
+		described := deviceOutput{ID: device.ClientID, Name: device.Name}
+		if day := device.Day; day != nil {
+			hours := day.ConnectedTime.Hours()
+			described.Connected, described.SharedBytes, described.ConnectedHours = &day.Connected, &day.SharedBytes, &hours
 		}
 		if device.Status != nil {
 			described.State, described.Offers = device.Status.State, &device.Status.Offers
@@ -264,13 +266,15 @@ func (app *App) printDevices(devices earnings.Devices) error {
 	shown := devices.List[:min(len(devices.List), mostDevicesShown)]
 	rows := make([][]string, 0, len(shown))
 	for _, device := range shown {
-		offers := unknownAmount
+		shared, connected, offers := unknownAmount, unknownAmount, unknownAmount
+		if device.Day != nil {
+			shared, connected = formatBytes(device.Day.SharedBytes), fmt.Sprintf("%.1f h", device.Day.ConnectedTime.Hours())
+		}
 		if device.Status != nil {
 			offers = countOf(int(device.Status.Offers), "time")
 		}
 		rows = append(rows, []string{
-			cmp.Or(text.Printable(device.Name), text.Printable(device.ClientID)), describeSharing(device),
-			formatBytes(device.SharedBytes), fmt.Sprintf("%.1f h", device.ConnectedTime.Hours()), offers,
+			cmp.Or(text.Printable(device.Name), text.Printable(device.ClientID)), describeSharing(device), shared, connected, offers,
 		})
 	}
 	headings := []string{"DEVICE", "STATUS", "SHARED (24 H)", "CONNECTED (24 H)", "OFFERED (1 H)"}
@@ -278,7 +282,7 @@ func (app *App) printDevices(devices earnings.Devices) error {
 		return err
 	}
 	if left := devices.List[len(shown):]; len(left) > 0 {
-		app.note("%s shared less. `ur earnings --json` has them all.", countOf(len(left), "more device"))
+		app.note("The list leaves out %s. `ur earnings --json` has them all.", countOf(len(left), "device"))
 	}
 	if madeAt := devices.MadeAt; !madeAt.IsZero() && app.Now().Sub(madeAt) > oldFigures {
 		app.note("URnetwork last looked at your devices at %s.", formatTime(madeAt, app.Now()))
@@ -307,7 +311,10 @@ func describeSharing(device earnings.Device) string {
 			return state
 		}
 	}
-	if device.Connected {
+	switch {
+	case device.Day == nil:
+		return unknownAmount
+	case device.Day.Connected:
 		return "connected"
 	}
 	return "not connected"

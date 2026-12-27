@@ -163,6 +163,7 @@ func TestReadDevices(test *testing.T) {
 		{"client_id": "idle", "device_name": "", "description": "Shed"}, {"client_id": "phone", "device_name": "Not sharing"}
 	]}`)
 	server.SetAnswer(apitest.PathSharingStatuses, `{"providers": [
+		{"client_id": "new", "reason_code": "warming_up"},
 		{"client_id": "busy", "reason_code": "slow", "appearances": {"appearances_per_minute": [2]}}
 	], "provided": {"unpaid_byte_count": 8}}`)
 	devices, err := earnings.ReadDevices(context.Background(), client)
@@ -173,7 +174,7 @@ func TestReadDevices(test *testing.T) {
 	for _, device := range devices.List {
 		names = append(names, device.Name)
 	}
-	if want := []string{"Attic", "Shed", "also idle"}; !slices.Equal(names, want) {
+	if want := []string{"Attic", "Shed", "also idle", "new"}; !slices.Equal(names, want) {
 		test.Fatalf("the devices are %q, want %q", names, want)
 	}
 	if status := devices.List[0].Status; status == nil || status.State != api.SharingSlow || status.Offers != 2 {
@@ -181,6 +182,9 @@ func TestReadDevices(test *testing.T) {
 	}
 	if devices.List[1].Status != nil {
 		test.Error("a device that URnetwork left out has a status")
+	}
+	if added := devices.List[3]; added.Day != nil || added.Status == nil || added.Status.State != api.SharingWarmingUp {
+		test.Errorf("the device that has no figures yet is %+v", added)
 	}
 	if devices.UnpaidBytes != 8 || !devices.MadeAt.Equal(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)) {
 		test.Errorf("got %d unpaid bytes at %v", devices.UnpaidBytes, devices.MadeAt)
