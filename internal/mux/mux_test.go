@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -689,6 +690,55 @@ func TestUDP(test *testing.T) {
 		test.Error("the relay outlived its proxy")
 	}
 	fixture.expectConnections(0)
+}
+
+func TestUDPOnlyFromTheAnnouncedPort(test *testing.T) {
+	server := socks5.Address{Host: "9.9.9.9", Port: 53}
+	question, err := socks5.AppendDatagram(nil, server, []byte("question"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	for name, testCase := range map[string]struct {
+		announce      func(port uint16) socks5.Address
+		strangerFirst bool
+	}{
+		"its address":         {func(port uint16) socks5.Address { return socks5.Address{Host: "127.0.0.1", Port: port} }, true},
+		"only its port":       {func(port uint16) socks5.Address { return socks5.Address{Port: port} }, true},
+		"nothing":             {func(uint16) socks5.Address { return socks5.Address{} }, false},
+		"a website's address": {func(uint16) socks5.Address { return server }, false},
+	} {
+		test.Run(name, func(test *testing.T) {
+			fixture := newFixture(test, false, "Germany")
+			fixture.network.AddUDPServer(server.String(), func(question []byte) []byte { return question })
+			open := func() *net.UDPConn {
+				packets, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					test.Fatal(err)
+				}
+				test.Cleanup(func() { _ = packets.Close() })
+				_ = packets.SetDeadline(time.Now().Add(longestWait))
+				return packets
+			}
+			program, stranger := open(), open()
+			_, reply, relay := fixture.ask(socks5.Associate, testCase.announce(program.LocalAddr().(*net.UDPAddr).AddrPort().Port()))
+			if reply != socks5.Succeeded {
+				test.Fatalf("reply = %d", reply)
+			}
+			target := net.UDPAddrFromAddrPort(netip.MustParseAddrPort(relay.String()))
+			senders := []*net.UDPConn{program}
+			if testCase.strangerFirst {
+				senders = []*net.UDPConn{stranger, program}
+			}
+			for _, sender := range senders {
+				if _, err := sender.WriteTo(question, target); err != nil {
+					test.Fatal(err)
+				}
+			}
+			if _, _, err := program.ReadFrom(make([]byte, 1<<10)); err != nil {
+				test.Errorf("the program got no answer: %v", err)
+			}
+		})
+	}
 }
 
 func TestUDPEndsWithTheProgram(test *testing.T) {

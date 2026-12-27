@@ -82,7 +82,7 @@ func (server *Server) serveSOCKS(ctx context.Context, connection net.Conn) {
 	case socks5.Connect:
 		server.connectSOCKS(ctx, client, address)
 	case socks5.Associate:
-		server.carryUDP(ctx, client)
+		server.carryUDP(ctx, client, address)
 	default:
 		server.monitor.fail("", errBind)
 		client.reply(socks5.CommandNotSupported, socks5.Address{})
@@ -198,9 +198,19 @@ func replyFor(err error) socks5.Reply {
 	return socks5.GeneralFailure
 }
 
+// announcedPort returns the port that a program says it will send UDP from, or 0
+// if it doesn't say. Some programs give the address of a website instead.
+func announcedPort(announced socks5.Address) uint16 {
+	address, err := netip.ParseAddr(announced.Host)
+	if err != nil || !address.IsUnspecified() && !address.Unmap().IsLoopback() {
+		return 0
+	}
+	return announced.Port
+}
+
 // carryUDP relays datagrams for as long as the program keeps its connection
 // open. All of them come out of one place.
-func (server *Server) carryUDP(ctx context.Context, client *socksClient) {
+func (server *Server) carryUDP(ctx context.Context, client *socksClient, announced socks5.Address) {
 	local, isTCP := client.LocalAddr().(*net.TCPAddr)
 	if !isTCP {
 		client.reply(socks5.GeneralFailure, socks5.Address{})
@@ -235,7 +245,7 @@ func (server *Server) carryUDP(ctx context.Context, client *socksClient) {
 	port := packets.LocalAddr().(*net.UDPAddr).AddrPort().Port()
 	client.reply(socks5.Succeeded, socks5.Address{Host: local.IP.String(), Port: port})
 
-	relayed := &datagramRelay{server: server, packets: packets, website: website}
+	relayed := &datagramRelay{server: server, packets: packets, website: website, port: announcedPort(announced)}
 	left, ended, sent := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(left)
@@ -269,6 +279,8 @@ type datagramRelay struct {
 	server  *Server
 	packets *net.UDPConn
 	website *trackedConnection
+	// port is where the program said that it sends from, or 0.
+	port uint16
 	// program is where the program sends from. It is nil before its first
 	// datagram.
 	program atomic.Pointer[netip.AddrPort]
@@ -285,6 +297,9 @@ func (relayed *datagramRelay) send() {
 		}
 		if err != nil {
 			return
+		}
+		if relayed.port != 0 && source.Port() != relayed.port {
+			continue
 		}
 		// The first sender is the program. Nothing else has a say.
 		if !relayed.program.CompareAndSwap(nil, &source) && *relayed.program.Load() != source {
