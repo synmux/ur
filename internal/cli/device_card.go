@@ -132,7 +132,7 @@ func describeReason(status api.SharingStatus) string {
 func describeCountry(country api.SharingCountry) string {
 	described := cmp.Or(country.Name, strings.ToUpper(country.Code))
 	if country.SeenCode != "" && !strings.EqualFold(country.SeenCode, country.Code) {
-		described += ", but websites see it in " + strings.ToUpper(country.SeenCode)
+		return cmp.Or(described, unknownAmount) + ", but websites see it in " + strings.ToUpper(country.SeenCode)
 	}
 	return described
 }

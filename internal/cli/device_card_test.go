@@ -70,6 +70,19 @@ func TestDescribeScores(test *testing.T) {
 	}
 }
 
+func TestDescribeCountry(test *testing.T) {
+	for want, country := range map[string]api.SharingCountry{
+		"":                                   {},
+		"Germany":                            {Name: "Germany", Code: "de", SeenCode: "DE"},
+		"DE, but websites see it in FR":      {Code: "de", SeenCode: "fr"},
+		"unknown, but websites see it in FR": {SeenCode: "fr"},
+	} {
+		if got := describeCountry(country); got != want {
+			test.Errorf("%+v is shown as %q, want %q", country, got, want)
+		}
+	}
+}
+
 func TestDescribeSharing(test *testing.T) {
 	for state, want := range map[api.SharingState]struct{ sharing, reason string }{
 		api.SharingFine:         {"yes", ""},
