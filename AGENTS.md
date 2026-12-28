@@ -63,7 +63,7 @@ trunk check
 The specification is at <https://ur.io/openapi.yml>. These points are easy to get wrong:
 
 - A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, with two exceptions: those about an idempotency key are JSON with `error` and `code` strings, and those of `/sn/ledger/account` are problem details (RFC 9457) with `title` and `detail`.
-- `/network/auth-client` creates a proxy or a device. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
+- `/network/auth-client` creates a proxy or a device. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second one behind. `/network/remove-client` takes no key, but removing the same proxy or device again succeeds for about two days, so it is safe to retry.
 - Hosted proxies are part of URnetwork's Pro plan since 26 December 2026 (<https://ur.io/docs/hosted-proxies#limits>). Older Free accounts keep one until 25 January 2027. A device doesn't need Pro, so `ur proxy create` points Free users to `ur mux`.
 - `/network/proxies` doesn't return a proxy's location or exit class, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` or `ur residential: <place>` as the proxy's `principal` when it creates one. URnetwork gives that no meaning, never changes it, and shows it only inside the account. It allows 256 bytes there. `description` holds 256 characters, and more than that is a 500.
 - `device_spec` can't be empty, so `ur` always sends `ur`. Don't keep anything there, because URnetwork overwrites it with `resident proxy` when a proxy is first used.
@@ -111,7 +111,7 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - It has no call for `/stats/providers`, `/network/proxies` or one device in `/network/provider-status`.
 - One thing is better there: on a network that blocks URnetwork, it can find another way to the API. `ur` can't, so there even `ur mux` fails at its first request.
 
-A running `ur mux` or `ur fetch` has one device on the account, called `ur mux` or `ur mux 2` and so on, with a part for each place (`internal/cli/device_link.go`). Each part is an SDK device (`sdk.DeviceLocal`) in the same process. `ur fetch` adds a device for every fetch and removes it again. The server's source has no limit on how often that can happen: the one for proxies doesn't cover devices, and the one for removals only covers removing many at once. These points come from tests on a real account in December 2026 and from the SDK's source:
+A running `ur mux` or `ur fetch` has one device on the account, called `ur mux`, `ur mux 2` and so on, or `ur fetch`, `ur fetch 2` and so on, with a part for each place (`internal/cli/device_link.go`). Each part is an SDK device (`sdk.DeviceLocal`) in the same process. `ur fetch` adds a device for every fetch and removes it again. The server's source has no limit on how often that can happen: the one for proxies doesn't cover devices, and the one for removals only covers removing many at once. These points come from tests on a real account in December 2026 and from the SDK's source:
 
 - Never use the SDK's `DialContext`, because it can go out by the computer's own connection. `DialTunnelOnlyContext` can't, and it looks up names at the other end.
 - The SDK logs to stderr, partly through flags of `glog`. `silenceLogs` stops all of it, because it would end up in the middle of the display.
@@ -123,7 +123,7 @@ A running `ur mux` or `ur fetch` has one device on the account, called `ur mux` 
 - The list of places and the websites can disagree about where an address is. Cloudflare took most of Iceland's for German ones, and 2 of 4 from France.
 - With `ResidentialOnly` in its performance profile, a part only uses home and mobile connections, and never falls back. It needs Pro. `GetExitFilterStatus` says why nobody comes. It can say that a place has no such connection while the SDK still tries the people whom it knows, so `Exit` waits for 10 seconds before it believes that.
 - One place on the Free plan is `ur`'s own rule. The plan is for 2 devices at a time, and URnetwork doesn't count the parts, because they don't share a connection.
-- Two files in the settings folder belong to a running `ur mux`. The lock `mux-<number>.lock` says that the number is taken, and `mux-<number>.device` has the ID of its device, and of any that couldn't be removed yet. Those of `ur fetch` start with `fetch`. The next one with that name and number removes the devices that a crash left behind. Only ever remove a device whose ID is in there, because names say nothing about who made a device.
+- Two files in the settings folder belong to a running `ur mux`. The lock `mux-<number>.lock` says that the number is taken, and `mux-<number>.device` has the ID of its device, and of any that couldn't be removed yet. Those of `ur fetch` start with `fetch`. The next one with that name removes the devices that a crash left behind, whatever number they had. Only ever remove a device whose ID is in there, because names say nothing about who made a device.
 
 ## Dependencies
 
