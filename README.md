@@ -11,15 +11,16 @@ HTTP   https://<token>.<host>:<port>
 SOCKS  socks5h://<token>:x@<host>:<port>
 ```
 
-It can also fetch a page through such a proxy for you, without any other program:
+It can also fetch a page from another place, without a proxy and without any other program. This works with every plan:
 
 ```console
 $ ur fetch example.com --location germany
-Fetching example.com. Location: Germany.
+Connecting to URnetwork. Location: Germany.
+Fetching example.com.
 <!doctype html>…
 ```
 
-And it can run a proxy on your own computer that takes turns between several places. This one works with every plan, though more than one place needs UR Pro:
+And it can run a proxy on your own computer that takes turns between several places. This works with every plan too, though more than one place needs UR Pro:
 
 ```console
 $ ur mux --locations germany,japan
@@ -63,7 +64,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 
 Leave out a place, or the name of a proxy, and `ur` lets you pick from a list.
 
-`ur proxy create` and `ur fetch` need a UR Pro plan, because [hosted proxies](https://ur.io/docs/hosted-proxies#limits) are part of it. `ur mux` works with every plan.
+`ur proxy create` needs a UR Pro plan, because [hosted proxies](https://ur.io/docs/hosted-proxies#limits) are part of it. Everything else works with every plan, apart from `--residential` and more than one place for `ur mux`.
 
 A proxy keeps working until you remove it, but URnetwork retires one that nobody uses for 30 days.
 
@@ -99,16 +100,18 @@ ur fetch https://example.com/photo.jpg --out photo.jpg
 ```
 
 - `ur` uses `https://` unless the address says otherwise, and follows redirects.
-- Without `--location`, the page comes from the best available place. For now, URnetwork always takes that from the United States.
-- The first fetch from a place makes a proxy for it, such as `ur-fetch-germany`, and later fetches use that again. `--residential` has a proxy of its own for each place. You can remove these proxies whenever you like, because the next fetch makes a new one.
+- It doesn't use a hosted proxy. It connects to URnetwork itself, as `ur mux` does, which takes a few seconds each time.
+- Without `--location`, the page comes from the best available place. That is usually your own country, and `ur` shows which one it is.
+- `--residential` only uses connections that URnetwork classes as home broadband or mobile. It needs a UR Pro plan. If the place has no such connection at the moment, the fetch fails, because it never falls back to another kind.
+- Until it is done, it is one of the [devices](#devices) on your account, called `ur fetch`. If it can't take itself off the list, such as in a power cut, the next `ur fetch` on that computer does it.
 - The IP address isn't always the same, and isn't always a new one either.
 - With `--out`, a file that is already there is only replaced once the whole page has arrived.
 - If the website answers with an error, such as 404, `ur` exits with 1. It still prints the page that came with the error, but `--out` doesn't save it.
 - A terminal only shows text. In a pipe or a file, you get exactly what the website sent.
 - An `http://` page isn't encrypted, so URnetwork and the person whose connection you come out of can read and change it. With `https://`, they only see which website you visit.
-- Addresses on your computer or your own network don't work, because a proxy can't reach them.
+- Addresses on your computer or your own network don't work, because URnetwork can't reach them.
 
-To send headers, cookies or a form, use [curl with a proxy's URL](#urls).
+To send headers, cookies or a form, use curl with [a proxy's URL](#urls) or [`ur mux`](#take-turns-between-places).
 
 ### Take turns between places
 
@@ -232,7 +235,7 @@ My phone
 ```
 
 - `ur devices attic` shows only that device. The start of an ID works too, and so do several names. `--short` prints one line for each device, and `--json` has a few more figures.
-- These are the devices on your URnetwork account, wherever they are, and not the other things on your Wi-Fi. `ur` can't tell which one of them is this computer. A running `ur mux` is one of them too, and your proxies are in `ur proxy list`.
+- These are the devices on your URnetwork account, wherever they are, and not the other things on your Wi-Fi. `ur` can't tell which one of them is this computer. A running `ur mux` or `ur fetch` is one of them too, and your proxies are in `ur proxy list`.
 - URnetwork doesn't keep when a device went offline, only when it last connected. It forgets a device that hasn't connected for about 30 days, until you sign in on it again.
 - The system is what the app on the device says. Some apps, such as URnetwork's own program for sharing a connection, don't say.
 - When something is in the way of sharing, there is a line that says why. Most of those are in URnetwork's own words, in which a client is somebody who uses a connection. [Earnings](#earnings) has more about a device that is limited by URnetwork.

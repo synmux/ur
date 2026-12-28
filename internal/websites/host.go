@@ -1,4 +1,4 @@
-package tunnel
+package websites
 
 import (
 	"fmt"
@@ -22,7 +22,7 @@ var numericLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
 
 // localPrefixes are the addresses that mean something only inside one network
 // or one computer. URnetwork treats a connection to one as an attack on the
-// person whose connection the proxy uses. The list follows docs/IP_SECURITY.md
+// person whose connection it comes out of. The list follows docs/IP_SECURITY.md
 // in urnetwork/connect, which has the reason for each.
 var localPrefixes = parsePrefixes(
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
@@ -56,14 +56,14 @@ func isLocal(address netip.Addr) bool {
 	return slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) })
 }
 
-// LocalHostError is an address on this computer or on a local network, which a
-// proxy can't reach.
+// LocalHostError is an address on this computer or on a local network, which
+// nothing in URnetwork can reach.
 type LocalHostError struct {
 	Host string
 }
 
 func (local *LocalHostError) Error() string {
-	return fmt.Sprintf("%q is on this computer or your own network, which a proxy can't reach", local.Host)
+	return fmt.Sprintf("%q is on this computer or your own network, which URnetwork can't reach", local.Host)
 }
 
 // MailPortError is a connection to the port that URnetwork suspends accounts
@@ -92,7 +92,7 @@ func CheckPort(port string) (uint16, error) {
 	return uint16(parsedPort), nil
 }
 
-// CheckHost refuses hosts that a proxy can't reach. A public name that points to
+// CheckHost refuses hosts that URnetwork can't reach. A public name that points to
 // a local address isn't noticed, because looking it up here would tell the
 // user's own network what they fetch.
 func CheckHost(host string) error {
@@ -126,8 +126,7 @@ func CheckHost(host string) error {
 	return nil
 }
 
-// isNeverInAName reports whether a character could change what a request to the
-// proxy asks for.
+// isNeverInAName reports whether a character could never be part of a name.
 func isNeverInAName(character rune) bool {
 	return unicode.IsSpace(character) || unicode.IsControl(character) || strings.ContainsRune("/?#@[]\\:", character)
 }

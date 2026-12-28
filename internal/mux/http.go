@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/socks5"
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const (
@@ -187,8 +187,8 @@ func (server *Server) answerFailure(response http.ResponseWriter, request *http.
 		// Such as an answer that isn't HTTP.
 		err = server.report(request.Context(), "", errors.New(request.Host+" gave no proper answer"))
 	}
-	var local *tunnel.LocalHostError
-	var mail *tunnel.MailPortError
+	var local *websites.LocalHostError
+	var mail *websites.MailPortError
 	statusCode := http.StatusBadGateway
 	switch {
 	case errors.As(err, &local), errors.As(err, &mail):

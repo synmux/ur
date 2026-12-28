@@ -23,7 +23,6 @@ import (
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
 	"github.com/synmux/ur/internal/text"
-	"github.com/synmux/ur/internal/tunnel"
 )
 
 const (
@@ -54,8 +53,7 @@ type App struct {
 	EnvironmentToken string
 	APIURL           string
 	APIOptions       []api.Option
-	TunnelOptions    []tunnel.Option
-	// OpenNetwork connects to URnetwork without a hosted proxy.
+	// OpenNetwork connects this computer to URnetwork.
 	OpenNetwork   func(ctx context.Context, apiURL, version string) (exit.Network, error)
 	FetchOptions  []fetch.Option
 	ScreenOptions []tea.ProgramOption

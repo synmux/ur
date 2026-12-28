@@ -54,7 +54,7 @@ type refreshMessage struct{}
 func (app *App) showMuxScreen(ctx context.Context, session *muxSession) error {
 	screen := &muxScreen{
 		heading: session.describePort(),
-		explain: app.explain,
+		explain: app.explainPlace,
 		look:    session.snapshot,
 		renew:   func() { session.startRenewing(ctx) },
 		ended:   ctx.Done(),

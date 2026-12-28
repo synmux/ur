@@ -27,8 +27,8 @@ func TestDevicesURL(test *testing.T) {
 	}
 }
 
-func TestDestinations(test *testing.T) {
-	best, err := destinationFor(nil)
+func TestConnectLocations(test *testing.T) {
+	best, err := connectLocationFor(nil)
 	if err != nil || !best.ConnectLocationId.BestAvailable || best.ConnectLocationId.LocationId != nil {
 		test.Errorf("the best available is %+v, %v", best, err)
 	}
@@ -38,7 +38,7 @@ func TestDestinations(test *testing.T) {
 		ID: city, Type: api.LocationTypeCity, Name: "Berlin", City: "Berlin", Region: "State of Berlin", Country: "Germany", CountryCode: "de",
 		CityLocationID: city, RegionLocationID: region, CountryLocationID: country,
 	}
-	berlin, err := destinationFor(&place)
+	berlin, err := connectLocationFor(&place)
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -50,13 +50,13 @@ func TestDestinations(test *testing.T) {
 		test.Errorf("Berlin is %+v", berlin)
 	}
 
-	germany, err := destinationFor(&api.Location{ID: country, Type: api.LocationTypeCountry, Name: "Germany", CountryLocationID: country})
+	germany, err := connectLocationFor(&api.Location{ID: country, Type: api.LocationTypeCountry, Name: "Germany", CountryLocationID: country})
 	if err != nil || germany.CityLocationId != nil || germany.RegionLocationId != nil || germany.LocationType != sdk.LocationTypeCountry {
 		test.Errorf("Germany is %+v, %v", germany, err)
 	}
 	for _, broken := range []api.Location{{Name: "Nowhere"}, {ID: "nonsense", Name: "Nowhere"}, {ID: city, RegionLocationID: "nonsense"}} {
-		if destination, err := destinationFor(&broken); err == nil {
-			test.Errorf("%+v became %+v, want an error", broken, destination)
+		if place, err := connectLocationFor(&broken); err == nil {
+			test.Errorf("%+v became %+v, want an error", broken, place)
 		}
 	}
 }

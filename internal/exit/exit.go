@@ -17,7 +17,7 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/text"
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const (
@@ -26,6 +26,9 @@ const (
 	// longestWait is how long nobody can be there before that is a problem. The
 	// first people usually come within 10 seconds.
 	longestWait = 30 * time.Second
+	// longestWaitForHomes is the same when URnetwork says that nobody shares a home
+	// connection. It also says so while ur still tries everybody whom it knows.
+	longestWaitForHomes = 10 * time.Second
 	// longestSearch is how long to look for other people before the same ones will
 	// do.
 	longestSearch = 25 * time.Second
@@ -38,14 +41,25 @@ const (
 // What can be in the way of a place. URnetwork keeps trying, so all of them can go
 // away by themselves.
 var (
-	ErrNobody     = errors.New("nobody shares a connection there at the moment, but ur keeps looking")
-	ErrNoAnswer   = errors.New("the people who share a connection there don't answer, but ur keeps trying")
+	ErrNobody     = errors.New("nobody shares a connection there at the moment")
+	ErrNoHomes    = errors.New("nobody shares a home or mobile connection there at the moment")
+	ErrNoAnswer   = errors.New("the people who share a connection there don't answer")
 	ErrCutOff     = errors.New("there is no way to URnetwork at the moment. Check your Internet connection")
-	ErrTooOften   = errors.New("URnetwork limits how often this computer can connect, but ur keeps trying")
+	ErrTooOften   = errors.New("URnetwork limits how often this computer can connect")
 	ErrNotAllowed = errors.New("URnetwork doesn't let this computer connect")
 	ErrWrongClock = errors.New("the clock of this computer is wrong, and URnetwork needs the right time")
 	ErrNoData     = errors.New("your account has no data left. Run `ur account` to see how much it has")
+	ErrNeedsPro   = errors.New("using only home and mobile connections needs URnetwork's Pro plan")
 )
+
+// Destination is where connections come out.
+type Destination struct {
+	// Place is nil for the best available.
+	Place *api.Location
+	// ResidentialOnly leaves out everybody who doesn't share a home or mobile
+	// connection. It needs URnetwork's Pro plan.
+	ResidentialOnly bool
+}
 
 // Person is somebody who shares their connection at a place.
 type Person struct {
@@ -56,9 +70,9 @@ type Person struct {
 
 // Network makes connections to URnetwork.
 type Network interface {
-	// Open starts to connect to a place. A nil place is the best available. The
-	// secret is that of a device on the account, which only this connection uses.
-	Open(secret string, place *api.Location) (Device, error)
+	// Open starts to connect. The secret is that of a device on the account, which
+	// only this connection uses.
+	Open(secret string, destination Destination) (Device, error)
 	// Close ends everything that the network opened.
 	Close()
 }
@@ -130,14 +144,41 @@ func (exit *Exit) Status() Status {
 		exit.aloneSince = now
 	}
 	switch {
-	case trouble != nil && errors.Is(trouble, ErrNoData):
-		return Status{Problem: trouble}
-	case now.Sub(exit.aloneSince) < longestWait:
+	case now.Sub(exit.aloneSince) < patienceWith(trouble):
 		return Status{}
 	case trouble != nil:
 		return Status{Problem: trouble}
 	}
 	return Status{Problem: ErrNobody}
+}
+
+// patienceWith returns how long to wait for people in spite of some trouble.
+func patienceWith(trouble error) time.Duration {
+	switch {
+	case errors.Is(trouble, ErrNoData), errors.Is(trouble, ErrNeedsPro):
+		return 0 // nobody will come
+	case errors.Is(trouble, ErrNoHomes):
+		return longestWaitForHomes
+	}
+	return longestWait
+}
+
+// Wait returns the status when somebody can carry connections. It gives up when
+// there is a problem, which is the error then.
+func (exit *Exit) Wait(ctx context.Context) (Status, error) {
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+	for {
+		status := exit.Status()
+		if status.IsReady || status.Problem != nil {
+			return status, status.Problem
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return status, ctx.Err()
+		}
+	}
 }
 
 func (exit *Exit) noticeLocked(people []Person) {
@@ -187,7 +228,7 @@ func (exit *Exit) Renew(ctx context.Context) bool {
 // DialContext opens a connection to a website, given as a host and port. It refuses
 // addresses that would get the account into trouble.
 func (exit *Exit) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := tunnel.CheckAddress(address)
+	host, port, err := websites.CheckAddress(address)
 	if err != nil {
 		return nil, err
 	}
@@ -214,12 +255,12 @@ func explain(host string, port uint16, err error) error {
 	var waiting net.Error
 	switch {
 	case isMissing(err):
-		return tunnel.NoWebsite(host, err)
+		return websites.NoWebsite(host, err)
 	case errors.As(err, &waiting) && waiting.Timeout():
-		return tunnel.OutOfTime(host, port, err)
+		return websites.OutOfTime(host, port, err)
 	case strings.Contains(err.Error(), saysRefused):
-		return tunnel.RefusedBy(host, port, err)
+		return websites.RefusedBy(host, port, err)
 	}
 	reason := text.Truncate(strings.Join(strings.Fields(text.Printable(err.Error())), " "), maximumReasonLength)
-	return tunnel.NewError(tunnel.OtherFailure, fmt.Sprintf("URnetwork couldn't connect to %s: %s", host, strings.TrimRight(reason, ".")), err)
+	return websites.NewError(websites.OtherFailure, fmt.Sprintf("URnetwork couldn't connect to %s: %s", host, strings.TrimRight(reason, ".")), err)
 }

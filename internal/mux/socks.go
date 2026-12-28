@@ -15,7 +15,7 @@ import (
 
 	"github.com/synmux/ur/internal/socks5"
 	"github.com/synmux/ur/internal/text"
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const (
@@ -180,24 +180,22 @@ func (server *Server) connectSOCKS(ctx context.Context, client *socksClient, add
 
 // replyFor chooses what SOCKS has to say about a failure.
 func replyFor(err error) socks5.Reply {
-	var local *tunnel.LocalHostError
-	var mail *tunnel.MailPortError
+	var local *websites.LocalHostError
+	var mail *websites.MailPortError
 	if errors.As(err, &local) || errors.As(err, &mail) {
 		return socks5.NotAllowed
 	}
 	if errors.Is(err, ErrNoPlaces) {
 		return socks5.NetworkUnreachable
 	}
-	var failed *tunnel.Error
+	var failed *websites.Error
 	if errors.As(err, &failed) {
 		switch failed.Failure {
-		case tunnel.Unreachable:
+		case websites.Unreachable:
 			return socks5.HostUnreachable
-		case tunnel.Refused:
+		case websites.Refused:
 			return socks5.ConnectionRefused
-		case tunnel.NoExit:
-			return socks5.NetworkUnreachable
-		case tunnel.OtherFailure, tunnel.ProxyGone, tunnel.NeedsPro:
+		case websites.OtherFailure:
 		}
 	}
 	return socks5.GeneralFailure
@@ -230,7 +228,7 @@ func (server *Server) carryUDP(ctx context.Context, client *socksClient, announc
 	defer func() { _ = packets.Close() }()
 
 	opening, stopWatching := client.whileThere(ctx)
-	website, err := server.open(opening, "UDP", func(ctx context.Context, dialer tunnel.Dialer) (net.Conn, error) {
+	website, err := server.open(opening, "UDP", func(ctx context.Context, dialer websites.Dialer) (net.Conn, error) {
 		carrier, carriesUDP := dialer.(packetDialer)
 		if !carriesUDP {
 			return nil, errOnlyTCP

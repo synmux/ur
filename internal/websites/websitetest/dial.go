@@ -1,4 +1,4 @@
-package tunneltest
+package websitetest
 
 import (
 	"context"
@@ -20,13 +20,12 @@ const (
 // errRefused is how URnetwork's SDK puts it.
 var errRefused = errors.New("connection was refused")
 
-// DialSite opens a connection to a website or a server for UDP without a proxy, as
-// URnetwork's SDK does. The user names the one who asks. Failures look like those
-// of the SDK too.
-func (network *Network) DialSite(ctx context.Context, user, kind, address string) (net.Conn, error) {
+// Dial opens a connection to a website or a server for UDP, as URnetwork's SDK
+// does. The user names the one who asks. Failures look like those of the SDK too.
+func (network *Network) Dial(ctx context.Context, user, kind, address string) (net.Conn, error) {
 	network.mutex.Lock()
-	network.tunnels = append(network.tunnels, Tunnel{User: user, Kind: kind, Address: address})
-	isSilent := network.isSilent || network.silent[address]
+	network.connections = append(network.connections, Connection{User: user, Kind: kind, Address: address})
+	isSilent := network.silent[address]
 	isRefused := network.refused[address]
 	siteAddress, isSite := network.sites[address]
 	greeting := network.greetings[address]
@@ -52,22 +51,22 @@ func (network *Network) DialSite(ctx context.Context, user, kind, address string
 	return &greetedConnection{Conn: site, reader: io.MultiReader(strings.NewReader(greeting), site)}, nil
 }
 
-// IgnoreSite makes DialSite wait forever for a host and port.
-func (network *Network) IgnoreSite(address string) {
+// Ignore makes Dial wait forever for a host and port.
+func (network *Network) Ignore(address string) {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
 	network.silent[address] = true
 }
 
-// RefuseSite makes DialSite find nothing at a host and port.
-func (network *Network) RefuseSite(address string) {
+// Refuse makes Dial find nothing at a host and port.
+func (network *Network) Refuse(address string) {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
 	network.refused[address] = true
 }
 
 // AddUDPServer puts a server for UDP at a host and port, with what it sends back
-// for each datagram. It can't be reached through the proxy.
+// for each datagram.
 func (network *Network) AddUDPServer(address string, answer func([]byte) []byte) {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()

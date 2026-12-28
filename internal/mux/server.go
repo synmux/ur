@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const (
@@ -46,7 +46,7 @@ func (reported *reportedError) Unwrap() error { return reported.cause }
 // open makes a connection through the place whose turn it is. It starts again when
 // that place goes out of use in the meantime.
 func (server *Server) open(
-	ctx context.Context, target string, connect func(context.Context, tunnel.Dialer) (net.Conn, error),
+	ctx context.Context, target string, connect func(context.Context, websites.Dialer) (net.Conn, error),
 ) (*trackedConnection, error) {
 	live := server.monitor.start(target)
 	for {
@@ -87,10 +87,10 @@ func (server *Server) report(ctx context.Context, place string, problem error) e
 
 // dial opens a connection to a website.
 func (server *Server) dial(ctx context.Context, address string) (*trackedConnection, error) {
-	if _, _, err := tunnel.CheckAddress(address); err != nil {
+	if _, _, err := websites.CheckAddress(address); err != nil {
 		return nil, server.report(ctx, "", err) // it would be the same from every place
 	}
-	return server.open(ctx, address, func(ctx context.Context, dialer tunnel.Dialer) (net.Conn, error) {
+	return server.open(ctx, address, func(ctx context.Context, dialer websites.Dialer) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp", address)
 	})
 }

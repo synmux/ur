@@ -85,9 +85,9 @@ var silenceLogs = sync.OnceFunc(func() {
 	log.SetOutput(io.Discard)
 })
 
-// Open starts to connect to a place.
-func (network *sdkNetwork) Open(secret string, place *api.Location) (Device, error) {
-	destination, err := destinationFor(place)
+// Open starts to connect.
+func (network *sdkNetwork) Open(secret string, destination Destination) (Device, error) {
+	place, err := connectLocationFor(destination.Place)
 	if err != nil {
 		return nil, err
 	}
@@ -109,9 +109,11 @@ func (network *sdkNetwork) Open(secret string, place *api.Location) (Device, err
 	device.SetRouteLocal(false)
 	device.SetProvideMode(sdk.ProvideModeNone)
 	device.SetProvidePaused(true)
-	device.SetPerformanceProfile(sdk.DefaultPerformanceProfile())
-	device.SetConnectLocation(destination)
-	return &sdkDevice{device: device, destination: destination}, nil
+	profile := sdk.DefaultPerformanceProfile()
+	profile.ResidentialOnly = destination.ResidentialOnly
+	device.SetPerformanceProfile(profile)
+	device.SetConnectLocation(place)
+	return &sdkDevice{device: device, place: place}, nil
 }
 
 // Close ends every connection.
@@ -128,8 +130,8 @@ func (network *sdkNetwork) Close() {
 	network.space.Close()
 }
 
-// destinationFor describes a place the way that the SDK wants it.
-func destinationFor(place *api.Location) (*sdk.ConnectLocation, error) {
+// connectLocationFor describes a place the way that the SDK wants it.
+func connectLocationFor(place *api.Location) (*sdk.ConnectLocation, error) {
 	if place == nil {
 		return &sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{BestAvailable: true}}, nil
 	}
@@ -165,18 +167,18 @@ func destinationFor(place *api.Location) (*sdk.ConnectLocation, error) {
 type sdkDevice struct {
 	// device isn't embedded, because it has a DialContext that can use this
 	// computer's own way to the Internet.
-	device      *sdk.DeviceLocal
-	destination *sdk.ConnectLocation
+	device *sdk.DeviceLocal
+	place  *sdk.ConnectLocation
 }
 
 // DialContext opens a connection through URnetwork, or none at all.
-func (place *sdkDevice) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return place.device.DialTunnelOnlyContext(ctx, network, address)
+func (connection *sdkDevice) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return connection.device.DialTunnelOnlyContext(ctx, network, address)
 }
 
 // People returns those who can carry connections now.
-func (place *sdkDevice) People() []Person {
-	connected := place.device.GetConnectedProviderLocations()
+func (connection *sdkDevice) People() []Person {
+	connected := connection.device.GetConnectedProviderLocations()
 	people := make([]Person, 0, connected.Len())
 	for index := range connected.Len() {
 		provider := connected.Get(index)
@@ -186,8 +188,8 @@ func (place *sdkDevice) People() []Person {
 }
 
 // Trouble translates what the SDK reports.
-func (place *sdkDevice) Trouble() error {
-	if contract := place.device.GetContractStatus(); contract != nil {
+func (connection *sdkDevice) Trouble() error {
+	if contract := connection.device.GetContractStatus(); contract != nil {
 		switch {
 		case contract.InsufficientBalance:
 			return ErrNoData
@@ -195,7 +197,13 @@ func (place *sdkDevice) Trouble() error {
 			return ErrNotAllowed
 		}
 	}
-	return troubleFor(place.device.GetWindowStatus().StallReason)
+	switch connection.device.GetExitFilterStatus() {
+	case sdk.ExitFilterStatusUpgradeRequired:
+		return ErrNeedsPro
+	case sdk.ExitFilterStatusNoResidentialSupply:
+		return ErrNoHomes
+	}
+	return troubleFor(connection.device.GetWindowStatus().StallReason)
 }
 
 // troubleFor names one of the SDK's reasons for having nobody.
@@ -216,13 +224,13 @@ func troubleFor(stallReason string) error {
 }
 
 // Avoid stops using some people until Reconnect.
-func (place *sdkDevice) Avoid(people []Person) {
+func (connection *sdkDevice) Avoid(people []Person) {
 	for _, person := range people {
 		if identifier, err := sdk.ParseId(person.ID); err == nil {
-			place.device.RemoveConnectedProvider(identifier)
+			connection.device.RemoveConnectedProvider(identifier)
 		}
 	}
 }
 
 // Reconnect starts over with anybody.
-func (place *sdkDevice) Reconnect() { place.device.Reconnect(place.destination) }
+func (connection *sdkDevice) Reconnect() { connection.device.Reconnect(connection.place) }

@@ -8,7 +8,7 @@ import (
 	"math/rand/v2"
 	"sync"
 
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 // ErrNoPlaces means that connections can't use any place, and that this isn't
@@ -41,7 +41,7 @@ type PlaceStatus struct {
 // route is a way out that connections can use until its context ends.
 type route struct {
 	name     string
-	dialer   tunnel.Dialer
+	dialer   websites.Dialer
 	lifetime context.Context
 	end      context.CancelFunc
 }
@@ -90,7 +90,7 @@ func NewRotation(ctx context.Context, names []string) *Rotation {
 
 // Use makes a place ready. The connections that it has already go on when they use
 // the same dialer.
-func (rotation *Rotation) Use(index int, dialer tunnel.Dialer) {
+func (rotation *Rotation) Use(index int, dialer websites.Dialer) {
 	rotation.mutex.Lock()
 	defer rotation.mutex.Unlock()
 	changing := rotation.places[index]

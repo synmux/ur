@@ -15,7 +15,6 @@ import (
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/credentials"
 	"github.com/synmux/ur/internal/text"
-	"github.com/synmux/ur/internal/tunnel"
 )
 
 // errCancelled means that the user backed out of a prompt.
@@ -64,9 +63,7 @@ const needsProExplanation = "Hosted proxies are part of URnetwork's Pro plan, wh
 // part of the account's plan.
 func needsPro(err error) bool {
 	var refusal *api.RefusalError
-	var failed *tunnel.Error
-	return errors.As(err, &refusal) && refusal.HostedProxiesNeedPro() ||
-		errors.As(err, &failed) && failed.Failure == tunnel.NeedsPro
+	return errors.As(err, &refusal) && refusal.HostedProxiesNeedPro()
 }
 
 // sentences treats every line of a message as a sentence. An error that joins

@@ -17,8 +17,8 @@ import (
 
 	"github.com/synmux/ur/internal/exit"
 	"github.com/synmux/ur/internal/socks5"
-	"github.com/synmux/ur/internal/tunnel"
-	"github.com/synmux/ur/internal/tunnel/tunneltest"
+	"github.com/synmux/ur/internal/websites"
+	"github.com/synmux/ur/internal/websites/websitetest"
 )
 
 const longestAnswer = 10 * time.Second
@@ -83,8 +83,8 @@ func TestUDPReachesSeveralServers(test *testing.T) {
 	servers := map[socks5.Address]string{
 		{Host: "9.9.9.9", Port: 53}:             "9.9.9.9",
 		{Host: "2620:fe::fe", Port: 53}:         "2620:fe::fe",
-		{Host: "time.example", Port: 123}:       tunneltest.NamedUDPServerIP, // as programs expect
-		{Host: "other-time.example", Port: 124}: tunneltest.NamedUDPServerIP,
+		{Host: "time.example", Port: 123}:       websitetest.NamedUDPServerIP, // as programs expect
+		{Host: "other-time.example", Port: 124}: websitetest.NamedUDPServerIP,
 	}
 	relay := associate(test, current)
 	want := map[string]bool{}
@@ -107,7 +107,7 @@ func TestUDPReachesSeveralServers(test *testing.T) {
 	if _, contents := receive(test, relay); contents != "time.example got another question" {
 		test.Errorf("received %q", contents)
 	}
-	if reached := sites.Tunnels(); len(reached) != len(servers) {
+	if reached := sites.Connections(); len(reached) != len(servers) {
 		test.Errorf("ur opened %+v, want one way to each server", reached)
 	}
 }
@@ -117,7 +117,7 @@ func TestUDPFailuresComeWithTheNextDatagram(test *testing.T) {
 	relay := associate(test, current)
 	missing := socks5.Address{Host: "missing.example", Port: 53}
 	refused := socks5.Address{Host: "192.0.2.1", Port: 53}
-	sites.RefuseSite(refused.String())
+	sites.Refuse(refused.String())
 	for range 2 { // and after that, ur tries again
 		if err := waitForFailure(test, relay, missing); !strings.Contains(err.Error(), `there's no website at "missing.example"`) {
 			test.Errorf("error = %v", err)
@@ -131,18 +131,18 @@ func TestUDPFailuresComeWithTheNextDatagram(test *testing.T) {
 func TestUDPRefusesWhatTCPRefuses(test *testing.T) {
 	current, sites := newExit(test)
 	relay := associate(test, current)
-	var local *tunnel.LocalHostError
+	var local *websites.LocalHostError
 	if _, err := relay.Write(datagramFor(test, socks5.Address{Host: "192.168.1.1", Port: 53}, "question")); !errors.As(err, &local) {
 		test.Errorf("a local address = %v", err)
 	}
-	var mail *tunnel.MailPortError
+	var mail *websites.MailPortError
 	if _, err := relay.Write(datagramFor(test, socks5.Address{Host: "mail.example", Port: 25}, "question")); !errors.As(err, &mail) {
 		test.Errorf("port 25 = %v", err)
 	}
 	if _, err := relay.Write([]byte("nonsense")); err == nil {
 		test.Error("ur sent nonsense somewhere")
 	}
-	if reached := sites.Tunnels(); len(reached) != 0 {
+	if reached := sites.Connections(); len(reached) != 0 {
 		test.Errorf("%+v reached URnetwork", reached)
 	}
 }
@@ -157,7 +157,7 @@ func TestUDPToANameWithOnlyIPv6(test *testing.T) {
 		if network != "udp6" {
 			return nil, &net.DNSError{Err: "no such host", Name: "six.example", IsNotFound: true}
 		}
-		return sites.DialSite(ctx, "six", network, address)
+		return sites.Dial(ctx, "six", network, address)
 	}}
 	relay := associate(test, exit.New(device, time.Now))
 	send(test, relay, server, "question")

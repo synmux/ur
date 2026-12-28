@@ -26,9 +26,7 @@ import (
 
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/exit"
-	"github.com/synmux/ur/internal/exit/exittest"
 	"github.com/synmux/ur/internal/settings"
-	"github.com/synmux/ur/internal/tunnel/tunneltest"
 )
 
 const longestMuxWait = 10 * time.Second
@@ -51,75 +49,9 @@ func (buffer *sharedBuffer) String() string {
 	return buffer.contents.String()
 }
 
-// muxFixture is ur with a stand-in for the connection to URnetwork.
-type muxFixture struct {
-	*fixture
-	sites *tunneltest.Network
-	// isEmpty makes places have nobody at first.
-	isEmpty bool
-
-	mutex    sync.Mutex
-	networks []*exittest.Network
-}
-
-func newMuxFixture(test *testing.T) *muxFixture {
-	test.Helper()
-	created := &muxFixture{fixture: newSignedInFixture(test), sites: tunneltest.New(test)}
-	created.sites.AddSite("site.example", respond(http.StatusOK, "the page"))
-	created.server.SetBalance("Pro", 0, 0, 0)
-	created.app.OpenNetwork = func(context.Context, string, string) (exit.Network, error) {
-		opened := exittest.New(created.sites)
-		if created.isEmpty {
-			opened.StartEmpty()
-		}
-		created.mutex.Lock()
-		defer created.mutex.Unlock()
-		created.networks = append(created.networks, opened)
-		return opened, nil
-	}
-	return created
-}
-
-// network returns the latest connection to URnetwork, of how many there were.
-func (fixture *muxFixture) network(count int) *exittest.Network {
-	fixture.test.Helper()
-	fixture.mutex.Lock()
-	defer fixture.mutex.Unlock()
-	if len(fixture.networks) != count {
-		fixture.test.Fatalf("ur connected %d times, want %d", len(fixture.networks), count)
-	}
-	return fixture.networks[count-1]
-}
-
-// deviceNames returns the sorted names of the devices that ur has on the account.
-func (fixture *muxFixture) deviceNames() []string {
-	var names []string
-	for _, device := range fixture.server.Devices() {
-		if device.ParentID == "" {
-			names = append(names, device.Name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
-func (fixture *muxFixture) expectDevices(want ...string) {
-	fixture.test.Helper()
-	if names := fixture.deviceNames(); !slices.Equal(names, want) {
-		fixture.test.Errorf("the account has the devices %q, want %q", names, want)
-	}
-}
-
-// setClock gives ur a clock that is ahead by what the result holds.
-func (fixture *muxFixture) setClock() (elapsed *atomic.Int64) {
-	elapsed = &atomic.Int64{}
-	fixture.app.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
-	return elapsed
-}
-
 // runningMux is a `ur mux` that a test talks to.
 type runningMux struct {
-	fixture *muxFixture
+	fixture *linkedFixture
 	stdout  sharedBuffer
 	stderr  sharedBuffer
 	keys    *io.PipeWriter
@@ -131,7 +63,7 @@ type runningMux struct {
 }
 
 // startMux runs `ur mux` and waits until it listens.
-func startMux(fixture *muxFixture, arguments ...string) *runningMux {
+func startMux(fixture *linkedFixture, arguments ...string) *runningMux {
 	fixture.test.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	started := &runningMux{fixture: fixture, stop: stop, ended: make(chan int, 1)}
@@ -252,7 +184,7 @@ func (running *runningMux) expectOutput(wanted string) {
 // usedPlaces returns the sorted names of the places that connections went through.
 func (running *runningMux) usedPlaces() []string {
 	var names []string
-	for _, reached := range running.fixture.sites.Tunnels() {
+	for _, reached := range running.fixture.sites.Connections() {
 		names = append(names, reached.User)
 	}
 	slices.Sort(names)
@@ -288,7 +220,7 @@ func TestMuxTakesTurnsBetweenPlaces(test *testing.T) {
 		"HTTP":  {[]string{"--http"}, "http"},
 	} {
 		test.Run(kind, func(test *testing.T) {
-			fixture := newMuxFixture(test)
+			fixture := newLinkedFixture(test)
 			// Berlin is there twice, and gets one turn.
 			running := startMux(fixture, append([]string{
 				"--port", freePort(test), "-l", `germany, "berlin, germany" ,,`, "--locations=berlin,best",
@@ -344,7 +276,7 @@ func TestMuxTakesTurnsBetweenPlaces(test *testing.T) {
 }
 
 func TestMuxUsesTheNextFreePort(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	for arguments, lowest := range map[string]int{"--http": 6880, "": 6800} {
 		running := startMux(fixture, strings.Fields(arguments)...)
 		if port, err := strconv.Atoi(running.localURL().Port()); err != nil || port < lowest || port > lowest+50 {
@@ -366,7 +298,7 @@ func TestMuxUsesTheNextFreePort(test *testing.T) {
 }
 
 func TestSeveralMuxesHaveTheirOwnDevices(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	first := startMux(fixture, "--port", freePort(test))
 	second := startMux(fixture, "--port", freePort(test))
 	third := startMux(fixture, "--port", freePort(test))
@@ -381,7 +313,7 @@ func TestSeveralMuxesHaveTheirOwnDevices(test *testing.T) {
 }
 
 func TestMuxExplainsWhatIsWrong(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	for _, wrong := range []struct {
 		want      string
 		arguments []string
@@ -405,7 +337,7 @@ func TestMuxExplainsWhatIsWrong(test *testing.T) {
 }
 
 func TestMuxOnTheFreePlan(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	fixture.server.SetBalance("Free", 0, 0, 0)
 	fixture.mustFail("More than one location needs URnetwork's Pro plan. ur connects once for each location, "+
 		"and the Free plan is for 2 devices at a time. Choose one location, or see https://ur.io/products.", "mux", "--locations", "germany,berlin")
@@ -423,7 +355,7 @@ func TestMuxOnTheFreePlan(test *testing.T) {
 }
 
 func TestMuxWaitsUntilSomebodyIsThere(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	fixture.isEmpty = true
 	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
 	got := make(chan error, 1)
@@ -446,7 +378,7 @@ func TestMuxWaitsUntilSomebodyIsThere(test *testing.T) {
 }
 
 func TestMuxRemovesWhatTheLastOneLeft(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	running := startMux(fixture, "--port", freePort(test))
 	left := fixture.server.Devices()[0].ClientID
 	fixture.server.Fail(apitest.PathRemoveDevice, apitest.Fault{Refusal: "Not today."})
@@ -470,17 +402,8 @@ func TestMuxRemovesWhatTheLastOneLeft(test *testing.T) {
 	}
 }
 
-func (fixture *muxFixture) settingsPath() string {
-	fixture.test.Helper()
-	path, err := fixture.app.Settings.Path()
-	if err != nil {
-		fixture.test.Fatal(err)
-	}
-	return path
-}
-
 func TestMuxWithAStrangeRecord(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	for contents, removals := range map[string]int{
 		"":               1,
 		"not an ID":      1,
@@ -498,7 +421,7 @@ func TestMuxWithAStrangeRecord(test *testing.T) {
 }
 
 func TestMuxWithoutASettingsFolder(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	inTheWay := filepath.Join(test.TempDir(), "file")
 	if err := os.WriteFile(inTheWay, nil, 0o600); err != nil {
 		test.Fatal(err)
@@ -514,7 +437,7 @@ func TestMuxWithoutASettingsFolder(test *testing.T) {
 }
 
 func TestMuxLeavesNothingBehindWhenItCannotStart(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	var requests atomic.Int64
 	fixture.server.Before(apitest.PathCreateDevice, func() {
 		if requests.Add(1) == 2 { // a part
@@ -535,7 +458,7 @@ func TestMuxLeavesNothingBehindWhenItCannotStart(test *testing.T) {
 }
 
 func TestStoppingMuxBeforeItListens(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var requests atomic.Int64
@@ -554,8 +477,8 @@ func TestStoppingMuxBeforeItListens(test *testing.T) {
 }
 
 func TestMuxPrintsFailures(test *testing.T) {
-	fixture := newMuxFixture(test)
-	fixture.sites.RefuseSite("down.example:443")
+	fixture := newLinkedFixture(test)
+	fixture.sites.Refuse("down.example:443")
 	running := startMux(fixture, "--http", "--port", freePort(test), "--locations", "germany")
 	for range 3 {
 		if page, err := running.get("https://down.example"); err == nil {
@@ -575,7 +498,7 @@ func TestMuxPrintsFailures(test *testing.T) {
 }
 
 func TestMuxSaysWhichPlacesWork(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	elapsed := fixture.setClock()
 	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
 	running.expectOutput("Germany is ready.\n")
@@ -602,7 +525,7 @@ func TestMuxSaysWhichPlacesWork(test *testing.T) {
 }
 
 func TestMuxNoticesThatItsDeviceWasRemoved(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	elapsed := fixture.setClock()
 	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
 	running.failOnce()
@@ -628,7 +551,7 @@ func TestMuxNoticesThatItsDeviceWasRemoved(test *testing.T) {
 }
 
 func TestMuxStaysWithItsAccount(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	elapsed := fixture.setClock()
 	first := fixture.savedToken()
 	renewed := apitest.Token(time.Now().Add(60 * day))
@@ -651,7 +574,7 @@ func TestMuxStaysWithItsAccount(test *testing.T) {
 }
 
 // startMuxScreen runs `ur mux` with its display.
-func startMuxScreen(fixture *muxFixture, arguments ...string) *runningMux {
+func startMuxScreen(fixture *linkedFixture, arguments ...string) *runningMux {
 	fixture.test.Helper()
 	fixture.app.Interactive = true
 	running := startMux(fixture, append([]string{"--port", freePort(fixture.test)}, arguments...)...)
@@ -660,7 +583,7 @@ func startMuxScreen(fixture *muxFixture, arguments ...string) *runningMux {
 }
 
 func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	elapsed := fixture.setClock()
 	running := startMuxScreen(fixture, "--locations", "germany")
 	fixture.server.RemoveDevice(fixture.server.Devices()[0].ClientID)
@@ -687,7 +610,7 @@ func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
 }
 
 func TestMuxScreenGetsNewAddresses(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	fixture.sites.AddServer("server.example:993", "ready ", func(connection net.Conn) { _, _ = io.Copy(io.Discard, connection) })
 	running := startMuxScreen(fixture, "--http", "--locations", "germany,berlin,best")
 	running.waitForScreen("ready, in Iceland")
@@ -744,7 +667,7 @@ func TestMuxScreenGetsNewAddresses(test *testing.T) {
 }
 
 func TestMuxScreenConnectsAgain(test *testing.T) {
-	fixture := newMuxFixture(test)
+	fixture := newLinkedFixture(test)
 	var isBroken atomic.Bool
 	open := fixture.app.OpenNetwork
 	fixture.app.OpenNetwork = func(ctx context.Context, apiURL, version string) (exit.Network, error) {

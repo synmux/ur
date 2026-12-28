@@ -2,7 +2,6 @@ package proxy_test
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,31 +12,26 @@ import (
 
 func TestFromRecordURLs(test *testing.T) {
 	cases := map[string]struct {
-		access  api.ProxyAccess
-		http    string
-		private string
-		socks   string
+		access api.ProxyAccess
+		http   string
+		socks  string
 	}{
 		"token in the host name": {
-			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abc.proxy.example:8443", SOCKSURL: "socks5h://proxy.example:1080"},
-			http:    "https://abc.proxy.example:8443",
-			private: "https://AbC:@proxy.example:8443",
-			socks:   "socks5h://AbC:x@proxy.example:1080",
+			access: api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abc.proxy.example:8443", SOCKSURL: "socks5h://proxy.example:1080"},
+			http:   "https://abc.proxy.example:8443",
+			socks:  "socks5h://AbC:x@proxy.example:1080",
 		},
 		"token with a full stop in the host name": {
-			access:  api.ProxyAccess{Token: "Ab.C", HTTPSURL: "https://ab.c.proxy.example:8443"},
-			http:    "https://ab.c.proxy.example:8443",
-			private: "https://Ab.C:@proxy.example:8443",
+			access: api.ProxyAccess{Token: "Ab.C", HTTPSURL: "https://ab.c.proxy.example:8443"},
+			http:   "https://ab.c.proxy.example:8443",
 		},
 		"host name that only starts like the token": {
-			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abcd.proxy.example:8443"},
-			http:    "https://AbC:@abcd.proxy.example:8443",
-			private: "https://AbC:@abcd.proxy.example:8443",
+			access: api.ProxyAccess{Token: "AbC", HTTPSURL: "https://abcd.proxy.example:8443"},
+			http:   "https://AbC:@abcd.proxy.example:8443",
 		},
 		"token sent apart": {
-			access:  api.ProxyAccess{Token: "AbC", HTTPSURL: "https://proxy.example:8443"},
-			http:    "https://AbC:@proxy.example:8443",
-			private: "https://AbC:@proxy.example:8443",
+			access: api.ProxyAccess{Token: "AbC", HTTPSURL: "https://proxy.example:8443"},
+			http:   "https://AbC:@proxy.example:8443",
 		},
 	}
 	for name, testCase := range cases {
@@ -48,9 +42,6 @@ func TestFromRecordURLs(test *testing.T) {
 			}
 			if converted.HTTPURL != testCase.http || converted.SOCKSURL != testCase.socks {
 				test.Errorf("HTTP = %q, SOCKS = %q", converted.HTTPURL, converted.SOCKSURL)
-			}
-			if converted.PrivateHTTPURL != testCase.private {
-				test.Errorf("the private address is %q, want %q", converted.PrivateHTTPURL, testCase.private)
 			}
 		})
 	}
@@ -135,87 +126,13 @@ func TestNotesFitAndSurvive(test *testing.T) {
 	}
 }
 
-func TestProxiesForFetchBelongToOnePlaceAndKind(test *testing.T) {
-	long := strings.Repeat("é", 120) // 240 bytes
-	places := map[string]*api.Location{
-		"best available": nil,
-		"country":        {ID: "1", Type: api.LocationTypeCountry, Name: "Georgia", Country: "Georgia"},
-		"state":          {ID: "2", Type: api.LocationTypeRegion, Name: "Georgia", Region: "Georgia", Country: "United States"},
-		// These differ only in a part that doesn't fit.
-		"long region":        {ID: "3", Type: api.LocationTypeCity, Name: "Munich", Region: long, Country: "Germany"},
-		"another region":     {ID: "4", Type: api.LocationTypeCity, Name: "Munich", Region: long + "!", Country: "Germany"},
-		"long everything":    {ID: "5", Type: api.LocationTypeCity, Name: long, Region: long, Country: long},
-		"another everything": {ID: "6", Type: api.LocationTypeCity, Name: long, Region: long, Country: long + "!"},
-	}
-	records := []api.ProxyRecord{{ClientID: "ordinary", Note: proxy.NoteFor(nil, false)}, {ClientID: "ordinary", Note: proxy.NoteFor(nil, true)}}
-	forEach := func(check func(owner string, place *api.Location, residentialOnly bool)) {
-		for placeName, place := range places {
-			for _, residentialOnly := range []bool{false, true} {
-				check(fmt.Sprintf("%s, residential=%v", placeName, residentialOnly), place, residentialOnly)
-			}
-		}
-	}
-	forEach(func(owner string, place *api.Location, residentialOnly bool) {
-		if found := proxy.FindForFetch(records, place, residentialOnly); len(found) > 0 {
-			test.Errorf("%s would use the proxies of others: %+v", owner, found)
-		}
-		wanted := proxy.NewForFetch(place, residentialOnly, nil)
-		if len(wanted.Note) > api.MaximumProxyNoteLength {
-			test.Errorf("note %q has %d bytes, over the limit of %d", wanted.Note, len(wanted.Note), api.MaximumProxyNoteLength)
-		}
-		if wanted.Location != place || wanted.ResidentialOnly != residentialOnly {
-			test.Errorf("%s: the new proxy is %+v", owner, wanted)
-		}
-		record := api.ProxyRecord{ClientID: owner, Note: wanted.Note}
-		records = append(records, record)
-		converted, err := proxy.FromRecord(record)
-		if err != nil || converted.ResidentialOnly != residentialOnly || converted.Location == "" {
-			test.Errorf("%s is listed as %+v, %v", owner, converted, err)
-		}
-	})
-	forEach(func(owner string, place *api.Location, residentialOnly bool) {
-		if found := proxy.FindForFetch(records, place, residentialOnly); len(found) != 1 || found[0].ClientID != owner {
-			test.Errorf("%s found %+v", owner, found)
-		}
-	})
-}
-
-func TestNamesOfProxiesForFetch(test *testing.T) {
-	germany := &api.Location{ID: "1", Type: api.LocationTypeCountry, Name: "Germany", Country: "Germany"}
-	existing := []proxy.Proxy{{Name: "ur-fetch-germany"}}
-	for want, name := range map[string]string{
-		"ur-fetch-germany":                    proxy.NewForFetch(germany, false, nil).Name,
-		"ur-fetch-germany-2":                  proxy.NewForFetch(germany, false, existing).Name,
-		"ur-fetch-best-available-residential": proxy.NewForFetch(nil, true, existing).Name,
-	} {
-		if name != want {
-			test.Errorf("the name is %q, want %q", name, want)
-		}
-	}
-}
-
 func TestNamesOfPlacesWithLongNames(test *testing.T) {
 	place := &api.Location{ID: "1", Type: api.LocationTypeCity, Name: strings.Repeat("abc ", 100)}
-	existing := []proxy.Proxy{{Name: proxy.NewForFetch(place, true, nil).Name}}
-	for _, name := range []string{
-		proxy.NewForFetch(place, true, existing).Name, proxy.DefaultName(place, existing),
-	} {
+	first := proxy.DefaultName(place, nil)
+	for _, name := range []string{first, proxy.DefaultName(place, []proxy.Proxy{{Name: first}})} {
 		if len(name) > api.MaximumProxyNameLength || !strings.Contains(name, "abc-abc") || strings.Contains(name, "--") {
 			test.Errorf("the name is %q", name)
 		}
-	}
-}
-
-func TestTheOldestProxyForFetchComesFirst(test *testing.T) {
-	now := time.Now()
-	note := proxy.NewForFetch(nil, false, nil).Note
-	found := proxy.FindForFetch([]api.ProxyRecord{
-		{ClientID: "new", Note: note, CreateTime: now},
-		{ClientID: "old", Note: note, CreateTime: now.Add(-time.Hour)},
-		{ClientID: "other", Note: "someone", CreateTime: now.Add(-2 * time.Hour)},
-	}, nil, false)
-	if len(found) != 2 || found[0].ClientID != "old" {
-		test.Errorf("found %+v, want the older proxy first", found)
 	}
 }
 

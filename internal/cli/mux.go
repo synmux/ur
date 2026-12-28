@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/exit"
 	"github.com/synmux/ur/internal/location"
 	"github.com/synmux/ur/internal/mux"
 )
@@ -133,7 +134,7 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 	if err := checkPlanForPlaces(ctx, client, len(places)); err != nil {
 		return err
 	}
-	claim := app.claimMux()
+	claim := app.claimDevice("mux")
 	defer claim.release()
 	// Programs that connect before a place is ready have to wait.
 	listeners, port, err := mux.Listen(ctx, choices.port)
@@ -142,8 +143,8 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 	}
 	running, stop := context.WithCancel(ctx)
 	defer stop()
-	session := newMuxSession(running, app, claim, places, choices)
-	session.port, session.signIn = port, signIn
+	session := newMuxSession(running, app, &deviceKeeper{app: app, claim: claim, signIn: signIn}, places, choices)
+	session.port = port
 	if err := session.start(running, client); err != nil {
 		for _, listener := range listeners {
 			_ = listener.Close()
@@ -289,13 +290,25 @@ func (app *App) describeMuxPlace(place muxPlace) (kind, line string) {
 	case errors.Is(place.Problem, errDeviceRemoved):
 		return "removed", place.Name + " is out of use. " + app.explain(place.Problem) + " Start `ur mux` again to connect again."
 	case place.State == mux.Failed:
-		return "failed", place.Name + " is out of use. " + app.explain(place.Problem)
+		return "failed", place.Name + " is out of use. " + app.explainPlace(place.Problem)
 	case place.Problem != nil:
 		return "doubtful", place.Name + " is ready, but connections may fail. " + app.explain(place.Problem)
 	case place.where != "":
 		return "ready", place.Name + " is ready, in " + place.where + "."
 	}
 	return "ready", place.Name + " is ready."
+}
+
+// explainPlace says why a place is out of use. Some reasons sound more final than
+// they are.
+func (app *App) explainPlace(problem error) string {
+	explanation := app.explain(problem)
+	for _, passing := range []error{exit.ErrNobody, exit.ErrNoAnswer, exit.ErrTooOften} {
+		if errors.Is(problem, passing) {
+			return strings.TrimSuffix(explanation, ".") + ", but ur keeps trying."
+		}
+	}
+	return explanation
 }
 
 // describeMuxFailure says what went wrong, where, and how often.

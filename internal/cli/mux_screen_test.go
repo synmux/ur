@@ -43,7 +43,7 @@ func newTestScreen(now time.Time) *muxScreen {
 	}
 	return &muxScreen{
 		heading: "SOCKS proxy listening on port 6800 of this computer.", introduction: "Point your programs at socks5h://127.0.0.1:6800.",
-		explain: (&App{}).explain, look: func() muxSnapshot { return shown }, shown: shown,
+		explain: (&App{}).explainPlace, look: func() muxSnapshot { return shown }, shown: shown,
 	}
 }
 
@@ -92,7 +92,7 @@ LOCATIONS
   Germany         ready
   Best available  connecting
   Iceland         out of use: Nobody shares a connection there at the moment,
-                  but ur keeps looking.
+                  but ur keeps trying.
 
 CONNECTIONS  3 live, 12 in total, 5.00 MiB received, 2.00 KiB sent
   WEBSITE                                    LOCATION  TIME     RECEIVED    SENT
@@ -185,7 +185,7 @@ func TestMuxScreenNews(test *testing.T) {
 func TestRenewingNamesThePlacesWithNobodyElse(test *testing.T) {
 	synctest.Test(test, func(test *testing.T) {
 		germany, iceland := exittest.NewDevice(nil, "Germany"), exittest.NewDevice(nil, "Best available")
-		link := &muxLink{}
+		link := &deviceLink{}
 		for _, device := range []*exittest.Device{germany, iceland} {
 			device.Join(1)
 			link.exits = append(link.exits, exit.New(device, time.Now))

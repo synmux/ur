@@ -4,15 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/synmux/ur/internal/api"
-	"github.com/synmux/ur/internal/credentials"
-	"github.com/synmux/ur/internal/location"
+	"github.com/synmux/ur/internal/exit"
 	"github.com/synmux/ur/internal/mux"
 )
 
@@ -36,7 +34,7 @@ var (
 // place, and the proxy on this computer in front of them.
 type muxSession struct {
 	app        *App
-	claim      muxClaim
+	keeper     *deviceKeeper
 	useHTTP    bool
 	places     []*api.Location
 	rotation   *mux.Rotation
@@ -48,15 +46,9 @@ type muxSession struct {
 	// background is the work to wait for at the end.
 	background sync.WaitGroup
 
-	// signIn is for the account that the device is on. The user may sign in to
-	// another one in the meantime. Its mutex is held during a renewal, so that there
-	// is only one at a time.
-	signInMutex sync.Mutex
-	signIn      credentials.Token
-
 	mutex sync.Mutex
 	// link is nil when the device isn't on the account any more.
-	link *muxLink
+	link *deviceLink
 	news muxNews
 	// renewals counts how often a renewal has started.
 	renewals int
@@ -75,13 +67,13 @@ type muxNews struct {
 }
 
 // newMuxSession returns a session whose connections all end with the context.
-func newMuxSession(ctx context.Context, app *App, claim muxClaim, places []*api.Location, choices muxChoices) *muxSession {
+func newMuxSession(ctx context.Context, app *App, keeper *deviceKeeper, places []*api.Location, choices muxChoices) *muxSession {
 	names := make([]string, 0, len(places))
 	for _, place := range places {
 		names = append(names, placeLabel(place))
 	}
 	session := &muxSession{
-		app: app, claim: claim, useHTTP: choices.useHTTP, places: places,
+		app: app, keeper: keeper, useHTTP: choices.useHTTP, places: places,
 		rotation: mux.NewRotation(ctx, names), monitor: mux.NewMonitor(app.Now), wantedPort: choices.port,
 	}
 	if choices.useHTTP {
@@ -121,32 +113,24 @@ func (session *muxSession) describePort() string {
 func (session *muxSession) descriptions() []string {
 	descriptions := make([]string, 0, len(session.places))
 	for _, place := range session.places {
-		if place == nil {
-			descriptions = append(descriptions, location.BestAvailable+", usually your own country")
-			continue
-		}
-		descriptions = append(descriptions, placeLabel(place))
+		descriptions = append(descriptions, describePlace(place))
 	}
 	return descriptions
 }
 
-// quietClient returns a client for the time when the display is there. A warning
-// about the sign-in would end up in the middle of it.
-func (session *muxSession) quietClient(ctx context.Context) (*api.Client, error) {
-	quiet := *session.app
-	quiet.Stderr = io.Discard
-	session.signInMutex.Lock()
-	defer session.signInMutex.Unlock()
-	client, signIn, err := quiet.clientFor(ctx, session.signIn)
-	session.signIn = signIn
-	return client, err
-}
-
 // start connects to URnetwork.
 func (session *muxSession) start(ctx context.Context, client *api.Client) error {
-	link, err := session.connect(ctx, client)
+	link, err := session.keeper.connect(ctx, client, session.destinations())
 	session.link = link
 	return err
+}
+
+func (session *muxSession) destinations() []exit.Destination {
+	destinations := make([]exit.Destination, 0, len(session.places))
+	for _, place := range session.places {
+		destinations = append(destinations, exit.Destination{Place: place})
+	}
+	return destinations
 }
 
 // end takes the device off the account.
@@ -154,7 +138,7 @@ func (session *muxSession) end(ctx context.Context) error {
 	if session.link == nil {
 		return nil
 	}
-	return session.disconnect(ctx, session.link)
+	return session.keeper.disconnect(ctx, session.link)
 }
 
 // watchPlaces keeps new connections away from places where nobody is.
@@ -224,17 +208,17 @@ func (session *muxSession) failLocked(problem error) {
 }
 
 // connectAgain connects with a new device.
-func (session *muxSession) connectAgain(ctx context.Context) (*muxLink, error) {
-	client, err := session.quietClient(ctx)
+func (session *muxSession) connectAgain(ctx context.Context) (*deviceLink, error) {
+	client, err := session.keeper.quietClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return session.connect(ctx, client)
+	return session.keeper.connect(ctx, client, session.destinations())
 }
 
 // renew looks for other people in every place. It returns the names of the places
 // where it found none.
-func (session *muxSession) renew(ctx context.Context, link *muxLink) []string {
+func (session *muxSession) renew(ctx context.Context, link *deviceLink) []string {
 	hasOthers := make([]bool, len(link.exits))
 	var searching sync.WaitGroup
 	for index, renewed := range link.exits {
@@ -306,7 +290,7 @@ func (session *muxSession) checkDevice(ctx context.Context) error {
 	if link == nil {
 		return nil // which everybody knows already
 	}
-	client, err := session.quietClient(ctx)
+	client, err := session.keeper.quietClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -326,7 +310,7 @@ func (session *muxSession) checkDevice(ctx context.Context) error {
 	session.rotation.Suspend()
 	session.failLocked(errDeviceRemoved)
 	// From here on, the user can connect again, which makes another record.
-	session.claim.record.clear()
+	session.keeper.claim.record.clear()
 	session.mutex.Unlock()
 	link.network.Close()
 	return nil

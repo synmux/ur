@@ -8,10 +8,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/exit"
 	"github.com/synmux/ur/internal/location"
-	"github.com/synmux/ur/internal/tunnel/tunneltest"
+	"github.com/synmux/ur/internal/websites/websitetest"
 )
 
 // startingPeople is how many people are at a place at first.
@@ -19,28 +18,31 @@ const startingPeople = 2
 
 // Network is a stand-in for URnetwork with some websites behind it.
 type Network struct {
-	sites *tunneltest.Network
+	sites *websitetest.Network
 
 	mutex    sync.Mutex
 	devices  []*Device
 	isEmpty  bool
+	trouble  error
 	isClosed bool
 }
 
 // New returns a network whose places all have people at once.
-func New(sites *tunneltest.Network) *Network { return &Network{sites: sites} }
+func New(sites *websitetest.Network) *Network { return &Network{sites: sites} }
 
 // Open connects to a place.
-func (network *Network) Open(secret string, place *api.Location) (exit.Device, error) {
+func (network *Network) Open(secret string, destination exit.Destination) (exit.Device, error) {
 	name, country := location.BestAvailable, "Iceland"
-	if place != nil {
+	if place := destination.Place; place != nil {
 		name, country = location.Label(*place), place.Country
 	}
 	device := NewDevice(network.sites, name)
-	device.Secret, device.country = secret, country
+	device.Secret, device.IsResidentialOnly, device.country = secret, destination.ResidentialOnly, country
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
-	if !network.isEmpty {
+	if network.isEmpty {
+		device.SetTrouble(network.trouble)
+	} else {
 		device.Join(startingPeople)
 	}
 	network.devices = append(network.devices, device)
@@ -61,11 +63,12 @@ func (network *Network) IsClosed() bool {
 	return network.isClosed
 }
 
-// StartEmpty makes the places that are opened from now on have nobody.
-func (network *Network) StartEmpty() {
+// StartEmpty makes the places that are opened from now on have nobody, and says what
+// the reason seems to be.
+func (network *Network) StartEmpty(trouble error) {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
-	network.isEmpty = true
+	network.isEmpty, network.trouble = true, trouble
 }
 
 // Devices returns everything that was opened, in order.
@@ -77,12 +80,13 @@ func (network *Network) Devices() []*Device {
 
 // Device is a stand-in for a connection that comes out in one place.
 type Device struct {
-	// Name is what the websites' tunneltest.Tunnel has as the user.
+	// Name is what a websitetest.Connection has as the user.
 	Name string
-	// Secret is what the device was opened with.
-	Secret string
+	// Secret and IsResidentialOnly are what the device was opened with.
+	Secret            string
+	IsResidentialOnly bool
 
-	sites   *tunneltest.Network
+	sites   *websitetest.Network
 	country string
 
 	mutex   sync.Mutex
@@ -96,7 +100,7 @@ type Device struct {
 }
 
 // NewDevice returns a device where nobody is yet.
-func NewDevice(sites *tunneltest.Network, name string) *Device {
+func NewDevice(sites *websitetest.Network, name string) *Device {
 	return &Device{Name: name, sites: sites, avoided: map[string]bool{}}
 }
 
@@ -157,7 +161,7 @@ func (device *Device) DialContext(ctx context.Context, network, address string) 
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return device.sites.DialSite(ctx, device.Name, network, address)
+	return device.sites.Dial(ctx, device.Name, network, address)
 }
 
 // People returns those who are there.

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/socks5"
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const (
@@ -91,7 +91,7 @@ func (relay *association) Write(datagram []byte) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("couldn't read a UDP datagram: %w", err)
 	}
-	if _, _, err := tunnel.CheckAddress(address.String()); err != nil {
+	if _, _, err := websites.CheckAddress(address.String()); err != nil {
 		return 0, err
 	}
 	towards, err := relay.flowTo(address)

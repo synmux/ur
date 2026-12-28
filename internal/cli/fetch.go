@@ -7,22 +7,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/exit"
 	"github.com/synmux/ur/internal/fetch"
-	"github.com/synmux/ur/internal/proxy"
-	"github.com/synmux/ur/internal/settings"
-	"github.com/synmux/ur/internal/tunnel"
-)
-
-const (
-	fetchLockName = "fetch.lock"
-	// Listing the proxies and creating one can each take a minute when
-	// URnetwork is slow.
-	longestFetchLockWait = 2 * time.Minute
 )
 
 // fetchChoices are the options of `ur fetch`.
@@ -39,9 +29,10 @@ func (app *App) fetchCommand() *cobra.Command {
 		Short: "Fetch a web page through URnetwork",
 		Long: "Fetch a web page or a file through URnetwork, and print it.\n\n" +
 			"It comes out of the best available place, which is " + usualBestAvailable + ", unless you choose one with --location. " +
-			"The first fetch from a place makes a proxy for it, and later ones use that again. " +
 			"With --residential, it only comes out through home broadband and mobile connections. " +
 			"That needs a Pro plan, and fails if the place has no such connection.\n\n" +
+			"Each fetch connects to URnetwork anew, which takes a few seconds. " +
+			"Until it is done, `ur fetch` is one of the devices on your account.\n\n" +
 			"With --out, a file that is already there is only replaced once the whole page has arrived. " +
 			"Only the page goes to standard output. Everything else goes to standard error.\n\n" +
 			"If the website answers with an error, such as 404, ur exits with 1. It still prints the page that came with the error, but --out doesn't save it.",
@@ -92,7 +83,11 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 	}
 	defer output.discard()
 
-	client, err := app.signedInClient(ctx)
+	signIn, err := app.currentSignIn()
+	if err != nil {
+		return err
+	}
+	client, signIn, err := app.clientFor(ctx, signIn)
 	if err != nil {
 		return err
 	}
@@ -102,21 +97,41 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 			return err
 		}
 	}
-	used, err := app.fetchProxy(ctx, client, place, choices.residentialOnly)
+	claim := app.claimDevice("fetch")
+	defer claim.release()
+	keeper := &deviceKeeper{app: app, claim: claim, signIn: signIn}
+	app.note("Connecting to URnetwork. Location: %s.", describeExits(describePlace(place), choices.residentialOnly))
+	link, err := keeper.connect(ctx, client, []exit.Destination{{Place: place, ResidentialOnly: choices.residentialOnly}})
 	if err != nil {
 		return err
 	}
-	if used.PrivateHTTPURL == "" {
-		return missingURLError(used, "HTTP")
+	fetchError := app.fetchThrough(ctx, link.exits[0], place, address, output)
+	// The page is what counts, so this doesn't make the command fail.
+	if err := keeper.disconnect(ctx, link); err != nil {
+		app.note("Warning: %v", err)
 	}
-	through, err := tunnel.NewHTTPS(used.PrivateHTTPURL, app.TunnelOptions...)
-	if err != nil {
-		return err
-	}
-	fetcher := fetch.New(through, app.FetchOptions...)
+	return fetchError
+}
 
-	app.note("Fetching %s. Location: %s.", address.Hostname(), describeExits(describePlace(place), choices.residentialOnly))
-	return app.savePage(ctx, fetcher, address, output)
+// fetchThrough fetches a page as soon as somebody is there to carry it.
+func (app *App) fetchThrough(
+	ctx context.Context, through *exit.Exit, place *api.Location, address *url.URL, output *pageOutput,
+) error {
+	status, err := through.Wait(ctx)
+	switch {
+	case errors.Is(err, exit.ErrNobody), errors.Is(err, exit.ErrNoHomes), errors.Is(err, exit.ErrNoAnswer):
+		return fmt.Errorf("%w. Try again in a minute, or choose another place", err)
+	case errors.Is(err, exit.ErrTooOften):
+		return fmt.Errorf("%w. Try again in a minute", err)
+	case err != nil:
+		return err
+	}
+	origin := ""
+	if place == nil && len(status.Countries) > 0 {
+		origin = " from " + strings.Join(status.Countries, ", ")
+	}
+	app.note("Fetching %s%s.", address.Hostname(), origin)
+	return app.savePage(ctx, fetch.New(through, app.FetchOptions...), address, output)
 }
 
 func (app *App) savePage(ctx context.Context, fetcher *fetch.Client, address *url.URL, output *pageOutput) error {
@@ -148,63 +163,4 @@ func describeAnswer(page *fetch.Page) string {
 		answer += " (" + meaning + ")"
 	}
 	return answer
-}
-
-// fetchProxy returns the proxy that `ur fetch` keeps for a place, and makes it
-// the first time. The setting for residential connections can't be changed
-// later, so there is another proxy for those.
-func (app *App) fetchProxy(
-	ctx context.Context, client *api.Client, place *api.Location, residentialOnly bool,
-) (proxy.Proxy, error) {
-	records, err := client.ListProxies(ctx)
-	if err != nil {
-		return proxy.Proxy{}, err
-	}
-	if kept := proxy.FindForFetch(records, place, residentialOnly); len(kept) > 0 {
-		return proxy.FromRecord(kept[0])
-	}
-
-	var made proxy.Proxy
-	create := func() error {
-		// Another ur may have made it while this one waited.
-		records, err := client.ListProxies(ctx)
-		if err != nil {
-			return err
-		}
-		if kept := proxy.FindForFetch(records, place, residentialOnly); len(kept) > 0 {
-			made, err = proxy.FromRecord(kept[0])
-			return err
-		}
-		made, err = app.createFetchProxy(ctx, client, records, place, residentialOnly)
-		return err
-	}
-	// Several urs that start together would otherwise make a proxy each.
-	err = app.Settings.WhileLocked(ctx, fetchLockName, longestFetchLockWait, create)
-	var lockError *settings.LockError
-	switch {
-	case errors.Is(err, settings.ErrBusy):
-		return proxy.Proxy{}, errors.New("another ur is still making a proxy to fetch with. Try again in a moment")
-	case errors.As(err, &lockError):
-		// A spare proxy is better than no page, such as in a container without a
-		// home folder.
-		err = create()
-	}
-	return made, err
-}
-
-func (app *App) createFetchProxy(
-	ctx context.Context, client *api.Client, records []api.ProxyRecord, place *api.Location, residentialOnly bool,
-) (proxy.Proxy, error) {
-	existing, err := proxy.FromRecords(records)
-	if err != nil {
-		return proxy.Proxy{}, err
-	}
-	wanted := proxy.NewForFetch(place, residentialOnly, existing)
-	record, err := client.CreateProxy(ctx, wanted)
-	if err != nil {
-		return proxy.Proxy{}, failedChange(err,
-			fmt.Sprintf("create %q, the proxy to fetch with", wanted.Name), fmt.Sprintf("the proxy %q was created", wanted.Name), listOfProxies)
-	}
-	app.note("Created the proxy %q, which later fetches from there will use too.", wanted.Name)
-	return proxy.FromRecord(record)
 }

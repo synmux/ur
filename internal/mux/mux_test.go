@@ -21,8 +21,8 @@ import (
 	"github.com/synmux/ur/internal/exit/exittest"
 	"github.com/synmux/ur/internal/mux"
 	"github.com/synmux/ur/internal/socks5"
-	"github.com/synmux/ur/internal/tunnel"
-	"github.com/synmux/ur/internal/tunnel/tunneltest"
+	"github.com/synmux/ur/internal/websites"
+	"github.com/synmux/ur/internal/websites/websitetest"
 )
 
 // longestWait is how long a test waits for something that takes no time.
@@ -33,7 +33,7 @@ var places = []string{"Germany", "Japan", "Brazil"}
 // fixture is a running proxy with a stand-in for URnetwork behind it.
 type fixture struct {
 	test     *testing.T
-	network  *tunneltest.Network
+	network  *websitetest.Network
 	rotation *mux.Rotation
 	monitor  *mux.Monitor
 	address  string
@@ -45,7 +45,7 @@ func newFixture(test *testing.T, useHTTP bool, places ...string) *fixture {
 	test.Helper()
 	ctx, cancel := context.WithCancel(test.Context())
 	fixture := &fixture{
-		test: test, network: tunneltest.New(test), useHTTP: useHTTP,
+		test: test, network: websitetest.New(test), useHTTP: useHTTP,
 		rotation: mux.NewRotation(ctx, places), monitor: mux.NewMonitor(time.Now),
 	}
 	server := mux.NewSOCKS(fixture.rotation, fixture.monitor)
@@ -190,7 +190,7 @@ func (fixture *fixture) expectConnections(count int) {
 // usedPlaces returns the place of each connection that reached URnetwork.
 func (fixture *fixture) usedPlaces() []string {
 	var used []string
-	for _, reached := range fixture.network.Tunnels() {
+	for _, reached := range fixture.network.Connections() {
 		used = append(used, reached.User)
 	}
 	return used
@@ -326,7 +326,7 @@ func TestWebSocketsThroughAnHTTPProxy(test *testing.T) {
 
 func TestFailuresReachTheProgramAndTheMonitor(test *testing.T) {
 	fixture := newFixture(test, false, "Germany")
-	fixture.network.RefuseSite("refused.example:443")
+	fixture.network.Refuse("refused.example:443")
 	for _, testCase := range []struct {
 		address socks5.Address
 		want    socks5.Reply
@@ -348,12 +348,12 @@ func TestFailuresReachTheProgramAndTheMonitor(test *testing.T) {
 	fixture.expectFailures(
 		`Germany: there's no website at "missing.example". Check the address (2)`,
 		"Germany: refused.example:443 refused the connection (1)",
-		`: "127.0.0.1" is on this computer or your own network, which a proxy can't reach (1)`,
+		`: "127.0.0.1" is on this computer or your own network, which URnetwork can't reach (1)`,
 		": ur doesn't connect to port 25, because URnetwork suspends accounts that send mail through it (1)",
 		`: "bad\x1bname" isn't the name of a website (1)`,
 		": a program asked to receive connections from the Internet, which URnetwork doesn't offer (1)",
 	)
-	if reached := len(fixture.network.Tunnels()); reached != 3 {
+	if reached := len(fixture.network.Connections()); reached != 3 {
 		test.Errorf("%d connections reached URnetwork, want only the 3 that ur allows", reached)
 	}
 }
@@ -366,7 +366,7 @@ func TestFailuresOverHTTP(test *testing.T) {
 		message    string
 	}{
 		"http://missing.example/":   {http.StatusBadGateway, `ur: there's no website at "missing.example". Check the address.`},
-		"http://localhost/":         {http.StatusForbidden, `ur: "localhost" is on this computer or your own network, which a proxy can't reach.`},
+		"http://localhost/":         {http.StatusForbidden, `ur: "localhost" is on this computer or your own network, which URnetwork can't reach.`},
 		"http://mail.example:25/":   {http.StatusForbidden, "ur: ur doesn't connect to port 25"},
 		"http://silent.example/":    {http.StatusBadGateway, "ur: silent.example gave no proper answer."},
 		"http://" + fixture.address: {http.StatusForbidden, `ur: "127.0.0.1" is on this computer`},
@@ -793,7 +793,7 @@ func TestAProgramThatGivesUp(test *testing.T) {
 
 // watchedDialer hands on every connection that it makes.
 type watchedDialer struct {
-	tunnel.Dialer
+	websites.Dialer
 	made chan net.Conn
 }
 
@@ -876,7 +876,7 @@ func TestUDP(test *testing.T) {
 		test.Errorf("received %q", answer)
 	}
 	fixture.expectFailures(fixture.monitor.Status().Connections[0].Place +
-		`: "192.168.1.1" is on this computer or your own network, which a proxy can't reach (1)`)
+		`: "192.168.1.1" is on this computer or your own network, which URnetwork can't reach (1)`)
 	if live := fixture.monitor.Status().Connections; len(live) != 1 || live[0].Target != "9.9.9.9:53 (UDP)" {
 		test.Errorf("connections = %+v", live)
 	}

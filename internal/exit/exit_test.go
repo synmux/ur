@@ -12,8 +12,8 @@ import (
 
 	"github.com/synmux/ur/internal/exit"
 	"github.com/synmux/ur/internal/exit/exittest"
-	"github.com/synmux/ur/internal/tunnel"
-	"github.com/synmux/ur/internal/tunnel/tunneltest"
+	"github.com/synmux/ur/internal/websites"
+	"github.com/synmux/ur/internal/websites/websitetest"
 )
 
 // dialDevice is a device with somebody on it, whose connections come from a
@@ -76,6 +76,56 @@ func TestAnAccountWithoutData(test *testing.T) {
 	// The others say why it was hard to find the people who are there now.
 	device.SetTrouble(exit.ErrNoAnswer)
 	expectStatus(test, current, exit.Status{IsReady: true})
+}
+
+func TestHomeConnectionsOnly(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		device := exittest.NewDevice(nil, "Iceland")
+		current := exit.New(device, time.Now)
+		device.SetTrouble(exit.ErrNoHomes)
+		time.Sleep(9 * time.Second)
+		expectStatus(test, current, exit.Status{}) // ur can still be trying people
+		time.Sleep(time.Second)
+		expectStatus(test, current, exit.Status{Problem: exit.ErrNoHomes})
+		device.Join(1)
+		expectStatus(test, current, exit.Status{IsReady: true})
+
+		device = exittest.NewDevice(nil, "Iceland")
+		device.SetTrouble(exit.ErrNeedsPro)
+		expectStatus(test, exit.New(device, time.Now), exit.Status{Problem: exit.ErrNeedsPro})
+	})
+}
+
+func TestWait(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		device := exittest.NewDevice(nil, "Iceland")
+		current := exit.New(device, time.Now)
+		started := time.Now()
+		time.AfterFunc(6*time.Second, func() { device.Join(1) })
+		if status, err := current.Wait(test.Context()); err != nil || !status.IsReady || time.Since(started) > 7*time.Second {
+			test.Errorf("Wait = %+v, %v after %s", status, err, time.Since(started))
+		}
+
+		device.Leave(exit.ErrNoAnswer)
+		started = time.Now()
+		if status, err := current.Wait(test.Context()); !errors.Is(err, exit.ErrNoAnswer) || status.IsReady || time.Since(started) < 30*time.Second {
+			test.Errorf("Wait = %+v, %v after %s", status, err, time.Since(started))
+		}
+
+		// With somebody there, but no data, connections fail.
+		device.SetTrouble(exit.ErrNoData)
+		device.Join(1)
+		if _, err := current.Wait(test.Context()); !errors.Is(err, exit.ErrNoData) {
+			test.Errorf("Wait = %v", err)
+		}
+
+		device.Leave(nil)
+		ctx, cancel := context.WithTimeout(test.Context(), time.Second)
+		defer cancel()
+		if _, err := current.Wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			test.Errorf("Wait = %v", err)
+		}
+	})
 }
 
 func TestCountriesAreForPeople(test *testing.T) {
@@ -163,9 +213,9 @@ func TestRenewingIsNoProblemByItself(test *testing.T) {
 	})
 }
 
-func newExit(test *testing.T) (*exit.Exit, *tunneltest.Network) {
+func newExit(test *testing.T) (*exit.Exit, *websitetest.Network) {
 	test.Helper()
-	sites := tunneltest.New(test)
+	sites := websitetest.New(test)
 	device := exittest.NewDevice(sites, "Iceland")
 	device.Join(1)
 	return exit.New(device, time.Now), sites
@@ -173,20 +223,20 @@ func newExit(test *testing.T) (*exit.Exit, *tunneltest.Network) {
 
 func TestDialExplainsFailures(test *testing.T) {
 	current, sites := newExit(test)
-	sites.RefuseSite("refused.example:443")
-	sites.IgnoreSite("silent.example:443")
+	sites.Refuse("refused.example:443")
+	sites.Ignore("silent.example:443")
 	for address, want := range map[string]struct {
-		failure tunnel.Failure
+		failure websites.Failure
 		message string
 	}{
-		"missing.example:443": {tunnel.Unreachable, `there's no website at "missing.example"`},
-		"refused.example:443": {tunnel.Refused, "refused.example:443 refused the connection"},
-		"silent.example:443":  {tunnel.Unreachable, "URnetwork couldn't reach silent.example in time."},
+		"missing.example:443": {websites.Unreachable, `there's no website at "missing.example"`},
+		"refused.example:443": {websites.Refused, "refused.example:443 refused the connection"},
+		"silent.example:443":  {websites.Unreachable, "URnetwork couldn't reach silent.example in time."},
 	} {
 		synctest.Test(test, func(test *testing.T) {
 			started := time.Now()
 			_, err := current.DialContext(test.Context(), "tcp", address)
-			var failed *tunnel.Error
+			var failed *websites.Error
 			if !errors.As(err, &failed) || failed.Failure != want.failure || !strings.Contains(err.Error(), want.message) {
 				test.Errorf("%s = %v, want %q", address, err, want.message)
 			}
@@ -219,8 +269,8 @@ func TestDialShowsStrangeErrorsInOneShortLine(test *testing.T) {
 		return nil, errors.New("evil\x1b[2J\nerror. " + strings.Repeat("x", 1000))
 	}}
 	_, err := exit.New(device, time.Now).DialContext(test.Context(), "tcp", "site.example:443")
-	var failed *tunnel.Error
-	if !errors.As(err, &failed) || failed.Failure != tunnel.OtherFailure {
+	var failed *websites.Error
+	if !errors.As(err, &failed) || failed.Failure != websites.OtherFailure {
 		test.Fatalf("error = %v", err)
 	}
 	if message := err.Error(); !strings.HasPrefix(message, "URnetwork couldn't connect to site.example: evil[2J error. xxx") || len(message) > 300 {
@@ -238,7 +288,7 @@ func TestDialRefusesWhatGetsAnAccountIntoTrouble(test *testing.T) {
 			test.Errorf("ur connected to %s", address)
 		}
 	}
-	if reached := sites.Tunnels(); len(reached) != 0 {
+	if reached := sites.Connections(); len(reached) != 0 {
 		test.Errorf("%+v reached URnetwork", reached)
 	}
 }
