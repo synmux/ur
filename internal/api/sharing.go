@@ -11,8 +11,7 @@ import (
 
 // SharingDay is what one device shared in the last 24 hours.
 type SharingDay struct {
-	ClientID  string
-	Connected bool
+	ClientID string
 	// ConnectedTime is the most that the device can have been connected for, and
 	// never more than the 24 hours. URnetwork adds up the time of each
 	// connection, and a device that has both IPv4 and IPv6 keeps one for each.
@@ -36,25 +35,27 @@ const day = 24 * time.Hour
 func (client *Client) SharingDays(ctx context.Context) (days []SharingDay, madeAt time.Time, err error) {
 	var answer struct {
 		CreatedTime time.Time `json:"created_time"`
-		Providers   []struct {
+		Providers   list[struct {
 			ClientID       string  `json:"client_id"`
-			Connected      bool    `json:"connected"`
 			ConnectedHours float64 `json:"uptime_last_24h"`
 			SharedGiB      float64 `json:"transfer_data_last_24h"`
 			Users          int64   `json:"clients_last_24h"`
 			Contracts      int64   `json:"contracts_last_24h"`
 			Offers         int64   `json:"search_interest_last_24h"`
-		} `json:"providers"`
+		}] `json:"providers"`
 	}
 	err = client.do(ctx, call{method: http.MethodGet, path: "/stats/providers", repeatable: true}, &answer)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	for _, provider := range answer.Providers {
+	providers, err := answer.Providers.all("what your devices shared")
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	for _, provider := range providers {
 		connectedTime := time.Duration(math.Round(provider.ConnectedHours * float64(time.Hour)))
 		days = append(days, SharingDay{
 			ClientID:      provider.ClientID,
-			Connected:     provider.Connected,
 			ConnectedTime: min(connectedTime, day),
 			SharedBytes:   int64(math.Round(provider.SharedGiB * (1 << 30))),
 			Users:         provider.Users,
@@ -222,8 +223,8 @@ func (client *Client) SharingStatusOf(ctx context.Context, clientID string) (*Sh
 
 func (client *Client) sharingStatuses(ctx context.Context, query string) (SharingStatuses, error) {
 	var answer struct {
-		IsPartial bool             `json:"truncated"`
-		Providers []providerStatus `json:"providers"`
+		IsPartial bool                 `json:"truncated"`
+		Providers list[providerStatus] `json:"providers"`
 		Provided  struct {
 			UnpaidBytes int64 `json:"unpaid_byte_count"`
 		} `json:"provided"`
@@ -232,8 +233,12 @@ func (client *Client) sharingStatuses(ctx context.Context, query string) (Sharin
 	if err := client.do(ctx, operation, &answer); err != nil {
 		return SharingStatuses{}, err
 	}
+	providers, err := answer.Providers.all("how your devices are doing")
+	if err != nil {
+		return SharingStatuses{}, err
+	}
 	statuses := SharingStatuses{IsPartial: answer.IsPartial, UnpaidBytes: answer.Provided.UnpaidBytes}
-	for _, provider := range answer.Providers {
+	for _, provider := range providers {
 		statuses.Devices = append(statuses.Devices, provider.convert())
 	}
 	return statuses, nil

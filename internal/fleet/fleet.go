@@ -10,13 +10,14 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/text"
 )
 
 // Device is one of an account's devices.
 type Device struct {
 	ClientID string
 	// Name is what the account's owner calls the device, or its ID when it has
-	// no name.
+	// no name that anybody could see.
 	Name string
 	// Details is nil for a device that isn't signed in any more, but shared its
 	// connection in the last 24 hours.
@@ -28,7 +29,8 @@ type Device struct {
 	// the account's own devices, and when StatusIsUnknown.
 	Status *api.SharingStatus
 	// StatusIsUnknown says that the device may have a status that couldn't be read,
-	// or that URnetwork left out, because it only looks at 32 devices at once.
+	// or that URnetwork left out. It only looks at 32 devices at once, and needs some
+	// minutes to notice one that was just switched on.
 	StatusIsUnknown bool
 }
 
@@ -87,7 +89,7 @@ func read(ctx context.Context, client *api.Client, withDays bool) (Devices, erro
 	read.IsPartial, read.UnpaidBytes = statuses.IsPartial, statuses.UnpaidBytes
 	for index := range read.List {
 		device := &read.List[index]
-		device.StatusIsUnknown = device.Status == nil && (read.IsPartial || read.StatusesErr != nil)
+		device.StatusIsUnknown = device.Status == nil && (read.IsPartial || read.StatusesErr != nil || device.isSwitchedOn())
 	}
 	return read, nil
 }
@@ -109,7 +111,12 @@ func join(listed []api.Device, days []api.SharingDay, statuses []api.SharingStat
 	for _, details := range listed {
 		device := deviceWith(details.ClientID)
 		device.Details = &details
-		device.Name = cmp.Or(details.Name, details.Description, details.ClientID)
+		for _, name := range []string{details.Name, details.Description} {
+			if text.IsVisible(name) {
+				device.Name = name
+				break
+			}
+		}
 	}
 	for _, day := range days {
 		deviceWith(day.ClientID).Day = &day
@@ -118,6 +125,31 @@ func join(listed []api.Device, days []api.SharingDay, statuses []api.SharingStat
 		deviceWith(status.ClientID).Status = &status
 	}
 	return joined
+}
+
+// statusesAtOnce is how many devices ReadStatuses asks about at the same time.
+const statusesAtOnce = 4
+
+// ReadStatuses asks for the status of each of the devices, if it is unknown. One
+// failure doesn't say anything about the next device, so it asks about all of them
+// and returns the first failure.
+func ReadStatuses(ctx context.Context, client *api.Client, devices []*Device) error {
+	failures := make([]error, len(devices))
+	positions := make(chan int)
+	var asking sync.WaitGroup
+	for range statusesAtOnce {
+		asking.Go(func() {
+			for position := range positions {
+				failures[position] = devices[position].ReadStatus(ctx, client)
+			}
+		})
+	}
+	for position := range devices {
+		positions <- position
+	}
+	close(positions)
+	asking.Wait()
+	return cmp.Or(failures...)
 }
 
 // ReadStatus asks for the status of the device, if it is unknown. It is for a few
@@ -137,7 +169,12 @@ func (device *Device) ReadStatus(ctx context.Context, client *api.Client) error 
 // Shares reports whether the device shares its connection, or did in the last 24
 // hours.
 func (device Device) Shares() bool {
-	return device.Status != nil || device.Day != nil || device.Details != nil && device.Details.SharesWithEveryone()
+	return device.Status != nil || device.Day != nil || device.isSwitchedOn()
+}
+
+// isSwitchedOn reports whether the device is set to share with everyone.
+func (device Device) isSwitchedOn() bool {
+	return device.Details != nil && device.Details.SharesWithEveryone()
 }
 
 // IsOnline reports whether the device is connected to URnetwork.

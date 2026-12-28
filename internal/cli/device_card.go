@@ -11,6 +11,7 @@ import (
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/fleet"
 	"github.com/synmux/ur/internal/proxy"
+	"github.com/synmux/ur/internal/text"
 )
 
 const (
@@ -19,15 +20,18 @@ const (
 	// limitedReason is ur's own, because URnetwork only says that the connection
 	// "isn't eligible". Everything else on the card can be fine.
 	limitedReason = "It didn't pass a check that isn't shown here. URnetwork never says which one."
+	// closedByLimit is URnetwork's reason for a device that isn't connected because
+	// of the account's limit, and not because it went offline.
+	closedByLimit = "client_limit"
 )
 
 // deviceCard shows everything about a device that means something to a person. The
-// JSON has the rest.
+// JSON has more figures.
 func (app *App) deviceCard(device namedDevice) card {
 	details := device.Details
 	described := card{title: device.label}
 	described.add("Status", app.describePresence(device.Device))
-	if details.Description != device.Name {
+	if details.Description != device.Name && text.IsVisible(details.Description) {
 		described.add("Description", details.Description)
 	}
 	described.add("System", details.System)
@@ -37,7 +41,7 @@ func (app *App) deviceCard(device namedDevice) card {
 	if details.Exit != nil {
 		described.add("Exit", proxy.PlaceOf(*details.Exit))
 	}
-	described.add("Sharing", describeSharingOf(device.Device))
+	described.add("Sharing", describeSharing(device.Device))
 	if device.Shares() {
 		app.addSharing(&described, device.Device)
 	}
@@ -61,7 +65,17 @@ func (app *App) describePresence(device fleet.Device) string {
 		return "offline"
 	}
 	// URnetwork doesn't keep when a device went offline.
-	return "offline, last connected " + formatTime(device.Details.SeenTime, app.Now())
+	return "offline, last connected " + formatHour(device.Details.SeenTime, app.Now())
+}
+
+// formatHour is formatTime for a time that URnetwork only knows to the hour.
+func formatHour(moment, day time.Time) string {
+	moment = moment.Local()
+	hour := "about " + moment.Format("15:04")
+	if formatDate(moment) == formatDate(day) {
+		return hour
+	}
+	return moment.Format("2 Jan, ") + hour
 }
 
 func (app *App) describeConnection(connection api.DeviceConnection, isOneOfSeveral bool) string {
@@ -75,20 +89,36 @@ func (app *App) describeConnection(connection api.DeviceConnection, isOneOfSever
 	return described
 }
 
-// describeSharingOf says whether a device shares its connection, or what is in the
-// way of that.
-func describeSharingOf(device fleet.Device) string {
+// sharingStates has ur's words for how a device is doing: those that answer whether
+// it shares, and those in the JSON, which other programs rely on.
+var sharingStates = map[api.SharingState]struct{ answer, inJSON string }{
+	api.SharingFine:            {"yes", "sharing"},
+	api.SharingTurnedOff:       {"no", "off"},
+	api.SharingNotConnected:    {"not connected", "not_connected"},
+	api.SharingUnclearLocation: {"location unclear", "location_unclear"},
+	api.SharingOwnDevicesOnly:  {"only for your devices", "own_devices_only"},
+	api.SharingWarmingUp:       {"warming up", "warming_up"},
+	api.SharingUnreliable:      {"drops out too often", "unreliable"},
+	api.SharingWebsitesFail:    {"websites don't load", "websites_fail"},
+	api.SharingNeedsUpdate:     {"needs an update", "needs_update"},
+	api.SharingSlow:            {"slow", "slow"},
+	api.SharingLimited:         {"limited by URnetwork", "limited"},
+}
+
+// describeSharing says whether a device shares its connection, or what is in the way
+// of that.
+func describeSharing(device fleet.Device) string {
 	switch {
-	case device.Status == nil && device.Details.SharesWithEveryone():
+	case device.Status != nil:
+		return cmp.Or(sharingStates[device.Status.State].answer, unknownAmount)
+	case device.Details == nil:
+		return "signed out" // since it shared
+	case device.Details.SharesWithEveryone():
 		return "switched on" // but whether it goes well isn't known
 	case device.StatusIsUnknown:
 		return "not with everyone" // but perhaps with the account's own devices
-	case device.Status == nil, device.Status.State == api.SharingTurnedOff:
-		return "no"
-	case device.Status.State == api.SharingFine:
-		return "yes"
 	}
-	return cmp.Or(sharingStates[device.Status.State], unknownAmount)
+	return "no"
 }
 
 // addSharing adds what is known about a device that shares its connection.
@@ -103,6 +133,9 @@ func (app *App) addSharing(described *card, device fleet.Device) {
 	}
 	described.add("Offered", describeOffers(device))
 	described.add("Shared", describeShared(device.Day))
+	if device.Day != nil {
+		described.add("Connected", formatHours(device.Day.ConnectedTime)+" in 24 hours")
+	}
 	if status == nil {
 		return
 	}
@@ -123,8 +156,12 @@ func (app *App) addSharing(described *card, device fleet.Device) {
 // URnetwork's own where they help, because they have the numbers that apply now.
 func describeReason(status api.SharingStatus) string {
 	switch status.State {
-	case api.SharingFine, api.SharingTurnedOff, api.SharingNotConnected:
+	case api.SharingFine, api.SharingTurnedOff:
 		return ""
+	case api.SharingNotConnected:
+		if status.Reason != closedByLimit {
+			return ""
+		}
 	case api.SharingLimited:
 		return limitedReason
 	}
@@ -266,6 +303,8 @@ func (app *App) describeWebsites(status api.SharingStatus) string {
 func formatShare(share float64) string {
 	return strconv.FormatFloat(math.Round(min(share, 1)*1000)/10, 'f', -1, 64) + "%"
 }
+
+func formatHours(duration time.Duration) string { return fmt.Sprintf("%.1f h", duration.Hours()) }
 
 func formatSpeed(bytesPerSecond float64) string { return fmt.Sprintf("%.2f MB/s", bytesPerSecond/1e6) }
 

@@ -10,6 +10,8 @@ import (
 // Wallets is what an account's wallets hold together.
 type Wallets struct {
 	api.WalletBalance
+	// AnyConnected says that the account has a wallet, whether or not it is paid.
+	AnyConnected bool
 	// PaidThrough is the last epoch that one of them is paid for. It is 0 when
 	// none of them ever is.
 	PaidThrough int64
@@ -38,6 +40,7 @@ func ReadWallets(ctx context.Context, client *api.Client) (Wallets, error) {
 		if wallet.Address == "" {
 			continue
 		}
+		total.AnyConnected = true
 		total.PaidThrough = max(total.PaidThrough, wallet.PaidThrough())
 		// One wallet is usually connected to several devices.
 		if slices.Contains(added, wallet.Address) {
