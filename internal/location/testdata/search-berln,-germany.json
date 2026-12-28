@@ -1,0 +1,46 @@
+{
+  "locations": [
+    {
+      "location_id": "0195fc9e-d7fd-712d-dff2-c654cc1c779c",
+      "location_type": "city",
+      "name": "Berlin",
+      "city": "Berlin",
+      "region": "State of Berlin",
+      "country": "Germany",
+      "city_location_id": "0195fc9e-d7fd-712d-dff2-c654cc1c779c",
+      "region_location_id": "0195fc9e-d7e3-9381-083d-f00a9864474b",
+      "country_location_id": "018bab1d-5b38-1698-e335-d5ad3a486f25",
+      "country_code": "de",
+      "provider_count": 751,
+      "match_distance": 1,
+      "stable": true,
+      "strong_privacy": true
+    },
+    {
+      "location_id": "0195fc9e-d7e3-9381-083d-f00a9864474b",
+      "location_type": "region",
+      "name": "State of Berlin",
+      "region": "State of Berlin",
+      "country": "Germany",
+      "region_location_id": "0195fc9e-d7e3-9381-083d-f00a9864474b",
+      "country_location_id": "018bab1d-5b38-1698-e335-d5ad3a486f25",
+      "country_code": "de",
+      "provider_count": 751,
+      "match_distance": 1,
+      "stable": true,
+      "strong_privacy": true
+    },
+    {
+      "location_id": "018bab1d-5b38-1698-e335-d5ad3a486f25",
+      "location_type": "country",
+      "name": "Germany",
+      "country": "Germany",
+      "country_location_id": "018bab1d-5b38-1698-e335-d5ad3a486f25",
+      "country_code": "de",
+      "provider_count": 882,
+      "match_distance": 3,
+      "stable": true,
+      "strong_privacy": true
+    }
+  ]
+}
