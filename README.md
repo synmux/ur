@@ -100,11 +100,11 @@ ur fetch https://example.com/photo.jpg --out photo.jpg
 ```
 
 - `ur` uses `https://` unless the address says otherwise, and follows redirects.
-- It doesn't use a hosted proxy. It connects to URnetwork itself, as `ur mux` does, which takes a few seconds each time.
+- It doesn't use a hosted proxy. It connects to URnetwork itself, as `ur mux` does. It does that for each page, so a small one takes about 7 to 9 seconds. For many pages, use curl with [`ur mux`](#take-turns-between-places), which stays connected.
 - Without `--location`, the page comes from the best available place. That is usually your own country, and `ur` shows which one it is.
 - `--residential` only uses connections that URnetwork classes as home broadband or mobile. It needs a UR Pro plan. If the place has no such connection at the moment, the fetch fails, because it never falls back to another kind.
 - Until it is done, it is one of the [devices](#devices) on your account, called `ur fetch`. If it can't take itself off the list, such as in a power cut, the next `ur fetch` on that computer does it.
-- The IP address isn't always the same, and isn't always a new one either.
+- The IP address isn't always the same, and isn't always a new one either. The website can think that it is in another country than the one you chose, because lists of who has which address don't always agree.
 - With `--out`, a file that is already there is only replaced once the whole page has arrived.
 - If the website answers with an error, such as 404, `ur` exits with 1. It still prints the page that came with the error, but `--out` doesn't save it.
 - A terminal only shows text. In a pipe or a file, you get exactly what the website sent.
@@ -140,7 +140,7 @@ The connection to URnetwork is encrypted. Your own network can see that you use 
 Some things don't work as they do at home:
 
 - Your IP address changes, even with a single place. A website that remembers it, such as while you are signed in, can object to that.
-- A website can think that you are in another country than the one you chose, because lists of who has which address don't always agree. That is most likely in small countries, such as Iceland.
+- A website can think that you are in another country than the one you chose, because lists of who has which address don't always agree. That is most likely in small countries, such as Iceland, but it happens with France too.
 - URnetwork ends a connection that has been silent for about 5 minutes.
 - Sending mail over port 25 is refused by `ur` itself, because URnetwork suspends accounts for it. People who share their connection also block the usual ports for BitTorrent and most ports below 1024. Those for websites, encrypted mail and looking up names work.
 - Addresses on your computer or your own network don't work, because the people whose connections you use can't reach them.

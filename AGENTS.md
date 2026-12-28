@@ -115,12 +115,12 @@ A running `ur mux` or `ur fetch` has one device on the account, called `ur mux` 
 
 - Never use the SDK's `DialContext`, because it can go out by the computer's own connection. `DialTunnelOnlyContext` can't, and it looks up names at the other end.
 - The SDK logs to stderr, partly through flags of `glog`. `silenceLogs` stops all of it, because it would end up in the middle of the display.
-- A place is ready after 5 to 8 seconds, and has new addresses 3 to 10 seconds after `n`. A page takes one or two seconds.
+- A place is ready after 5 to 8 seconds, and has new addresses 3 to 10 seconds after `n`. A page takes one or two seconds after that, so a whole `ur fetch` took 7 to 9 in the tests.
 - An open connection still worked after 100 seconds of silence. In the source, the program of the person who shares ends one after 5 minutes (`TcpBufferSettings.IdleTimeout`).
 - `RemoveConnectedProvider` drops a person and never uses them again, until `Reconnect` forgets that. Without the second one, a place with few people would run out of them. It works for people who have left already, too. They can come back, so `Exit` remembers everybody since the last renewal. An address can come back all the same: that happened in 1 of 12 renewals, in Iceland. Several people behind one address would explain it, and the SDK doesn't tell addresses.
 - Nothing says that a device was removed from the account. Its connections only time out. So `ur mux` asks for the account's devices when there are failures, at most every 30 seconds.
 - A closed port looks like a website that doesn't answer: both are a timeout after 30 seconds.
-- The list of places and the websites can disagree about where an address is. Cloudflare took most of Iceland's for German ones.
+- The list of places and the websites can disagree about where an address is. Cloudflare took most of Iceland's for German ones, and 2 of 4 from France.
 - With `ResidentialOnly` in its performance profile, a part only uses home and mobile connections, and never falls back. It needs Pro. `GetExitFilterStatus` says why nobody comes. It can say that a place has no such connection while the SDK still tries the people whom it knows, so `Exit` waits for 10 seconds before it believes that.
 - One place on the Free plan is `ur`'s own rule. The plan is for 2 devices at a time, and URnetwork doesn't count the parts, because they don't share a connection.
 - Two files in the settings folder belong to a running `ur mux`. The lock `mux-<number>.lock` says that the number is taken, and `mux-<number>.device` has the ID of its device. Those of `ur fetch` start with `fetch`. The next one with that name and number removes a device that a crash left behind. Only ever remove a device whose ID is in there, because names say nothing about who made a device.
