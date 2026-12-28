@@ -1,0 +1,31 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    cooldown:
+      default-days: 7
+    directory: /
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 100
+    assignees:
+      - synmux
+    groups:
+      all-dependencies:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    cooldown:
+      default-days: 7
+    directory: /
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 100
+    assignees:
+      - synmux
+    groups:
+      # An update joins the first group that it matches, so this one comes first. It leaves major updates to the other.
+      minor-and-patch:
+        update-types: [minor, patch]
+      all-dependencies:
+        patterns:
+          - "*"
