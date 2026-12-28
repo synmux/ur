@@ -246,8 +246,12 @@ func (record deviceRecord) keep(deviceID string) {
 	if err != nil {
 		return
 	}
+	defer func() { _ = file.Discard() }()
+	// An unusual umask could otherwise leave a file that the next ur can't read.
+	if err := file.Chmod(recordMode); err != nil {
+		return
+	}
 	if _, err := fmt.Fprintln(file, deviceID); err != nil {
-		_ = file.Discard()
 		return
 	}
 	_ = file.Commit()
