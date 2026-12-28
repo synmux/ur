@@ -814,11 +814,13 @@ func TestRemove(test *testing.T) {
 
 func TestPickersTellTwinsApart(test *testing.T) {
 	fixture := newSignedInFixture(test)
+	// The list has the oldest first, and the clock of Windows can give all three the same time.
+	started := time.Now().Add(-time.Minute)
 	var twins []string
-	for range 2 {
-		twins = append(twins, fixture.server.AddProxy("web", "", time.Now()).ClientID)
+	for index := range 2 {
+		twins = append(twins, fixture.server.AddProxy("web", "", started.Add(time.Duration(index)*time.Second)).ClientID)
 	}
-	inGermany := fixture.server.AddProxy("web", "ur: Germany", time.Now()).ClientID
+	inGermany := fixture.server.AddProxy("web", "ur: Germany", started.Add(2*time.Second)).ClientID
 	fixture.app.Interactive = true
 	fixture.prompter.agree = true
 	fixture.prompter.several = []string{"web (location unknown) " + twins[1]}
