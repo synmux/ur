@@ -181,7 +181,8 @@ func (pinger *Pinger) series(ctx context.Context, address netip.Addr, count int)
 	for index := range times {
 		came, hasCome := pinger.answers[Ping{Address: address, Flow: flow, Sequence: uint16(index)}]
 		if took := came.Sub(sent[index]); hasCome && took <= pinger.pace.LongestAnswer {
-			times[index] = took
+			// The clock of Windows can stand still for a moment, and zero means that nothing came.
+			times[index] = max(took, 1)
 		}
 	}
 	return times, isCarried, nil
