@@ -82,10 +82,14 @@ func TestLoginIsSavedAfterTheCodeIsUsedUp(test *testing.T) {
 	}
 }
 
+// agentKeyRefusal is what URnetwork answers to an API key with limits on most routes.
+var agentKeyRefusal = apitest.Fault{
+	Status: http.StatusForbidden, Body: "An agent key cannot call this route; sign in as the network.",
+}
+
 func TestLoginWithAnAgentKey(test *testing.T) {
 	fixture := newFixture(test)
-	refusal := apitest.Fault{Status: http.StatusForbidden, Body: "An agent key cannot call this route; sign in as the network."}
-	fixture.server.Fail(apitest.PathListProxies, refusal)
+	fixture.server.Fail(apitest.PathListProxies, agentKeyRefusal)
 	fixture.app.Stdin = strings.NewReader("urn_agent")
 	want := "This is an agent key. It works for `ur fetch`, `ur check` and `ur mux`, but not for your account and hosted proxies.\nSigned in.\n"
 	if _, stderr := fixture.mustRun("login"); stderr != want || fixture.savedToken() != "urn_agent" {

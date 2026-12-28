@@ -161,16 +161,22 @@ func (app *App) checkAPIKey(ctx context.Context, key string) (credentials.Token,
 		return credentials.Token{}, err
 	}
 	_, err = client.ListProxies(ctx)
-	var failure *api.StatusError
 	switch {
 	case errors.Is(err, api.ErrSignInRejected):
 		return credentials.Token{}, errors.New("URnetwork didn't accept that API key")
-	case errors.As(err, &failure) && failure.StatusCode == http.StatusForbidden && strings.Contains(failure.Message, saysAgentKey):
+	case refusesAgentKey(err):
 		app.note("This is an agent key. It works for `ur fetch`, `ur check` and `ur mux`, but not for your account and hosted proxies.")
 	case err != nil:
 		return credentials.Token{}, fmt.Errorf("couldn't check that API key: %w", err)
 	}
 	return credentials.ParseToken(key)
+}
+
+// refusesAgentKey reports whether a call failed because it isn't for agent keys. Those
+// have limits, and URnetwork only lets them add and remove devices and proxies.
+func refusesAgentKey(err error) bool {
+	var failure *api.StatusError
+	return errors.As(err, &failure) && failure.StatusCode == http.StatusForbidden && strings.Contains(failure.Message, saysAgentKey)
 }
 
 func (app *App) logoutCommand() *cobra.Command {

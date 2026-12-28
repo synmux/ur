@@ -248,10 +248,13 @@ func (app *App) choosePlaces(ctx context.Context, client *api.Client, names []st
 
 // allowsSeveralPlaces reports whether an account can be connected to several places at
 // once, which the Free plan isn't meant for. That is ur's own rule. URnetwork wouldn't
-// notice. So a plan whose name ur doesn't get allows it, because a refusal could hit
-// somebody who pays.
+// notice. So a plan that ur doesn't get to know, as with an agent key, allows it, because
+// a refusal could hit somebody who pays.
 func allowsSeveralPlaces(ctx context.Context, client *api.Client) (bool, error) {
 	balance, err := client.Balance(ctx)
+	if refusesAgentKey(err) {
+		return true, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("couldn't check your plan: %w", err)
 	}

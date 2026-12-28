@@ -352,6 +352,10 @@ func TestMuxOnTheFreePlan(test *testing.T) {
 	// A server that doesn't say which plan it is can't tell whether somebody pays.
 	fixture.server.SetBalance("", 0, 0, 0)
 	startMux(fixture, "--port", freePort(test), "--locations", "germany,berlin").expectEnd(0)
+
+	// An agent key may not read the plan, so ur can't tell for its account either.
+	fixture.server.Fail(apitest.PathBalance, agentKeyRefusal)
+	startMux(fixture, "--port", freePort(test), "--locations", "germany,berlin").expectEnd(0)
 }
 
 func TestMuxWaitsUntilSomebodyIsThere(test *testing.T) {
