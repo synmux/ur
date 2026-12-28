@@ -20,6 +20,16 @@ Fetching example.com.
 <!doctype html>…
 ```
 
+It can check whether a website works from several places at once, and how long it takes. On the Free plan, it does one place after the other:
+
+```console
+$ ur check example.com --locations germany,japan
+Checking https://example.com, which usually takes 10 to 20 seconds. Locations: Germany; Japan.
+LOCATION  CONNECT  ANSWER  RESULT
+Germany   212 ms   655 ms  200 OK
+Japan     268 ms   822 ms  200 OK
+```
+
 And it can run a proxy on your own computer that takes turns between several places. This works with every plan too, though more than one place needs UR Pro:
 
 ```console
@@ -52,6 +62,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 | Command                   | What it does                                                                                                                                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ur account`              | Shows your plan, [data used and data left](#plan-and-data)                                                                                      |
+| `ur check <address>`      | [Checks whether a website works](#check-from-other-places) from each of its `--locations`. `--tcp` checks a port, and `--ping` sends pings      |
 | `ur devices [name]…`      | Shows [everything about the devices on your account](#devices), or only about those that you name. `--short` prints one line for each           |
 | `ur earnings`             | Shows what you [earned by sharing your connection](#earnings), week by week, and how your devices are doing                                     |
 | `ur fetch <address>`      | [Fetches a web page](#fetch-a-page) from the best available place, or from `--location`. `--out` saves it to a file                             |
@@ -64,7 +75,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 
 Leave out a place, or the name of a proxy, and `ur` lets you pick from a list.
 
-`ur proxy create` needs a UR Pro plan, because [hosted proxies](https://ur.io/docs/hosted-proxies#limits) are part of it. Everything else works with every plan, apart from `--residential` and more than one place for `ur mux`.
+`ur proxy create` needs a UR Pro plan, because [hosted proxies](https://ur.io/docs/hosted-proxies#limits) are part of it. Everything else works with every plan, apart from `--residential` and more than one place for `ur mux`. `ur check` takes several places on every plan, but on the Free plan it checks one after the other.
 
 A proxy keeps working until you remove it, but URnetwork retires one that nobody uses for 30 days.
 
@@ -112,6 +123,33 @@ ur fetch https://example.com/photo.jpg --out photo.jpg
 - Addresses on your computer or your own network don't work, because URnetwork can't reach them.
 
 To send headers, cookies or a form, use curl with [a proxy's URL](#urls) or [`ur mux`](#take-turns-between-places).
+
+### Check from other places
+
+```bash
+ur check example.com
+ur check example.com --locations germany,japan,brazil
+ur check --tcp example.com:5432 --locations 'berlin,"atlanta, georgia"'
+ur check --ping example.com --locations "united kingdom, japan"
+```
+
+`ur` tries the target 4 times from each place, and connects to URnetwork itself, as `ur fetch` does, so there is no hosted proxy in the way. A check usually takes 10 to 20 seconds. One that gets no answer can take 45.
+
+| What you check | What `ur` does                       | When it works                                       |
+| -------------- | ------------------------------------ | --------------------------------------------------- |
+| A website      | Asks for the page, with any redirect | The website answers with a status from 200 to 299   |
+| `--tcp`        | Connects to the port, and hangs up   | Something accepts the connection                    |
+| `--ping`       | Sends a ping each second             | The computer at that address answers. Many never do |
+
+- CONNECT is how long it usually took to connect to the target, and ANSWER how long from the start until the answer began. The first try is left out, because looking up the name makes it slower. So is the time that `ur` needs to connect to URnetwork.
+- Both times include the way through URnetwork. While the same person carries your connection, they stay within about 10% of each other. The next check can go through somebody else and take several times as long. So only compare big differences, or check several times.
+- If a target doesn't work from every place, `ur` exits with 1. One lost try out of 4 is shown but doesn't count as a failure, because it can be the fault of the person who carried it. One wrong status does count.
+- A closed port usually looks like one that doesn't answer, because URnetwork doesn't say which one it was.
+- Only some of the people who share their connection can pass on pings, and in some countries nobody does. `ur` looks for one for 40 seconds. If there is none, it says that it didn't check, and not that the target is down. Pings work for names and IPv4 addresses.
+- Without `--locations`, the check comes from the best available place. That is usually your own country, and `ur` shows which one it is.
+- `--json` has each try too, with times in milliseconds.
+- While it runs, it is one of the [devices](#devices) on your account, called `ur check`. It takes itself off the list when it is done.
+- Port 25 is refused, for the same reason as with [`ur mux`](#take-turns-between-places), and so are addresses on your computer or your own network.
 
 ### Take turns between places
 
@@ -235,7 +273,7 @@ My phone
 ```
 
 - `ur devices attic` shows only that device. The start of an ID works too, and so do several names. `--short` prints one line for each device, and `--json` has a few more figures.
-- These are the devices on your URnetwork account, wherever they are, and not the other things on your Wi-Fi. `ur` can't tell which one of them is this computer. A running `ur mux` or `ur fetch` is one of them too, and your proxies are in `ur proxy list`.
+- These are the devices on your URnetwork account, wherever they are, and not the other things on your Wi-Fi. `ur` can't tell which one of them is this computer. A running `ur mux`, `ur fetch` or `ur check` is one of them too, and your proxies are in `ur proxy list`.
 - URnetwork doesn't keep when a device went offline, only when it last connected. It forgets a device that hasn't connected for about 30 days, until you sign in on it again.
 - The system is what the app on the device says. Some apps, such as URnetwork's own program for sharing a connection, don't say.
 - When something is in the way of sharing, there is a line that says why. Most of those are in URnetwork's own words, in which a client is somebody who uses a connection. [Earnings](#earnings) has more about a device that is limited by URnetwork.
@@ -246,7 +284,7 @@ My phone
 
 ### Scripts
 
-- `--json` works on `account`, `devices`, `earnings`, `locations`, `proxy create`, `proxy list` and `proxy url`.
+- `--json` works on `account`, `check`, `devices`, `earnings`, `locations`, `proxy create`, `proxy list` and `proxy url`.
 - Results go to standard output. Everything else goes to standard error.
 - Send an auth code or API key to `ur login` on standard input, or set `UR_TOKEN` to an API key to skip signing in.
 - The exit code is 0 for success, 1 for a failure and 130 if you cancel.

@@ -10,34 +10,36 @@
 4. `ur mux`: a SOCKS or HTTP proxy on localhost that takes turns between places, with a live display. It connects as `ur fetch` does. **Done.** It also does what `ur socks` was planned for.
 5. `ur earnings`: what sharing a connection earned, and how the devices that share it are doing. It prints once. **Done.**
 6. `ur devices`: everything about the devices that are signed in to the account, on a card for each. **Done.**
+7. `ur check`: whether a website, a port or a ping works from each of some places, and how long it takes. It connects as `ur fetch` does. **Done.**
 
 WireGuard and OpenVPN are out of scope. `TODO.md` has what is left to do.
 
 ## Layout
 
-| Path                            | What it holds                                                                                                                                                           |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cmd/ur`                        | The entry point, and nothing else                                                                                                                                       |
-| `internal/cli`                  | Commands, prompts, output and error wording                                                                                                                             |
-| `internal/api`                  | HTTP client for the few API routes that `ur` uses, with retries                                                                                                         |
-| `internal/api/apitest`          | A stand-in for the API, for tests only                                                                                                                                  |
-| `internal/settings`             | The folder for `ur`'s files, and locks between several `ur`s                                                                                                            |
-| `internal/credentials`          | The saved sign-in, and reading a token's expiry                                                                                                                         |
-| `internal/atomicfile`           | Replaces a file in one step, or not at all                                                                                                                              |
-| `internal/location`             | Turns what a person types into one place                                                                                                                                |
-| `internal/proxy`                | Names, locations and usable URLs for proxies                                                                                                                            |
-| `internal/websites`             | What every connection to a website has in common: which addresses are refused, and what failures are called. Refuses local addresses and port 25 for everything in `ur` |
-| `internal/websites/websitetest` | A stand-in for websites, as somebody reaches them through URnetwork, for tests only                                                                                     |
-| `internal/exit`                 | Connections through URnetwork's SDK, one `Exit` for each place, with TCP and UDP. Only `sdk.go` knows the SDK, and `internal/websites` its rule for local addresses     |
-| `internal/exit/exittest`        | A stand-in for the SDK, for tests only                                                                                                                                  |
-| `internal/socks5`               | Reads and writes the messages of SOCKS 5                                                                                                                                |
-| `internal/fleet`                | Joins what the API says in three places about the account's devices                                                                                                     |
-| `internal/earnings`             | Joins what the API says about weeks and wallets, and picks the devices that share a connection                                                                          |
-| `internal/fetch`                | Gets pages through whatever connects it, which is an `Exit`                                                                                                             |
-| `internal/mux`                  | The proxy on localhost: whose turn it is, live connections and failures                                                                                                 |
-| `internal/text`                 | Comparing names, and cleaning untrusted text for the terminal                                                                                                           |
-| `internal/mum`                  | Never you mind. It is hidden on purpose, so keep it out of the help, the completions and the README                                                                     |
-| `_context`                      | Other people's code, as reference. Don't import from it or lint it                                                                                                      |
+| Path                            | What it holds                                                                                                                                                                                    |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cmd/ur`                        | The entry point, and nothing else                                                                                                                                                                |
+| `internal/cli`                  | Commands, prompts, output and error wording                                                                                                                                                      |
+| `internal/api`                  | HTTP client for the few API routes that `ur` uses, with retries                                                                                                                                  |
+| `internal/api/apitest`          | A stand-in for the API, for tests only                                                                                                                                                           |
+| `internal/settings`             | The folder for `ur`'s files, and locks between several `ur`s                                                                                                                                     |
+| `internal/credentials`          | The saved sign-in, and reading a token's expiry                                                                                                                                                  |
+| `internal/atomicfile`           | Replaces a file in one step, or not at all                                                                                                                                                       |
+| `internal/location`             | Turns what a person types into one place                                                                                                                                                         |
+| `internal/proxy`                | Names, locations and usable URLs for proxies                                                                                                                                                     |
+| `internal/websites`             | What every connection to a website has in common: which addresses are refused, and what failures are called. Refuses local addresses and port 25 for everything in `ur`                          |
+| `internal/websites/websitetest` | A stand-in for websites, as somebody reaches them through URnetwork, for tests only                                                                                                              |
+| `internal/exit`                 | Connections through URnetwork's SDK, one `Exit` for each place, with TCP and UDP. Also pings. Only `sdk.go` and `sdk_ping.go` know the SDK, and `internal/websites` its rule for local addresses |
+| `internal/exit/exittest`        | A stand-in for the SDK, for tests only                                                                                                                                                           |
+| `internal/socks5`               | Reads and writes the messages of SOCKS 5                                                                                                                                                         |
+| `internal/fleet`                | Joins what the API says in three places about the account's devices                                                                                                                              |
+| `internal/earnings`             | Joins what the API says about weeks and wallets, and picks the devices that share a connection                                                                                                   |
+| `internal/fetch`                | Gets pages through whatever connects it, which is an `Exit`                                                                                                                                      |
+| `internal/check`                | Tries a page, a port or a ping several times, and sums the tries up                                                                                                                              |
+| `internal/mux`                  | The proxy on localhost: whose turn it is, live connections and failures                                                                                                                          |
+| `internal/text`                 | Comparing names, and cleaning untrusted text for the terminal                                                                                                                                    |
+| `internal/mum`                  | Never you mind. It is hidden on purpose, so keep it out of the help, the completions and the README                                                                                              |
+| `_context`                      | Other people's code, as reference. Don't import from it or lint it                                                                                                                               |
 
 ## Checks
 
@@ -98,9 +100,9 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - There is no live stream of statistics, and byte counts in real time exist only inside the program that shares the connection. For the last 24 hours, `/stats/providers-overview-last-n` gives new figures about once a minute. For 3, 7 and 30 days it answered with a 503 or not at all on 2026-12-27, and so did `/stats/providers-overview-last-90`. That is why `ur earnings` has no chart and no live view.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 
-`UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine. `ur mux` and `ur fetch` also need a name whose first part is `api` or ends in `-api`, such as `api.example.com`, because the server for devices has `connect` there.
+`UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine. `ur mux`, `ur fetch` and `ur check` also need a name whose first part is `api` or ends in `-api`, such as `api.example.com`, because the server for devices has `connect` there.
 
-## About URnetwork's SDK, `ur mux` and `ur fetch`
+## About URnetwork's SDK, `ur mux`, `ur fetch` and `ur check`
 
 `internal/api` doesn't use the SDK's client for the API (`sdk.Api`), although it has most of the same routes. That was compared route by route in December 2026:
 
@@ -111,7 +113,7 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - It has no call for `/stats/providers`, `/network/proxies` or one device in `/network/provider-status`.
 - One thing is better there: on a network that blocks URnetwork, it can find another way to the API. `ur` can't, so there even `ur mux` fails at its first request.
 
-A running `ur mux` or `ur fetch` has one device on the account, called `ur mux`, `ur mux 2` and so on, or `ur fetch`, `ur fetch 2` and so on, with a part for each place (`internal/cli/device_link.go`). Each part is an SDK device (`sdk.DeviceLocal`) in the same process. `ur fetch` adds a device for every fetch and removes it again. The server's source has no limit on how often that can happen: the one for proxies doesn't cover devices, and the one for removals only covers removing many at once. These points come from tests on a real account in December 2026 and from the SDK's source:
+A running `ur mux`, `ur fetch` or `ur check` has one device on the account, called `ur mux`, `ur mux 2` and so on, with a part for each place (`internal/cli/device_link.go`). Each part is an SDK device (`sdk.DeviceLocal`) in the same process. `ur fetch` and `ur check` add a device every time and remove it again. The server's source has no limit on how often that can happen: the one for proxies doesn't cover devices, and the one for removals only covers removing many at once. These points come from tests on a real account in December 2026 and from the SDK's source:
 
 - Never use the SDK's `DialContext`, because it can go out by the computer's own connection. `DialTunnelOnlyContext` can't, and it looks up names at the other end.
 - The SDK logs to stderr, partly through flags of `glog`. `silenceLogs` stops all of it, because it would end up in the middle of the display.
@@ -123,7 +125,12 @@ A running `ur mux` or `ur fetch` has one device on the account, called `ur mux`,
 - The list of places and the websites can disagree about where an address is. Cloudflare took most of Iceland's for German ones, and 2 of 4 from France.
 - With `ResidentialOnly` in its performance profile, a part only uses home and mobile connections, and never falls back. It needs Pro. `GetExitFilterStatus` says why nobody comes. It can say that a place has no such connection while the SDK still tries the people whom it knows, so `Exit` waits for 10 seconds before it believes that.
 - One place on the Free plan is `ur`'s own rule. The plan is for 2 devices at a time, and URnetwork doesn't count the parts, because they don't share a connection.
-- Two files in the settings folder belong to a running `ur mux`. The lock `mux-<number>.lock` says that the number is taken, and `mux-<number>.device` has the ID of its device, and of any that couldn't be removed yet. Those of `ur fetch` start with `fetch`. The next one with that name removes the devices that a crash left behind, whatever number they had. Only ever remove a device whose ID is in there, because names say nothing about who made a device.
+- Open the parts of one `Network` one after the other. Two at once can end in "device auth startup was superseded".
+- How long an answer takes stays within about 10% for as long as one person carries the connections, and the next person can take 2 to 5 times as long (192 requests from 8 countries). The first request to a website takes 0.5 to 4 seconds more, for the lookup. About 1 in 200 failed for no reason, which is why `ur check` tries 4 times, leaves the first one out of the times, and forgives a lost one.
+- URnetwork carries ICMP echo requests, and nothing else of ICMP. The SDK leaves that off (`MultiClientSettings.EnableIcmp`) until more of the programs that share a connection know it, and `sdk.DeviceLocal` can't turn it on. So `sdk_ping.go` uses `connect.RemoteUserNatMultiClient`, with `NeverRouteLocally`, because it could send packets out by the computer's own connection otherwise. Somebody either carries every ping or none. In December 2026, 6 of 8 countries had such people, and Germany and Iceland never did. A Linux system that doesn't allow ping sockets (`ping_group_range`) is one reason.
+- The first packet to an address goes to everybody who is there, and the first who answers keeps the rest. So if 1.1.1.1 and 8.8.8.8 don't answer either, nobody who is there carries pings, and `Pinger` looks for others.
+- `RemoveProvider` in the lower layer wants `ProviderClientId`, and does nothing with `ClientId`.
+- Two files in the settings folder belong to a running `ur mux`. The lock `mux-<number>.lock` says that the number is taken, and `mux-<number>.device` has the ID of its device, and of any that couldn't be removed yet. Those of `ur fetch` and `ur check` start with `fetch` and `check`. The next one with that name removes the devices that a crash left behind, whatever number they had. Only ever remove a device whose ID is in there, because names say nothing about who made a device.
 
 ## Dependencies
 
