@@ -98,6 +98,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 | `ur proxy list`           | Lists your proxies                                                                                                                              |
 | `ur proxy url [name]`     | Prints a proxy's URLs, or only one with `--http` or `--socks`                                                                                   |
 | `ur proxy remove [name]…` | Removes proxies for good, after asking. `--yes` doesn't ask                                                                                     |
+| `ur version`              | Shows which version of `ur` you have                                                                                                            |
 
 Leave out the place for `ur proxy create`, or the name for `ur proxy url` and `ur proxy remove`, and `ur` lets you pick from a list. Esc or Ctrl-C cancels it. For `ur fetch`, `ur check` and `ur mux`, `--location` and `--locations` are the same option, and `-l` is short for it.
 
@@ -314,7 +315,7 @@ My phone
 
 ### Scripts
 
-- `--json` works on `account`, `check`, `devices`, `earnings`, `locations`, `proxy create`, `proxy list` and `proxy url`.
+- `--json` works on `account`, `check`, `devices`, `earnings`, `locations`, `proxy create`, `proxy list`, `proxy url` and `version`.
 - Results go to standard output. Everything else goes to standard error.
 - Send an auth code or API key to `ur login` on standard input, or set `UR_TOKEN` to an API key to skip signing in.
 - Times in the JSON are in UTC. Lists are inside an object, as in `{"proxies": [...]}`.
@@ -336,6 +337,17 @@ trunk check
 [AGENTS.md](AGENTS.md) describes how the code is laid out and what to know about URnetwork's API.
 
 Every pull request is tested on Linux, macOS and Windows.
+
+`ur version` shows where a build comes from:
+
+| Build                                              | Version, for example                                               |
+| -------------------------------------------------- | ------------------------------------------------------------------ |
+| A release, or `go install` of one                  | `1.2.3`, from the tag `v1.2.3`                                     |
+| A file that CI only builds to try it out           | `0.0.0-ci-11fcaf7ddbd5`, with the commit                           |
+| `go build` in a clone, or `go install` of a commit | `1.2.4-0.20261228221927-11fcaf7ddbd5`, for a commit after `v1.2.3` |
+| `go run ./cmd/ur`                                  | `unknown (built from source)`                                      |
+
+With `--json`, `version` is missing when it is unknown.
 
 ### Release
 

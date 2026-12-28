@@ -213,7 +213,7 @@ func TestEveryCommandSurvivesAClosedPipe(test *testing.T) {
 	}
 	defer func() { _ = writer.Close() }()
 	fixture.app.Stdout = writer
-	for _, arguments := range [][]string{{"locations"}, {"locations", "--json"}, {"--version"}} {
+	for _, arguments := range [][]string{{"locations"}, {"locations", "--json"}, {"--version"}, {"version"}, {"version", "--json"}} {
 		if _, stderr, exitCode := fixture.run(arguments...); exitCode != 141 || stderr != "" {
 			test.Errorf("ur %q exited with %d and printed %q", arguments, exitCode, stderr)
 		}

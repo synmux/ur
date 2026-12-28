@@ -12,7 +12,7 @@ Last updated: 2026-12-28
 | Change a prompt                                        | `internal/cli/prompt.go`         | The `Prompter` interface, and how it is drawn with huh                                             |
 | Change signing in or out                               | `internal/cli/login.go`          | Auth codes and API keys. `internal/credentials/store.go` saves the result                          |
 | Change what Ctrl-C or a closed pipe does               | `internal/cli/signals.go`        | How a command is cancelled. `internal/cli/closed_pipe.go` is for a reader that has gone            |
-| Change what `ur --version` says                        | `internal/cli/version.go`        | A release, or what Go recorded                                                                     |
+| Change what `ur version` says                          | `internal/cli/version.go`        | What GoReleaser set, or what Go recorded. `ur --version` says the same                             |
 | Change when a sign-in is renewed                       | `internal/cli/app.go`            | `clientFor` renews it. `internal/credentials/token.go` says when it is due                         |
 | Call another API route                                 | `internal/api/client.go`         | `do` has the retries and the check for refusals. The routes are in the files beside it, by subject |
 | Give the tests an API route or a failure               | `internal/api/apitest/server.go` | The stand-in that the command tests talk to                                                        |
@@ -93,7 +93,7 @@ Last updated: 2026-12-28
 | `App`                     | `internal/cli/app.go:39-68`              | struct    |
 | `App.Run`                 | `internal/cli/app.go:100-128`            | method    |
 | `App.clientFor`           | `internal/cli/app.go:200-222`            | method    |
-| `App.rootCommand`         | `internal/cli/root.go:11-38`             | method    |
+| `App.rootCommand`         | `internal/cli/root.go:11-39`             | method    |
 | `App.explain`             | `internal/cli/errors.go:36-56`           | method    |
 | `App.choosePlaces`        | `internal/cli/locations.go:223-247`      | method    |
 | `Prompter`                | `internal/cli/prompt.go:28-37`           | interface |
@@ -148,7 +148,7 @@ Last updated: 2026-12-28
 - In `apitest`, proxies and devices have the same routes, so a `Fault` for `PathCreateProxy` also hits `PathCreateDevice` (`internal/api/apitest/server.go:44`).
 - `internal/location/testdata/` has answers that the real API gave. A few tests about file permissions only run on Unix (`umask_test.go`).
 - Trunk's hooks only format and lint. The tests run in CI, and nowhere else by themselves.
-- `.goreleaser.yaml` sets `version` in `cmd/ur/main.go` for the files of a release. Every other build shows what Go recorded.
+- `.goreleaser.yaml` sets `version` in `cmd/ur/main.go` for the files of a release and of a rehearsal. Every other build shows what Go recorded.
 - The folders in `_context/` are empty until `git submodule update --init`. The build doesn't need them, because `go.mod` has the SDK.
 - `go build ./cmd/ur` leaves `ur` in the root. Git ignores it, but the hash below counts it, so this file can look out of date when it isn't.
 

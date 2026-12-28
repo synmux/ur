@@ -8,8 +8,8 @@ import (
 	"github.com/synmux/ur/internal/cli"
 )
 
-// version is set when a release is built. For any other build, ur shows what Go
-// recorded, if anything.
+// version is set when GoReleaser builds ur, for a release or in CI. For any other build,
+// ur shows what Go recorded, if anything.
 var version string
 
 func main() {
