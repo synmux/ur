@@ -3,7 +3,9 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/netip"
 	"reflect"
 	"regexp"
 	"slices"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/synmux/ur/internal/api/apitest"
 	"github.com/synmux/ur/internal/exit"
+	"github.com/synmux/ur/internal/exit/exittest"
 	"github.com/synmux/ur/internal/websites/websitetest"
 )
 
@@ -38,22 +41,22 @@ func TestCheckFromPlaces(test *testing.T) {
 		{
 			[]string{"site.example"}, []string{"Best available"},
 			"LOCATION  CONNECT  ANSWER  RESULT\nBest available (Iceland)  N ms  N ms  200 OK\n",
-			"Checking site.example. Location: Best available, usually your own country.\n",
+			"Checking https://site.example, which usually takes 10 to 20 seconds. Location: Best available, usually your own country.\n",
 		},
 		{
 			[]string{"site.example", "-l", "brazil,germany", "--locations", "de"}, []string{"Brazil", "Germany"},
 			"LOCATION  CONNECT  ANSWER  RESULT\nBrazil  N ms  N ms  200 OK\nGermany  N ms  N ms  200 OK\n",
-			"Checking site.example. Locations: Brazil; Germany.\n",
+			"Checking https://site.example, which usually takes 10 to 20 seconds. Locations: Brazil; Germany.\n",
 		},
 		{
 			[]string{"old.example/page?secret", "-l", "brazil"}, []string{"Brazil", "Brazil"},
-			"LOCATION  CONNECT  ANSWER  RESULT\nBrazil  N ms  N ms  200 OK, after a redirect to site.example\n",
-			"Checking old.example. Location: Brazil.\n",
+			"LOCATION  CONNECT  ANSWER  RESULT\nBrazil  N ms  N ms  200 OK, after a redirect to https://site.example/\n",
+			"Checking https://old.example/page?secret, which usually takes 10 to 20 seconds. Location: Brazil.\n",
 		},
 		{
 			[]string{"--tcp", "site.example:443", "-l", "brazil"}, []string{"Brazil"},
 			"LOCATION  CONNECT  RESULT\nBrazil  N ms  connected\n",
-			"Checking site.example. Location: Brazil.\n",
+			"Checking site.example:443, which usually takes 10 to 20 seconds. Location: Brazil.\n",
 		},
 	} {
 		before := len(network.Connections())
@@ -82,10 +85,10 @@ func TestCheckOfWhatDoesNotWork(test *testing.T) {
 	network.AddSite("odd.example", respond(599, ""))
 	network.Refuse("shut.example:443")
 	for address, want := range map[string][2]string{
-		"missing.example": {"N ms  N ms  404 Not Found", "the check of missing.example failed from 2 of 2 places."},
-		"odd.example":     {"N ms  N ms  599", "the check of odd.example failed from 2 of 2 places."},
-		"shut.example":    {"-  -  shut.example:443 refused the connection", "the check of shut.example failed from 2 of 2 places."},
-		"nobody.example":  {"-  -  there's no website at \"nobody.example\". Check the address", "the check of nobody.example failed from 2 of 2 places."},
+		"missing.example": {"N ms  N ms  404 Not Found", "the check of https://missing.example failed from 2 of 2 places."},
+		"odd.example":     {"N ms  N ms  599", "the check of https://odd.example failed from 2 of 2 places."},
+		"shut.example":    {"-  -  shut.example:443 refused the connection", "the check of https://shut.example failed from 2 of 2 places."},
+		"nobody.example":  {"-  -  there's no website at \"nobody.example\". Check the address", "the check of https://nobody.example failed from 2 of 2 places."},
 	} {
 		stdout, stderr, exitCode := fixture.run("check", address, "-l", "germany,brazil")
 		wantTable := "LOCATION  CONNECT  ANSWER  RESULT\nGermany  " + want[0] + "\nBrazil  " + want[0] + "\n"
@@ -96,13 +99,61 @@ func TestCheckOfWhatDoesNotWork(test *testing.T) {
 	}
 }
 
+func TestCheckWithPings(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	network.AddUDPServer("site.example:443", func(datagram []byte) []byte { return datagram })
+	reached := netip.MustParseAddr(websitetest.NamedUDPServerIP)
+	const note = "Checking site.example, which usually takes 10 to 20 seconds. Locations: Brazil; Germany.\n"
+	for _, wanted := range []struct {
+		rules    exittest.Pings
+		result   string
+		stderr   string
+		exitCode int
+	}{
+		{exittest.Pings{}, "N ms  answered", note, 0},
+		{exittest.Pings{Lost: []uint16{2}}, "N ms  answered, but no answer in 1 of 4 tries", note, 0},
+		{exittest.Pings{Silent: []netip.Addr{reached}}, "-  no answer within 3 seconds", note + "Error: The check of site.example failed from 2 of 2 places.\n", 1},
+		{
+			exittest.Pings{PeopleWithout: 1000}, "-  not checked: nobody there carries pings at the moment",
+			note + "Error: Ur couldn't check site.example from 2 of 2 places.\n", 1,
+		},
+	} {
+		fixture.pings = wanted.rules
+		fixture.pings.Delay = time.Millisecond
+		stdout, stderr, exitCode := fixture.run("check", "--ping", "site.example", "--locations", "brazil,germany")
+		want := "LOCATION  ANSWER  RESULT\nBrazil  " + wanted.result + "\nGermany  " + wanted.result + "\n"
+		if withoutTimes(stdout) != want || stderr != wanted.stderr || exitCode != wanted.exitCode {
+			test.Errorf("exit %d, stdout = %q, stderr = %q, want %+v", exitCode, stdout, stderr, wanted)
+		}
+		// The pings have a part of the device to themselves, one for each place.
+		devices := fixture.networks[len(fixture.networks)-1].PingDevices()
+		if len(devices) != 2 || devices[0].Name != "Brazil" || devices[1].Name != "Germany" || devices[0].Secret == devices[1].Secret {
+			test.Errorf("the devices for pings are %+v", devices)
+		}
+		fixture.expectDevices()
+	}
+	fixture.pings = exittest.Pings{}
+	stdout, _ := fixture.mustRun("check", "--ping", "site.example", "--json")
+	if !strings.Contains(stdout, `"kind": "ping"`) || !strings.Contains(stdout, `"answer_ms"`) || strings.Contains(stdout, `"connect_ms"`) {
+		test.Errorf("stdout = %q", stdout)
+	}
+}
+
+// TestCheckWhenPingsCannotBeSetUp is about a second device that URnetwork refuses.
+func TestCheckWhenPingsCannotBeSetUp(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	fixture.pingTrouble = errors.New("no pings today")
+	fixture.mustFail("No pings today.", "check", "--ping", "site.example")
+	fixture.expectDevices()
+}
+
 func TestCheckWhenNobodyIsThere(test *testing.T) {
 	fixture, _ := newFetchFixture(test)
 	fixture.isEmpty, fixture.trouble = true, exit.ErrNoData
 	stdout, stderr, exitCode := fixture.run("check", "site.example", "--locations", "germany")
 	const want = "LOCATION  CONNECT  ANSWER  RESULT\n" +
 		"Germany  -  -  not checked: your account has no data left. Run `ur account` to see how much it has\n"
-	if exitCode != 1 || withoutTimes(stdout) != want || !strings.HasSuffix(stderr, "Error: Ur couldn't check site.example.\n") {
+	if exitCode != 1 || withoutTimes(stdout) != want || !strings.HasSuffix(stderr, "Error: Ur couldn't check https://site.example.\n") {
 		test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
 	fixture.expectDevices()
@@ -119,7 +170,7 @@ func TestCheckAsJSON(test *testing.T) {
 		}
 	})
 	stdout, stderr, exitCode := fixture.run("check", "https://somebody:secret@moody.example/page", "--json")
-	if exitCode != 1 || !strings.HasSuffix(stderr, "Error: The check of moody.example failed.\n") {
+	if exitCode != 1 || !strings.HasSuffix(stderr, "Error: The check of https://somebody:xxxxx@moody.example/page failed.\n") {
 		test.Errorf("exit %d, stderr = %q", exitCode, stderr)
 	}
 	var decoded map[string]any
@@ -173,7 +224,8 @@ func TestCheckOnTheFreePlan(test *testing.T) {
 	stdout, stderr := fixture.mustRun("check", "site.example", "--locations", "germany,brazil")
 	const wantTable = "LOCATION  CONNECT  ANSWER  RESULT\nGermany  N ms  N ms  200 OK\nBrazil  N ms  N ms  200 OK\n"
 	const wantNotes = "The Free plan is for 2 devices at a time, so ur checks one place after the other.\n" +
-		"Checking site.example. Location: Germany.\nChecking site.example. Location: Brazil.\n"
+		"Checking https://site.example, which usually takes 10 to 20 seconds. Location: Germany.\n" +
+		"Checking https://site.example, which usually takes 10 to 20 seconds. Location: Brazil.\n"
 	if withoutTimes(stdout) != wantTable || stderr != wantNotes {
 		test.Errorf("stdout = %q, stderr = %q", stdout, stderr)
 	}
@@ -199,6 +251,8 @@ func TestCheckExplainsWhatIsWrong(test *testing.T) {
 		"check", "site.example", "--locations", "germany,", "brazil")
 	fixture.mustFail("--locations is empty.", "check", "site.example", "--locations", " , ")
 	fixture.mustFail("--tcp needs a host and a port, such as `ur check --tcp example.com:5432`.", "check", "site.example", "--tcp")
+	fixture.mustFail("Ur can't use --tcp and --ping at the same time.", "check", "site.example:443", "--tcp", "--ping")
+	fixture.mustFail("--ping needs only a name or an IP address, such as `ur check --ping example.com`.", "check", "--ping", "https://site.example")
 	fixture.mustFail("Ur can't check ftp: addresses", "check", "ftp://site.example")
 	fixture.mustFail("Ur doesn't connect to port 25, because URnetwork suspends accounts", "check", "--tcp", "site.example:25")
 	fixture.mustFail(`"192.168.1.1" is on this computer or your own network, which URnetwork can't reach.`, "check", "--tcp", "192.168.1.1:80")
@@ -223,7 +277,7 @@ func TestCancelledCheck(test *testing.T) {
 			return open(ctx, apiURL, version)
 		}
 		exitCode := fixture.app.Run(ctx, []string{"check", "site.example", "-l", "germany,brazil"})
-		want := "Checking site.example. Locations: Germany; Brazil.\nCancelled.\n"
+		want := "Checking https://site.example, which usually takes 10 to 20 seconds. Locations: Germany; Brazil.\nCancelled.\n"
 		if stderr := fixture.stderr.String(); exitCode != 130 || stderr != want || fixture.stdout.Len() != 0 {
 			test.Errorf("%s: exit %d, stdout = %q, stderr = %q, want %q", name, exitCode, fixture.stdout.String(), stderr, want)
 		}

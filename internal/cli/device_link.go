@@ -37,7 +37,8 @@ const (
 type deviceLink struct {
 	deviceID string
 	network  exit.Network
-	exits    []*exit.Exit // one for each destination
+	exits    []*exit.Exit   // one for each destination
+	pingers  []*exit.Pinger // one for each place, if there are any
 }
 
 // deviceKeeper puts the device of a command on the account and takes it away again.
@@ -111,6 +112,23 @@ func (keeper *deviceKeeper) open(
 			return err
 		}
 		link.exits = append(link.exits, exit.New(device, keeper.app.Now))
+	}
+	return nil
+}
+
+// addPingers starts to connect to some places for pings too, which takes another part of
+// the device for each. A nil place is the best available.
+func (keeper *deviceKeeper) addPingers(ctx context.Context, client *api.Client, link *deviceLink, places []*api.Location) error {
+	parts, err := keeper.addParts(ctx, client, link.deviceID, len(places))
+	if err != nil {
+		return fmt.Errorf("couldn't connect to URnetwork: %w", err)
+	}
+	for index, place := range places {
+		device, err := link.network.OpenPings(parts[index], place)
+		if err != nil {
+			return err
+		}
+		link.pingers = append(link.pingers, exit.NewPinger(device, keeper.app.PingPace))
 	}
 	return nil
 }

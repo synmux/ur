@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 
@@ -20,6 +21,8 @@ const (
 	Web Kind = "http"
 	// TCP only connects.
 	TCP Kind = "tcp"
+	// Ping sends ICMP echo requests, as the ping command does.
+	Ping Kind = "ping"
 )
 
 // Target is something to check.
@@ -27,10 +30,10 @@ type Target struct {
 	kind Kind
 	// page is only for Web.
 	page *url.URL
-	// address is a host and port, only for TCP.
+	// address is a host and port for TCP, and only a host for Ping.
 	address string
 	host    string
-	port    uint16
+	port    uint16 // only for TCP
 }
 
 // ParsePage reads the address of a web page, the way that people type it.
@@ -63,11 +66,23 @@ func ParseTCP(typed string) (Target, error) {
 	return Target{kind: TCP, address: typed, host: host, port: port}, nil
 }
 
+// ParsePing reads a name or an IPv4 address, such as "example.com".
+func ParsePing(typed string) (Target, error) {
+	typed = strings.TrimSpace(typed)
+	if address, err := netip.ParseAddr(typed); err == nil && !address.Unmap().Is4() {
+		return Target{}, errors.New("ur can only ping IPv4 addresses")
+	}
+	if typed == "" || strings.ContainsAny(typed, ":/") {
+		return Target{}, errors.New("--ping needs only a name or an IP address, such as `ur check --ping example.com`")
+	}
+	if err := websites.CheckHost(typed); err != nil {
+		return Target{}, err
+	}
+	return Target{kind: Ping, address: typed, host: typed}, nil
+}
+
 // Kind returns what counts as an answer.
 func (target Target) Kind() Kind { return target.kind }
-
-// Host returns the name or the IP address of the target.
-func (target Target) Host() string { return target.host }
 
 // String returns the whole address, without a password that is in it.
 func (target Target) String() string {

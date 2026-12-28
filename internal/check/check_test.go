@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/check"
+	"github.com/synmux/ur/internal/exit"
+	"github.com/synmux/ur/internal/exit/exittest"
 	"github.com/synmux/ur/internal/fetch"
 	"github.com/synmux/ur/internal/websites"
 	"github.com/synmux/ur/internal/websites/websitetest"
@@ -55,20 +58,22 @@ func parse(test *testing.T, read func(string) (check.Target, error), typed strin
 }
 
 func TestTargets(test *testing.T) {
-	for typed, want := range map[string][2]string{
-		"example.com/page":                 {"https://example.com/page", "example.com"},
-		" http://example.com:8080 ":        {"http://example.com:8080", "example.com"},
-		"https://somebody:secret@site.com": {"https://somebody:xxxxx@site.com", "site.com"},
+	for _, wanted := range []struct {
+		read  func(string) (check.Target, error)
+		kind  check.Kind
+		typed string
+		want  string
+	}{
+		{check.ParsePage, check.Web, "example.com/page", "https://example.com/page"},
+		{check.ParsePage, check.Web, " http://example.com:8080 ", "http://example.com:8080"},
+		{check.ParsePage, check.Web, "https://somebody:secret@site.com", "https://somebody:xxxxx@site.com"},
+		{check.ParseTCP, check.TCP, "example.com:5432", "example.com:5432"},
+		{check.ParseTCP, check.TCP, " [2606:4700::1111]:443 ", "[2606:4700::1111]:443"},
+		{check.ParsePing, check.Ping, " example.com ", "example.com"},
+		{check.ParsePing, check.Ping, "1.1.1.1", "1.1.1.1"},
 	} {
-		target := parse(test, check.ParsePage, typed)
-		if target.String() != want[0] || target.Host() != want[1] || target.Kind() != check.Web {
-			test.Errorf("%q is %s at %s, a %s, want %q", typed, target, target.Host(), target.Kind(), want)
-		}
-	}
-	for typed, wantHost := range map[string]string{"example.com:5432": "example.com", " [2606:4700::1111]:443 ": "2606:4700::1111"} {
-		target := parse(test, check.ParseTCP, typed)
-		if target.String() != strings.TrimSpace(typed) || target.Host() != wantHost || target.Kind() != check.TCP {
-			test.Errorf("%q is %s at %s, a %s", typed, target, target.Host(), target.Kind())
+		if target := parse(test, wanted.read, wanted.typed); target.String() != wanted.want || target.Kind() != wanted.kind {
+			test.Errorf("%q is %s, a %s, want %+v", wanted.typed, target, target.Kind(), wanted)
 		}
 	}
 }
@@ -96,6 +101,16 @@ func TestWrongTargets(test *testing.T) {
 			test.Errorf("the host and port %q gave %v, want %q", typed, err, want)
 		}
 	}
+	const needsName = "--ping needs only a name or an IP address, such as `ur check --ping example.com`"
+	for typed, want := range map[string]string{
+		"": needsName, "https://site.com": needsName, "site.com:443": needsName, "site.com/page": needsName,
+		"2606:4700::1111": "ur can only ping IPv4 addresses",
+		"127.0.0.1":       `"127.0.0.1" is on this computer or your own network`,
+	} {
+		if _, err := check.ParsePing(typed); err == nil || !strings.HasPrefix(err.Error(), want) {
+			test.Errorf("the name %q gave %v, want %q", typed, err, want)
+		}
+	}
 }
 
 func TestTheFirstTryIsNotTimed(test *testing.T) {
@@ -106,7 +121,7 @@ func TestTheFirstTryIsNotTimed(test *testing.T) {
 			test.Fatalf("report = %+v, %v, after %d connections", report, err, dialled.Load())
 		}
 		typical := report.Typical()
-		if typical.Connect != 310*time.Millisecond || typical.Answer != 0 || typical.StatusCode != 0 || typical.Host != "site.example" {
+		if typical.Connect != 310*time.Millisecond || typical.Answer != 0 || typical.StatusCode != 0 || typical.RedirectedTo != "" {
 			test.Errorf("the typical try is %+v", typical)
 		}
 	})
@@ -182,21 +197,21 @@ func TestWebsites(test *testing.T) {
 		outcome      check.Outcome
 		statusCode   int
 		wrongAnswers int
-		host         string
+		redirectedTo string
 		connections  int
 	}{
-		"good.example":    {check.Works, http.StatusOK, 0, "good.example", 4},
-		"empty.example":   {check.Works, http.StatusNoContent, 0, "empty.example", 4},
-		"missing.example": {check.WrongAnswer, http.StatusNotFound, 4, "missing.example", 4},
-		"moody.example":   {check.WrongAnswer, http.StatusBadGateway, 1, "moody.example", 4},
-		"old.example":     {check.Works, http.StatusOK, 0, "good.example", 8},
+		"good.example":    {check.Works, http.StatusOK, 0, "", 4},
+		"empty.example":   {check.Works, http.StatusNoContent, 0, "", 4},
+		"missing.example": {check.WrongAnswer, http.StatusNotFound, 4, "", 4},
+		"moody.example":   {check.WrongAnswer, http.StatusBadGateway, 1, "", 4},
+		"old.example":     {check.Works, http.StatusOK, 0, "https://good.example/", 8},
 		"shut.example":    {check.Unreachable, 0, 0, "", 2},
 	} {
 		before := len(network.Connections())
 		report, err := check.Run(test.Context(), parse(test, check.ParsePage, name), dialer, fetch.WithRootCAs(network.RootCAs()))
 		typical := report.Typical()
 		if err != nil || report.Outcome() != want.outcome || typical.StatusCode != want.statusCode ||
-			report.WrongAnswers() != want.wrongAnswers || typical.Host != want.host {
+			report.WrongAnswers() != want.wrongAnswers || typical.RedirectedTo != want.redirectedTo {
 			test.Errorf("%s: report = %+v, %v, want %+v", name, report, err, want)
 		}
 		// Every try has a connection of its own, or the times would mean nothing.
@@ -222,10 +237,68 @@ func TestReports(test *testing.T) {
 		"nobody was there any more": {check.Report{Obstacle: broken, Tries: []check.Try{{Problem: check.ErrNoAnswer}}}, check.Unchecked, broken, 0},
 		"the last problem counts":   {check.Report{Tries: []check.Try{{Problem: check.ErrNoAnswer}, {Problem: broken}}}, check.Unreachable, broken, 0},
 		"only the first one worked": {check.Report{Tries: []check.Try{good(9), {Problem: broken}, {Problem: broken}}}, check.Works, nil, 9},
+		"connected each time":       {check.Report{Tries: []check.Try{{Connect: 3, Problem: broken}, {Connect: 5, Problem: broken}}}, check.Unreachable, broken, 0},
 		"two in the middle":         {check.Report{Tries: []check.Try{good(9), good(4), {Problem: broken}, good(2)}}, check.Works, nil, 3},
 	} {
 		if got := wanted.report; got.Outcome() != wanted.outcome || !errors.Is(got.Problem(), wanted.problem) || got.Typical().Answer != wanted.answer {
 			test.Errorf("%s: %s, %v, %d, want %s, %v, %d", name, got.Outcome(), got.Problem(), got.Typical().Answer, wanted.outcome, wanted.problem, wanted.answer)
+		}
+	}
+	// How long it took to connect is still of use when there was no answer after that.
+	silent := check.Report{Tries: []check.Try{{Problem: broken}, {Connect: 3, Problem: broken}, {Connect: 5, Problem: broken}}}
+	if typical := silent.Typical(); typical.Connect != 4 || !errors.Is(typical.Problem, broken) {
+		test.Errorf("the typical try without an answer is %+v", typical)
+	}
+}
+
+func TestRunPings(test *testing.T) {
+	const delay = 3 * time.Millisecond
+	reached := netip.MustParseAddr(websitetest.NamedUDPServerIP)
+	for name, wanted := range map[string]struct {
+		target   string
+		rules    exittest.Pings
+		outcome  check.Outcome
+		failures int
+		problem  string
+	}{
+		"answers":      {"site.example", exittest.Pings{}, check.Works, 0, ""},
+		"loses one":    {"site.example", exittest.Pings{Lost: []uint16{2}}, check.Works, 1, ""},
+		"is silent":    {"site.example", exittest.Pings{Silent: []netip.Addr{reached}}, check.Unreachable, 4, "no answer within 3 seconds"},
+		"has no way":   {"site.example", exittest.Pings{PeopleWithout: 1000}, check.Unchecked, 0, "nobody there carries pings at the moment"},
+		"has no name":  {"nobody.example", exittest.Pings{}, check.Unreachable, 1, "there's no website at \"nobody.example\". Check the address"},
+		"is a machine": {"93.184.215.14", exittest.Pings{}, check.Works, 0, ""},
+	} {
+		network := websitetest.New(test)
+		network.AddUDPServer("site.example:443", func(datagram []byte) []byte { return datagram })
+		device := exittest.NewDevice(network, "Iceland")
+		device.Join(1)
+		wanted.rules.Delay = delay
+		pinger := exit.NewPinger(exittest.NewPingDevice(wanted.rules), exittest.QuickPingPace)
+		report, err := check.RunPings(test.Context(), parse(test, check.ParsePing, wanted.target), exit.New(device, time.Now), pinger)
+		if err != nil || report.Outcome() != wanted.outcome || report.Failures() != wanted.failures {
+			test.Errorf("%s: report = %+v, %v, want %+v", name, report, err, wanted)
+		}
+		if problem := report.Problem(); (problem == nil) != (wanted.problem == "") || problem != nil && problem.Error() != wanted.problem {
+			test.Errorf("%s: the problem is %v, want %q", name, problem, wanted.problem)
+		}
+		if typical := report.Typical(); wanted.outcome == check.Works && (typical.Answer < delay || typical.Connect != 0) {
+			test.Errorf("%s: the typical try is %+v", name, typical)
+		}
+	}
+}
+
+func TestCancelledPings(test *testing.T) {
+	network := websitetest.New(test)
+	network.Ignore("silent.example:443")
+	device := exittest.NewDevice(network, "Iceland")
+	device.Join(1)
+	pinger := exit.NewPinger(exittest.NewPingDevice(exittest.Pings{}), exit.UsualPingPace)
+	for _, typed := range []string{"silent.example", "93.184.215.14"} { // during the lookup, and after it
+		ctx, cancel := context.WithTimeout(test.Context(), 10*time.Millisecond)
+		report, err := check.RunPings(ctx, parse(test, check.ParsePing, typed), exit.New(device, time.Now), pinger)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || len(report.Tries) != 0 {
+			test.Errorf("%s: report = %+v, %v", typed, report, err)
 		}
 	}
 }

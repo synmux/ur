@@ -22,6 +22,9 @@ type linkedFixture struct {
 	// isEmpty makes places have nobody at first, for the reason in trouble.
 	isEmpty bool
 	trouble error
+	// pings says what becomes of pings. With pingTrouble, nothing opens for them.
+	pings       exittest.Pings
+	pingTrouble error
 
 	mutex    sync.Mutex
 	networks []*exittest.Network
@@ -32,11 +35,13 @@ func newLinkedFixture(test *testing.T) *linkedFixture {
 	created := &linkedFixture{fixture: newSignedInFixture(test), sites: websitetest.New(test)}
 	created.sites.AddSite("site.example", respond(http.StatusOK, "the page"))
 	created.server.SetBalance("Pro", 0, 0, 0)
+	created.app.PingPace = exittest.QuickPingPace
 	created.app.OpenNetwork = func(context.Context, string, string) (exit.Network, error) {
 		opened := exittest.New(created.sites)
 		if created.isEmpty {
 			opened.StartEmpty(created.trouble)
 		}
+		opened.SetPings(created.pings, created.pingTrouble)
 		created.mutex.Lock()
 		defer created.mutex.Unlock()
 		created.networks = append(created.networks, opened)

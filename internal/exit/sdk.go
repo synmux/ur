@@ -37,11 +37,21 @@ const (
 // sdkNetwork is a Network on URnetwork's SDK. It holds everything that ur knows
 // about the SDK, and leaves the rest to the types that tests can use too.
 type sdkNetwork struct {
-	space   *sdk.NetworkSpace
-	version string
+	space *sdk.NetworkSpace
+	// running and the addresses are for what goes around the space.
+	running     context.Context
+	stop        context.CancelFunc
+	apiURL      string
+	platformURL string
+	version     string
 
 	mutex   sync.Mutex
-	devices []*sdk.DeviceLocal
+	closers []closer
+}
+
+// closer is a part of the SDK that needs a moment to end its connections properly.
+type closer interface {
+	CloseAndWait(ctx context.Context) error
 }
 
 // OpenNetwork gets ready to connect to URnetwork, whose API is at the given URL.
@@ -55,9 +65,10 @@ func OpenNetwork(ctx context.Context, apiURL, version string) (Network, error) {
 	if version == "" {
 		version = unreleasedVersion
 	}
+	running, stop := context.WithCancel(ctx)
 	return &sdkNetwork{
 		space:   sdk.NewNetworkSpaceWithUrls(ctx, apiURL, platformURL, connect.DefaultClientStrategySettings()),
-		version: version,
+		running: running, stop: stop, apiURL: apiURL, platformURL: platformURL, version: version,
 	}, nil
 }
 
@@ -104,7 +115,7 @@ func (network *sdkNetwork) Open(secret string, destination Destination) (Device,
 		return nil, fmt.Errorf("couldn't prepare a connection to URnetwork: %w", err)
 	}
 	network.mutex.Lock()
-	network.devices = append(network.devices, device)
+	network.closers = append(network.closers, device)
 	network.mutex.Unlock()
 	device.SetRouteLocal(false)
 	device.SetProvideMode(sdk.ProvideModeNone)
@@ -123,10 +134,11 @@ func (network *sdkNetwork) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), longestGoodbye)
 	defer cancel()
 	var closing sync.WaitGroup
-	for _, device := range network.devices {
-		closing.Go(func() { _ = device.CloseAndWait(ctx) }) // the program ends soon anyway
+	for _, open := range network.closers {
+		closing.Go(func() { _ = open.CloseAndWait(ctx) }) // the program ends soon anyway
 	}
 	closing.Wait()
+	network.stop()
 	network.space.Close()
 }
 

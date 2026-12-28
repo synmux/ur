@@ -10,7 +10,8 @@ type Outcome string
 
 // The outcomes of a check.
 const (
-	// Works means that the target gave every answer that it should.
+	// Works means that every answer was a good one. A try without an answer doesn't
+	// change that, because it can be the fault of the person who carried it.
 	Works Outcome = "ok"
 	// WrongAnswer means that a website answered at least once with a status that isn't
 	// one for success.
@@ -54,12 +55,12 @@ func (report Report) Problem() error {
 }
 
 // Typical returns the try to show for all of them: the first one with a wrong answer,
-// or else the first one with an answer. Its times are the usual ones instead of its
-// own. Without any answer, it is empty.
+// or else the first one with an answer, or else the last one. Its times are the usual
+// ones instead of its own.
 func (report Report) Typical() Try {
 	answered := report.answered()
 	if len(answered) == 0 {
-		return Try{}
+		return Try{Connect: median(report.Tries, func(try Try) time.Duration { return try.Connect }), Problem: report.Problem()}
 	}
 	shown := answered[0]
 	if wrong := slices.IndexFunc(answered, Try.isWrong); wrong >= 0 {
@@ -98,11 +99,17 @@ func (try Try) isWrong() bool {
 	return try.StatusCode != 0 && (try.StatusCode < 200 || try.StatusCode > 299)
 }
 
-// median returns the middle one of some times, or the mean of the middle two.
+// median returns the middle one of the times that were measured, or the mean of the
+// middle two.
 func median(tries []Try, choose func(Try) time.Duration) time.Duration {
 	times := make([]time.Duration, 0, len(tries))
 	for _, try := range tries {
-		times = append(times, choose(try))
+		if took := choose(try); took > 0 {
+			times = append(times, took)
+		}
+	}
+	if len(times) == 0 {
+		return 0
 	}
 	slices.Sort(times)
 	middle := len(times) / 2

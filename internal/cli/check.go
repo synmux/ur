@@ -20,6 +20,10 @@ import (
 	"github.com/synmux/ur/internal/text"
 )
 
+// longestRedirect is how much of an address fits into the table. That of a page for
+// signing in can go on for ever.
+const longestRedirect = 80
+
 // checkChoices are the options of `ur check`.
 type checkChoices struct {
 	// locations are the names that the user typed. None means the best available.
@@ -64,22 +68,27 @@ type tryOutput struct {
 func (app *App) checkCommand() *cobra.Command {
 	var choices checkChoices
 	var lists []string
-	var useTCP bool
+	var useTCP, usePing bool
 	command := &cobra.Command{
 		Use:   "check <address>",
 		Short: "See whether a website works from other places",
 		Long: "Ask for a web page through URnetwork, and show whether it works and how long it takes. " +
 			"With --locations, it asks from several places at once.\n\n" +
 			"A website works if it answers with a status from 200 to 299, after any redirects. " +
-			"With --tcp, ur only connects to a port, and that is enough.\n\n" +
+			"With --tcp, ur only connects to a port, and that is enough. " +
+			"With --ping, it sends pings, which only some of the people who share their connection can pass on. " +
+			"If nobody at a place can, ur says so.\n\n" +
 			fmt.Sprintf("From each place, ur tries %d times. ", check.Tries) +
-			"The times are the usual ones of those, without the first, which can take longer. " +
-			"They include the way through URnetwork, which can be twice as long the next time, so only big differences mean something.\n\n" +
+			"CONNECT is how long it usually took to connect, and ANSWER how long it took from the start until an answer began. " +
+			"Both leave out the first try, which is slower, and the time to connect to URnetwork itself. " +
+			"They include the way through URnetwork, which can be several times as long the next time, " +
+			"so only big differences mean something.\n\n" +
 			"More than one location at once needs a Pro plan. On the Free plan, ur checks one after the other. " +
 			"While it runs, `ur check` is one of the devices on your account.\n\n" +
-			"If the target doesn't work from every place, ur exits with 1.",
+			"If the target doesn't work from every place, ur exits with 1. " +
+			"A single try without an answer doesn't count, because it can be the fault of the connection.",
 		Example: "ur check example.com\nur check example.com --locations germany,japan,brazil\n" +
-			"ur check --tcp example.com:5432 --locations 'berlin,\"atlanta, georgia\"'",
+			"ur check --tcp example.com:5432 --locations 'berlin,\"atlanta, georgia\"'\nur check --ping example.com",
 		Args: func(_ *cobra.Command, arguments []string) error {
 			switch len(arguments) {
 			case 0:
@@ -94,8 +103,13 @@ func (app *App) checkCommand() *cobra.Command {
 		},
 		RunE: func(command *cobra.Command, arguments []string) error {
 			parse := check.ParsePage
-			if useTCP {
+			switch {
+			case useTCP && usePing:
+				return errors.New("ur can't use --tcp and --ping at the same time")
+			case useTCP:
 				parse = check.ParseTCP
+			case usePing:
+				parse = check.ParsePing
 			}
 			target, err := parse(arguments[0])
 			if err != nil {
@@ -109,6 +123,7 @@ func (app *App) checkCommand() *cobra.Command {
 	}
 	addLocationsFlag(command, &lists, "Where to check from")
 	command.Flags().BoolVar(&useTCP, "tcp", false, "Only connect to a host and port, such as example.com:5432")
+	command.Flags().BoolVar(&usePing, "ping", false, "Only send pings (ICMP) to a name or an IPv4 address")
 	addJSONFlag(command, &choices.asJSON)
 	return command
 }
@@ -167,15 +182,20 @@ func (app *App) checkFrom(
 	if len(places) > 1 {
 		label += "s"
 	}
-	app.note("Checking %s. %s: %s.", target.Host(), label, strings.Join(names, "; "))
+	app.note("Checking %s, which usually takes 10 to 20 seconds. %s: %s.", target, label, strings.Join(names, "; "))
 	link, err := keeper.connect(ctx, client, destinations)
 	if err != nil {
 		return nil, err
 	}
+	if target.Kind() == check.Ping {
+		if err := keeper.addPingers(ctx, client, link, places); err != nil {
+			return nil, errors.Join(err, keeper.disconnect(ctx, link))
+		}
+	}
 	results := make([]placeCheck, len(places))
 	var checking sync.WaitGroup
 	for index, place := range places {
-		checking.Go(func() { results[index] = app.checkThrough(ctx, target, link.exits[index], place) })
+		checking.Go(func() { results[index] = app.checkThrough(ctx, target, link, index, place) })
 	}
 	checking.Wait()
 	// The result is what counts, so this doesn't make the command fail.
@@ -185,45 +205,63 @@ func (app *App) checkFrom(
 	return results, ctx.Err()
 }
 
-// checkThrough checks a target from one place, as soon as somebody is there.
-func (app *App) checkThrough(ctx context.Context, target check.Target, through *exit.Exit, place *api.Location) placeCheck {
+// checkThrough checks a target from one place, as soon as somebody is there. The index is
+// that of the place in the link.
+func (app *App) checkThrough(ctx context.Context, target check.Target, link *deviceLink, index int, place *api.Location) placeCheck {
+	through := link.exits[index]
 	status, err := through.Wait(ctx)
 	if err != nil {
 		return placeCheck{place: place, Report: check.Report{Obstacle: err}}
 	}
 	result := placeCheck{place: place, countries: status.Countries}
-	result.Report, err = check.Run(ctx, target, through, app.FetchOptions...)
-	if err == nil && result.Outcome() == check.Unreachable {
-		// It isn't the target's fault if nobody is there any more.
-		if status = through.Status(); !status.IsReady && status.Problem == nil {
-			err = exit.ErrNobody
-		} else {
-			err = status.Problem
-		}
+	if target.Kind() == check.Ping {
+		result.Report, err = check.RunPings(ctx, target, through, link.pingers[index])
+	} else {
+		result.Report, err = check.Run(ctx, target, through, app.FetchOptions...)
 	}
-	result.Obstacle = err
+	switch {
+	case err != nil:
+		result.Obstacle = err
+	case result.Outcome() == check.Unreachable:
+		result.Obstacle = whyNobodyCarries(through.Status())
+	}
 	return result
+}
+
+// whyNobodyCarries returns what is in the way of a place that worked before, or nil if
+// it still works. Then, it is the target that doesn't.
+func whyNobodyCarries(status exit.Status) error {
+	if !status.IsReady && status.Problem == nil {
+		return exit.ErrNobody
+	}
+	return status.Problem
 }
 
 func (app *App) showChecks(target check.Target, checked []placeCheck, asJSON bool) error {
 	if asJSON {
 		return writeJSON(app.Stdout, newCheckOutput(target, checked))
 	}
-	headings := []string{"LOCATION", "CONNECT", "ANSWER", "RESULT"}
+	hasConnect, hasAnswer := target.Kind() != check.Ping, target.Kind() != check.TCP
+	headings := []string{"LOCATION"}
+	if hasConnect {
+		headings = append(headings, "CONNECT")
+	}
+	if hasAnswer {
+		headings = append(headings, "ANSWER")
+	}
 	rows := make([][]string, 0, len(checked))
 	for _, result := range checked {
 		typical := result.Typical()
-		rows = append(rows, []string{
-			result.name(), formatTook(typical.Connect), formatTook(typical.Answer), describeCheck(target, result),
-		})
-	}
-	if target.Kind() == check.TCP { // which has nothing to wait for after the connection
-		headings = slices.Delete(headings, 2, 3)
-		for index, row := range rows {
-			rows[index] = slices.Delete(row, 2, 3)
+		row := []string{result.name()}
+		if hasConnect {
+			row = append(row, formatTook(typical.Connect))
 		}
+		if hasAnswer {
+			row = append(row, formatTook(typical.Answer))
+		}
+		rows = append(rows, append(row, describeCheck(target, result)))
 	}
-	return writeTable(app.Stdout, headings, rows)
+	return writeTable(app.Stdout, append(headings, "RESULT"), rows)
 }
 
 func newCheckOutput(target check.Target, checked []placeCheck) checkOutput {
@@ -232,7 +270,7 @@ func newCheckOutput(target check.Target, checked []placeCheck) checkOutput {
 		typical := result.Typical()
 		converted := placeCheckOutput{
 			Location: placeLabel(result.place), Countries: result.countries, Result: result.Outcome(),
-			StatusCode: typical.StatusCode, RedirectedTo: redirectOf(target, typical),
+			StatusCode: typical.StatusCode, RedirectedTo: typical.RedirectedTo,
 			ConnectMS: milliseconds(typical.Connect), AnswerMS: milliseconds(typical.Answer),
 			Problem: describeProblem(result.Problem()),
 			Tries:   make([]tryOutput, 0, len(result.Tries)),
@@ -267,16 +305,21 @@ func describeCheck(target check.Target, result placeCheck) string {
 		return describeProblem(result.Problem())
 	}
 	typical := result.Typical()
-	words := "connected"
-	if typical.StatusCode != 0 {
+	var words string
+	switch target.Kind() {
+	case check.Web:
 		words = strings.TrimSpace(strconv.Itoa(typical.StatusCode) + " " + http.StatusText(typical.StatusCode))
+	case check.TCP:
+		words = "connected"
+	case check.Ping:
+		words = "answered"
 	}
 	tries := len(result.Tries)
 	if wrong := result.WrongAnswers(); wrong > 0 && wrong < tries-result.Failures() {
 		words += fmt.Sprintf(" in %d of %d tries", wrong, tries)
 	}
-	if redirectedTo := redirectOf(target, typical); redirectedTo != "" {
-		words += ", after a redirect to " + redirectedTo
+	if typical.RedirectedTo != "" {
+		words += ", after a redirect to " + text.Truncate(text.Printable(typical.RedirectedTo), longestRedirect)
 	}
 	if failures := result.Failures(); failures > 0 {
 		words += fmt.Sprintf(", but no answer in %d of %d tries", failures, tries)
@@ -291,14 +334,6 @@ func describeProblem(problem error) string {
 		return ""
 	}
 	return text.Printable(strings.ReplaceAll(problem.Error(), "\n", " "))
-}
-
-// redirectOf returns the website that answered in the end, if it isn't the target.
-func redirectOf(target check.Target, try check.Try) string {
-	if try.Host == "" || strings.EqualFold(try.Host, target.Host()) {
-		return ""
-	}
-	return text.Printable(try.Host)
 }
 
 // summariseChecks is the error that makes the command fail when a target doesn't work
@@ -322,10 +357,10 @@ func summariseChecks(target check.Target, checked []placeCheck) error {
 	}
 	var problems []error
 	if failed > 0 {
-		problems = append(problems, fmt.Errorf("the check of %s failed%s", target.Host(), from(failed)))
+		problems = append(problems, fmt.Errorf("the check of %s failed%s", target, from(failed)))
 	}
 	if unchecked > 0 {
-		problems = append(problems, fmt.Errorf("ur couldn't check %s%s", target.Host(), from(unchecked)))
+		problems = append(problems, fmt.Errorf("ur couldn't check %s%s", target, from(unchecked)))
 	}
 	return errors.Join(problems...)
 }

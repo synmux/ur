@@ -28,20 +28,20 @@ var ErrNoAnswer = fmt.Errorf("no answer within %d seconds", int(longestTry.Secon
 // Try is one attempt to reach a target.
 type Try struct {
 	// Connect is how long the first connection took, which is about one trip there
-	// and back. It can include looking up the name.
+	// and back. It can include looking up the name. A ping has none.
 	Connect time.Duration
 	// Answer is the time from the start until the answer began, with every redirect.
 	// It is zero for a kind of target that only connects.
 	Answer time.Duration
 	// StatusCode is what a website answered with.
 	StatusCode int
-	// Host is the website that answered, which redirects can change.
-	Host string
+	// RedirectedTo is the address that answered, if it isn't the one of the target.
+	RedirectedTo string
 	// Problem is why there was no answer.
 	Problem error
 }
 
-// Run tries a target several times, each time over a new connection. The first try can
+// Run tries a page or a port several times, each time over a new connection. The first try can
 // take longer than the others, because the name isn't known yet. The only error is
 // that of the context.
 func Run(ctx context.Context, target Target, through websites.Dialer, options ...fetch.Option) (Report, error) {
@@ -72,16 +72,20 @@ func tryOnce(ctx context.Context, target Target, through websites.Dialer, option
 			return Try{Problem: err}
 		}
 		_ = connection.Close()
-		return Try{Connect: dialer.firstConnect(), Host: target.host}
+		return Try{Connect: dialer.firstConnect()}
 	}
 	fetcher := fetch.New(dialer, options...)
 	defer fetcher.Close()
 	started := time.Now()
 	page, err := fetcher.Get(ctx, target.page)
 	if err != nil {
-		return Try{Problem: err}
+		// There can have been a connection, such as when the certificate is wrong.
+		return Try{Connect: dialer.firstConnect(), Problem: err}
 	}
-	answered := time.Since(started)
+	try := Try{Connect: dialer.firstConnect(), Answer: time.Since(started), StatusCode: page.StatusCode}
 	_ = page.Body.Close()
-	return Try{Connect: dialer.firstConnect(), Answer: answered, StatusCode: page.StatusCode, Host: page.Host}
+	if page.Address != target.page.Redacted() {
+		try.RedirectedTo = page.Address
+	}
+	return try
 }
