@@ -181,6 +181,7 @@ Some things don't work as they do at home:
 
 - Your IP address changes, even with a single place. A website that remembers it, such as while you are signed in, can object to that.
 - A website can think that you are in another country than the one you chose, because lists of who has which address don't always agree. That is most likely in small countries, such as Iceland, but it happens with France too.
+- Now and then a connection breaks for no reason. In our tests, that was about 1 in 50. Most programs try again by themselves.
 - URnetwork ends a connection that has been silent for about 5 minutes.
 - Sending mail over port 25 is refused by `ur` itself, because URnetwork suspends accounts for it. People who share their connection also block the usual ports for BitTorrent and most ports below 1024. Those for websites, encrypted mail and looking up names work.
 - Addresses on your computer or your own network don't work, because the people whose connections you use can't reach them.
