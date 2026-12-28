@@ -247,7 +247,7 @@ func TestDialExplainsFailures(test *testing.T) {
 		failure websites.Failure
 		message string
 	}{
-		"missing.example:443": {websites.Unreachable, `there's no website at "missing.example"`},
+		"missing.example:443": {websites.Unreachable, `there's nothing called "missing.example" on the Internet`},
 		"refused.example:443": {websites.Refused, "refused.example:443 refused the connection"},
 		"silent.example:443":  {websites.Unreachable, "URnetwork couldn't reach silent.example in time."},
 	} {

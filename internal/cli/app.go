@@ -56,6 +56,7 @@ type App struct {
 	// OpenNetwork connects this computer to URnetwork.
 	OpenNetwork   func(ctx context.Context, apiURL, version string) (exit.Network, error)
 	FetchOptions  []fetch.Option
+	PingPace      exit.PingPace
 	ScreenOptions []tea.ProgramOption
 	Version       string
 	Now           func() time.Time
@@ -84,6 +85,7 @@ func NewApp(version string) *App {
 		EnvironmentToken: strings.TrimSpace(os.Getenv(tokenVariable)),
 		APIURL:           apiURL,
 		OpenNetwork:      exit.OpenNetwork,
+		PingPace:         exit.UsualPingPace,
 		Version:          version,
 		Now:              time.Now,
 	}

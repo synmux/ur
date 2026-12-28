@@ -73,6 +73,9 @@ type Network interface {
 	// Open starts to connect. The secret is that of a device on the account, which
 	// only this connection uses.
 	Open(secret string, destination Destination) (Device, error)
+	// OpenPings starts to connect for pings only. A nil place is the best available.
+	// Only this connection uses the access.
+	OpenPings(access api.DeviceAccess, place *api.Location) (PingDevice, error)
 	// Close ends everything that the network opened.
 	Close()
 }

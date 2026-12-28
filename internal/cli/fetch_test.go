@@ -558,7 +558,7 @@ func TestFetchProblems(test *testing.T) {
 	if added := len(fixture.server.Requests(apitest.PathCreateDevice)); added != 0 {
 		test.Errorf("commands that failed added %d devices", added)
 	}
-	fixture.mustFail(`There's no website at "missing.example". Check the address.`, "fetch", "missing.example")
+	fixture.mustFail(`There's nothing called "missing.example" on the Internet. Check the address.`, "fetch", "missing.example")
 	fixture.expectDevices()
 }
 

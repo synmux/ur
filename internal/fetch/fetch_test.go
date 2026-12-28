@@ -69,6 +69,33 @@ func TestWhatWebsitesSee(test *testing.T) {
 	}
 }
 
+func TestCertificatesFromNobodyWhoIsTrusted(test *testing.T) {
+	network := websitetest.New(test)
+	network.AddSite("site.example", write("fake"))
+	client := newClient(network, fetch.WithRootCAs(websitetest.New(test).RootCAs()))
+	_, _, err := get(test.Context(), client, "https://site.example/")
+	const want = "the connection to site.example isn't safe, because nobody that this computer trusts has signed its certificate"
+	if err == nil || err.Error() != want {
+		test.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestPagesSayWhereTheyAre(test *testing.T) {
+	network := websitetest.New(test)
+	network.AddSite("old.example", func(response http.ResponseWriter, request *http.Request) {
+		http.Redirect(response, request, "https://somebody:secret@site.example/page", http.StatusFound)
+	})
+	network.AddSite("site.example", write("contents"))
+	page, err := newClient(network).Get(test.Context(), &url.URL{Scheme: "http", Host: "old.example"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer func() { _ = page.Body.Close() }()
+	if want := "https://somebody:xxxxx@site.example/page"; page.Host != "site.example" || page.Address != want {
+		test.Errorf("the page is %s at %s, want %s", page.Address, page.Host, want)
+	}
+}
+
 func TestCompressedFilesStayAsTheyAre(test *testing.T) {
 	var archive bytes.Buffer
 	compressor := gzip.NewWriter(&archive)
@@ -197,11 +224,11 @@ func TestFailuresAreExplained(test *testing.T) {
 	}{
 		"no such website": {
 			address: "https://missing.example/",
-			want:    `there's no website at "missing.example". Check the address`,
+			want:    `there's nothing called "missing.example" on the Internet. Check the address`,
 		},
 		"no such website without encryption": {
 			address: "http://missing.example/",
-			want:    `there's no website at "missing.example". Check the address`,
+			want:    `there's nothing called "missing.example" on the Internet. Check the address`,
 		},
 		"refused": {
 			prepare: func(network *websitetest.Network) { network.Refuse("site.example:443") },
@@ -213,7 +240,14 @@ func TestFailuresAreExplained(test *testing.T) {
 				network.AddSiteWithCertificateFor("site.example", "other.example", write("fake"))
 			},
 			address: "https://site.example/",
-			want:    "the connection to site.example isn't safe, because its certificate can't be trusted: x509:",
+			want:    "the connection to site.example isn't safe, because its certificate is for another website",
+		},
+		"expired certificate": {
+			prepare: func(network *websitetest.Network) {
+				network.AddSiteWithExpiredCertificate("site.example", write("old"))
+			},
+			address: "https://site.example/",
+			want:    "the connection to site.example isn't safe, because its certificate has expired, or the clock of this computer is wrong",
 		},
 		"no encryption": {
 			prepare: func(network *websitetest.Network) { network.AddUnencryptedSite("site.example", write("open")) },

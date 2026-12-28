@@ -489,7 +489,7 @@ func TestMuxPrintsFailures(test *testing.T) {
 	running.failOnce()
 	running.expectEnd(0) // which prints what has just happened
 	stderr := running.stderr.String()
-	if want := "  Germany: there's no website at \"missing.example\". Check the address\n"; !strings.Contains(stderr, want) {
+	if want := "  Germany: there's nothing called \"missing.example\" on the Internet. Check the address\n"; !strings.Contains(stderr, want) {
 		test.Errorf("stderr = %q, want %q", stderr, want)
 	}
 	if count := strings.Count(stderr, "refused the connection"); count != 1 {

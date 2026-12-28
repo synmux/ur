@@ -89,6 +89,12 @@ const firstOpenPort = 1024
 
 var openLowPorts = []uint16{80, 443, 465, 587, 853, 993, 995}
 
+// IsOftenBlocked reports whether most people who share their connection drop TCP
+// connections to a port. Such a connection seems to get no answer.
+func IsOftenBlocked(port uint16) bool {
+	return port < firstOpenPort && !slices.Contains(openLowPorts, port)
+}
+
 // CheckPort returns the number of a port, or what would stop a connection to it.
 func CheckPort(port string) (uint16, error) {
 	parsedPort, err := strconv.ParseUint(port, 10, 16)

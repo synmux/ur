@@ -20,11 +20,14 @@ const startingPeople = 2
 type Network struct {
 	sites *websitetest.Network
 
-	mutex    sync.Mutex
-	devices  []*Device
-	isEmpty  bool
-	trouble  error
-	isClosed bool
+	mutex       sync.Mutex
+	devices     []*Device
+	isEmpty     bool
+	trouble     error
+	isClosed    bool
+	pings       Pings
+	pingTrouble error
+	pingDevices []*PingDevice
 }
 
 // New returns a network whose places all have people at once.

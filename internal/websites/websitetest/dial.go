@@ -26,7 +26,11 @@ func (network *Network) Dial(ctx context.Context, user, kind, address string) (n
 	network.mutex.Lock()
 	network.connections = append(network.connections, Connection{User: user, Kind: kind, Address: address})
 	isSilent := network.silent[address]
-	isRefused := network.refused[address]
+	made, isRefused := network.refused[address]
+	if made > 0 {
+		isRefused = false
+		network.refused[address]--
+	}
 	siteAddress, isSite := network.sites[address]
 	greeting := network.greetings[address]
 	answer, isUDPServer := network.answers[address]
@@ -59,10 +63,13 @@ func (network *Network) Ignore(address string) {
 }
 
 // Refuse makes Dial find nothing at a host and port.
-func (network *Network) Refuse(address string) {
+func (network *Network) Refuse(address string) { network.RefuseAfter(address, 0) }
+
+// RefuseAfter makes Dial find nothing at a host and port after some connections.
+func (network *Network) RefuseAfter(address string, connections int) {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
-	network.refused[address] = true
+	network.refused[address] = connections
 }
 
 // AddUDPServer puts a server for UDP at a host and port, with what it sends back

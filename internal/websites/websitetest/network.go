@@ -36,7 +36,7 @@ type Network struct {
 	sites       map[string]string
 	greetings   map[string]string
 	answers     map[string]func([]byte) []byte
-	refused     map[string]bool
+	refused     map[string]int // how many connections are made before
 	silent      map[string]bool
 	connections []Connection
 }
@@ -57,7 +57,7 @@ func New(test testing.TB) *Network {
 	test.Helper()
 	network := &Network{
 		test: test, sites: map[string]string{}, greetings: map[string]string{},
-		answers: map[string]func([]byte) []byte{}, refused: map[string]bool{}, silent: map[string]bool{},
+		answers: map[string]func([]byte) []byte{}, refused: map[string]int{}, silent: map[string]bool{},
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -92,10 +92,13 @@ func (network *Network) AddSite(host string, handler http.HandlerFunc) {
 // AddSiteWithCertificateFor puts a website at https://host/ that shows the
 // certificate of another one.
 func (network *Network) AddSiteWithCertificateFor(host, certificateHost string, handler http.HandlerFunc) {
-	network.addSite(net.JoinHostPort(host, encryptedPort), handler, &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{*network.certificateFor(certificateHost)},
-	})
+	network.addEncryptedSite(host, network.certificateFor(certificateHost, network.authority.NotAfter), handler)
+}
+
+// AddSiteWithExpiredCertificate puts a website at https://host/ whose certificate
+// ended a minute ago.
+func (network *Network) AddSiteWithExpiredCertificate(host string, handler http.HandlerFunc) {
+	network.addEncryptedSite(host, network.certificateFor(host, time.Now().Add(-time.Minute)), handler)
 }
 
 // AddUnencryptedSite puts a website at an address where people expect an
@@ -119,6 +122,12 @@ func (network *Network) Connections() []Connection {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
 	return slices.Clone(network.connections)
+}
+
+func (network *Network) addEncryptedSite(host string, certificate *tls.Certificate, handler http.HandlerFunc) {
+	network.addSite(net.JoinHostPort(host, encryptedPort), handler, &tls.Config{
+		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*certificate},
+	})
 }
 
 func (network *Network) addSite(address string, handler http.Handler, config *tls.Config) {
@@ -187,13 +196,13 @@ func (network *Network) listen(serve func(net.Conn)) net.Listener {
 }
 
 // certificateFor makes a certificate for a host name.
-func (network *Network) certificateFor(host string) *tls.Certificate {
+func (network *Network) certificateFor(host string, end time.Time) *tls.Certificate {
 	certificate := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: "Stand-in"},
 		DNSNames:     []string{host},
 		NotBefore:    network.authority.NotBefore,
-		NotAfter:     network.authority.NotAfter,
+		NotAfter:     end,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}

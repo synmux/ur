@@ -113,18 +113,24 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 	return fetchError
 }
 
+// adviseOnWait adds what to do about a place where nobody can carry connections.
+func adviseOnWait(problem error) error {
+	switch {
+	case errors.Is(problem, exit.ErrNobody), errors.Is(problem, exit.ErrNoHomes), errors.Is(problem, exit.ErrNoAnswer):
+		return fmt.Errorf("%w. Try again in a minute, or choose another place", problem)
+	case errors.Is(problem, exit.ErrTooOften):
+		return fmt.Errorf("%w. Try again in a minute", problem)
+	}
+	return problem
+}
+
 // fetchThrough fetches a page as soon as somebody is there to carry it.
 func (app *App) fetchThrough(
 	ctx context.Context, through *exit.Exit, place *api.Location, address *url.URL, output *pageOutput,
 ) error {
 	status, err := through.Wait(ctx)
-	switch {
-	case errors.Is(err, exit.ErrNobody), errors.Is(err, exit.ErrNoHomes), errors.Is(err, exit.ErrNoAnswer):
-		return fmt.Errorf("%w. Try again in a minute, or choose another place", err)
-	case errors.Is(err, exit.ErrTooOften):
-		return fmt.Errorf("%w. Try again in a minute", err)
-	case err != nil:
-		return err
+	if err != nil {
+		return adviseOnWait(err)
 	}
 	origin := ""
 	if place == nil && len(status.Countries) > 0 {

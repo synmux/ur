@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"slices"
 	"strconv"
 )
 
@@ -66,7 +65,7 @@ func NewError(failure Failure, message string, cause error) *Error {
 
 // NoWebsite is the failure of a name that nobody has.
 func NoWebsite(host string, cause error) *Error {
-	return NewError(Unreachable, fmt.Sprintf("there's no website at %q. Check the address", host), cause)
+	return NewError(Unreachable, fmt.Sprintf("there's nothing called %q on the Internet. Check the address", host), cause)
 }
 
 // RefusedBy is the failure of a website that has nothing at a port.
@@ -78,7 +77,7 @@ func RefusedBy(host string, port uint16, cause error) *Error {
 // person whose connection ur used is, or that connection blocks the port.
 func OutOfTime(host string, port uint16, cause error) *Error {
 	message := fmt.Sprintf("URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", host)
-	if port < firstOpenPort && !slices.Contains(openLowPorts, port) {
+	if IsOftenBlocked(port) {
 		message = fmt.Sprintf(
 			"URnetwork couldn't reach %s in time. It blocks most ports below %d, so port %d may never work",
 			joinAddress(host, port), firstOpenPort, port,

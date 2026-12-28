@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/exit"
-	"github.com/synmux/ur/internal/location"
 	"github.com/synmux/ur/internal/mux"
 )
 
@@ -23,9 +20,6 @@ const (
 
 	// failureRepeatInterval is how soon the same failure is printed again.
 	failureRepeatInterval = time.Minute
-
-	// freePlan is what api.Balance calls the plan that costs nothing.
-	freePlan = "Free"
 )
 
 // muxChoices are the options of `ur mux`.
@@ -64,13 +58,11 @@ func (app *App) muxCommand() *cobra.Command {
 			)
 		},
 		RunE: func(command *cobra.Command, _ []string) error {
-			for _, list := range lists {
-				names, err := splitLocations(list)
-				if err != nil {
-					return err
-				}
-				choices.locations = append(choices.locations, names...)
+			names, err := splitLocationLists(lists)
+			if err != nil {
+				return err
 			}
+			choices.locations = names
 			switch {
 			case !command.Flags().Changed("port") && choices.useHTTP:
 				choices.port = defaultMuxHTTPPort
@@ -82,40 +74,12 @@ func (app *App) muxCommand() *cobra.Command {
 			return app.runMux(command.Context(), choices)
 		},
 	}
-	command.Flags().StringArrayVarP(&lists, "locations", "l", nil, "Where to come out, separated by commas (default: the best available)")
+	addLocationsFlag(command, &lists, "Where to come out")
 	command.Flags().BoolVar(&choices.useHTTP, "http", false, "Be an HTTP proxy instead of a SOCKS one")
 	command.Flags().IntVarP(&choices.port, "port", "p", 0, fmt.Sprintf(
 		"Listen on this port, or on the next free one (default: %d, or %d with --http)", defaultMuxSOCKSPort, defaultMuxHTTPPort,
 	))
 	return command
-}
-
-// splitLocations reads a list of places. Commas separate them, except between
-// double quotes, because a place can be called "Atlanta, Georgia".
-func splitLocations(list string) ([]string, error) {
-	var names []string
-	var name strings.Builder
-	isQuoted := false
-	for _, character := range list + "," {
-		switch {
-		case character == '"':
-			isQuoted = !isQuoted
-		case character == ',' && !isQuoted:
-			if trimmed := strings.TrimSpace(name.String()); trimmed != "" {
-				names = append(names, trimmed)
-			}
-			name.Reset()
-		default:
-			name.WriteRune(character)
-		}
-	}
-	switch {
-	case isQuoted:
-		return nil, errors.New("a quote in --locations has no end")
-	case len(names) == 0:
-		return nil, errors.New("--locations is empty")
-	}
-	return names, nil
 }
 
 func (app *App) runMux(ctx context.Context, choices muxChoices) error {
@@ -127,12 +91,19 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 	if err != nil {
 		return err
 	}
-	places, err := app.chooseMuxPlaces(ctx, client, choices.locations)
+	places, err := app.choosePlaces(ctx, client, choices.locations)
 	if err != nil {
 		return err
 	}
-	if err := checkPlanForPlaces(ctx, client, len(places)); err != nil {
-		return err
+	if len(places) > 1 {
+		canConnectOften, err := allowsSeveralPlaces(ctx, client)
+		if err != nil {
+			return err
+		}
+		if !canConnectOften {
+			return errors.New("more than one location needs URnetwork's Pro plan. ur connects once for each location, " +
+				"and the Free plan is for 2 devices at a time. Choose one location, or see https://ur.io/products")
+		}
 	}
 	claim := app.claimDevice("mux")
 	defer claim.release()
@@ -169,58 +140,12 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 	return errors.Join(err, session.end(ctx))
 }
 
-// checkPlanForPlaces refuses several places on the Free plan. That is ur's own rule,
-// to stay within what the plan is meant for. URnetwork wouldn't notice. So a plan
-// whose name ur doesn't get isn't refused, because that could hit somebody who pays.
-func checkPlanForPlaces(ctx context.Context, client *api.Client, count int) error {
-	if count == 1 {
-		return nil
-	}
-	balance, err := client.Balance(ctx)
-	if err != nil {
-		return fmt.Errorf("couldn't check your plan: %w", err)
-	}
-	if balance.Plan != freePlan {
-		return nil
-	}
-	return errors.New("more than one location needs URnetwork's Pro plan. ur connects once for each location, " +
-		"and the Free plan is for 2 devices at a time. Choose one location, or see https://ur.io/products")
-}
-
 // countOf says how many there are of something.
 func countOf(count int, thing string) string {
 	if count == 1 {
 		return "1 " + thing
 	}
 	return fmt.Sprintf("%d %ss", count, thing)
-}
-
-// chooseMuxPlaces finds the places to take turns between. A nil place is the
-// best available.
-func (app *App) chooseMuxPlaces(ctx context.Context, client *api.Client, names []string) ([]*api.Location, error) {
-	if len(names) == 0 {
-		return []*api.Location{nil}, nil
-	}
-	var places []*api.Location
-	for _, name := range names {
-		place, err := app.chooseLocation(ctx, client, name)
-		var ambiguous *location.AmbiguousError
-		if errors.As(err, &ambiguous) {
-			return nil, fmt.Errorf(
-				"%w. Put double quotes around a name that has a comma in it, such as --locations 'japan,\"atlanta, georgia\"'", err,
-			)
-		}
-		if err != nil {
-			return nil, err
-		}
-		isListed := slices.ContainsFunc(places, func(listed *api.Location) bool {
-			return listed == place || listed != nil && place != nil && listed.ID == place.ID
-		})
-		if !isListed {
-			places = append(places, place)
-		}
-	}
-	return places, nil
 }
 
 // showMux shows what goes on until the user has had enough.
