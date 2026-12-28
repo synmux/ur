@@ -36,6 +36,8 @@ Last updated: 2026-12-28
 | Clean text that a stranger wrote                       | `internal/text/text.go`          | `Printable`, `EscapeInJSON` and `NewTerminalWriter`                                                |
 | Keep another file, or take a lock                      | `internal/settings/settings.go`  | The settings folder. `internal/atomicfile/atomicfile.go` replaces files                            |
 | Test a command from start to end                       | `internal/cli/cli_test.go`       | The `fixture`. `internal/cli/linked_fixture_test.go` adds a connection to URnetwork                |
+| Change what CI checks                                  | `.github/workflows/ci.yml`       | The linters and the modules. `test.yml` beside it has the tests, for CI and for releases           |
+| Change a release, or what is in its files              | `.github/workflows/release.yml`  | Builds, tries out and publishes the files. `.goreleaser.yaml` says what they are                   |
 | Know what URnetwork's API and SDK really do            | `AGENTS.md`                      | What was measured or read in their source, and the conventions                                     |
 | See what is left to do                                 | `TODO.md`                        | The open questions                                                                                 |
 
@@ -48,6 +50,7 @@ Last updated: 2026-12-28
 | `internal/cli/mux.go`    | Long-running command | `runMux`: the listeners, the session, its two watchers and the display                 |
 | `internal/mux/server.go` | Local server         | `Server.Serve`: SOCKS (from port 6800) or HTTP (from port 6880), on this computer only |
 | `.trunk/trunk.yaml`      | Git hooks            | Formatting before a commit, and the linters before a push                              |
+| `.github/workflows/`     | CI                   | `ci.yml` for a pull request and for `main`, and `release.yml` for a tag with a version |
 
 ## Module Map
 
@@ -76,6 +79,8 @@ Last updated: 2026-12-28
 | `internal/mum/`                  | Never you mind                                            | `screen.go`, `show.go`, `draw.go`, `words.go`                                            |
 | `_context/`                      | Other people's code to read, as git submodules            | `README.md`                                                                              |
 | `.trunk/`                        | Linters, formatters and git hooks                         | `trunk.yaml`, `configs/`                                                                 |
+| `.github/`                       | CI, releases, reviews and Dependabot                      | `workflows/`, `dependabot.yml`                                                           |
+| `scripts/`                       | What the workflows run                                    | `third-party-licences.sh`                                                                |
 
 ## Key Symbols
 
@@ -140,8 +145,8 @@ Last updated: 2026-12-28
 - `ur devices` takes most of its words for how sharing goes from `sharingStates` in `internal/cli/earnings.go:298`, so a change there shows in both commands.
 - In `apitest`, proxies and devices have the same routes, so a `Fault` for `PathCreateProxy` also hits `PathCreateDevice` (`internal/api/apitest/server.go:43`).
 - `internal/location/testdata/` has answers that the real API gave. A few tests about file permissions only run on Unix (`umask_test.go`).
-- Nothing runs the tests by itself. There is no CI in the repository, and Trunk's hooks only format and lint.
-- Nothing in the repository sets `version` in `cmd/ur/main.go`. Builds without it show what Go recorded.
+- Trunk's hooks only format and lint. The tests run in CI, and nowhere else by themselves.
+- `.goreleaser.yaml` sets `version` in `cmd/ur/main.go` for the files of a release. Every other build shows what Go recorded.
 - The folders in `_context/` are empty until `git submodule update --init`. The build doesn't need them, because `go.mod` has the SDK.
 - `go build ./cmd/ur` leaves `ur` in the root. Git ignores it, but the hash below counts it, so this file can look out of date when it isn't.
 
