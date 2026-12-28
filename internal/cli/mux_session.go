@@ -142,14 +142,8 @@ func (session *muxSession) quietClient(ctx context.Context) (*api.Client, error)
 	return client, err
 }
 
-// start connects to URnetwork. It first removes a device that an earlier `ur mux`
-// left behind.
+// start connects to URnetwork.
 func (session *muxSession) start(ctx context.Context, client *api.Client) error {
-	if leftover := session.claim.record.leftover(); leftover != "" {
-		// It can be on another account, or gone already. Either way, it is no reason
-		// not to start.
-		_ = removeDevice(ctx, client, leftover)
-	}
 	link, err := session.connect(ctx, client)
 	session.link = link
 	return err

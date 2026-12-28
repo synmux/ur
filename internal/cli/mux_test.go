@@ -745,6 +745,14 @@ func TestMuxScreenGetsNewAddresses(test *testing.T) {
 
 func TestMuxScreenConnectsAgain(test *testing.T) {
 	fixture := newMuxFixture(test)
+	var isBroken atomic.Bool
+	open := fixture.app.OpenNetwork
+	fixture.app.OpenNetwork = func(ctx context.Context, apiURL, version string) (exit.Network, error) {
+		if isBroken.Load() {
+			return nil, errors.New("no network today")
+		}
+		return open(ctx, apiURL, version)
+	}
 	running := startMuxScreen(fixture, "--locations", "germany,berlin")
 	fixture.server.RemoveDevice(fixture.server.Devices()[0].ClientID)
 	running.failOnce()
@@ -756,10 +764,22 @@ func TestMuxScreenConnectsAgain(test *testing.T) {
 	running.waitForScreen("Couldn't add `ur mux` to your devices: Not today. Press n to try again.")
 	running.waitForScreen("out of use: Somebody removed `ur mux` from your devices.")
 
+	// This device stays on the account, until the next attempt removes it.
+	isBroken.Store(true)
+	fixture.server.Fail(apitest.PathRemoveDevice, apitest.Fault{Refusal: "Not today."})
+	running.press("n")
+	running.waitForScreen("No network today.")
+	fixture.expectDevices("ur mux")
+	left := fixture.server.Devices()[0].ClientID
+	isBroken.Store(false)
+
 	running.press("N")
 	running.waitForScreen("Connections go through other people since ")
 	running.mustGet("https://site.example")
 	fixture.expectDevices("ur mux")
+	if fixture.server.Devices()[0].ClientID == left {
+		test.Error("the device of the attempt that failed is still there")
+	}
 	if opened := len(fixture.network(2).Devices()); opened != 2 {
 		test.Errorf("ur connected to %d places, want 2", opened)
 	}

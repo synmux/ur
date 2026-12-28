@@ -38,8 +38,14 @@ type muxLink struct {
 }
 
 // connect adds a device to the account and starts to connect to every place. When
-// that fails, it takes the device away again.
+// that fails, it takes the device away again. It first removes a device that is
+// still in the record, from an earlier `ur mux` or an attempt that failed.
 func (session *muxSession) connect(ctx context.Context, client *api.Client) (*muxLink, error) {
+	if leftover := session.claim.record.leftover(); leftover != "" {
+		// It can be on another account, or gone already. Either way, it is no reason
+		// not to connect.
+		_ = removeDevice(ctx, client, leftover)
+	}
 	device, err := client.CreateDevice(ctx, api.NewDevice{Name: session.claim.deviceName()})
 	if err != nil {
 		return nil, failedChange(err, "add `ur mux` to your devices", "`ur mux` was added to your devices", listOfDevices)
