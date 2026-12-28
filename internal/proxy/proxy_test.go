@@ -239,9 +239,11 @@ func TestFindByWhatANameLooksLike(test *testing.T) {
 		{ID: "eeee0000-0000", Name: "ffff!"},
 		{ID: "eeee1111-0000", Name: "ffff?"},
 		{ID: "ffff0000-0000", Name: "..."},
+		{ID: "abab0000-0000", Name: "AAAA0000 0000"},
 	}
 	for reference, want := range map[string]string{
-		"new york": "aaaa0000-0000", " New_York ": "aaaa0000-0000",
+		"AAAA0000-0000": "aaaa0000-0000", // a whole ID wins over a name that looks like it
+		"new york":      "aaaa0000-0000", " New_York ": "aaaa0000-0000",
 		"sao paulo": "bbbb0000-0000", "sao-paulo": "cccc0000-0000", // the exact name wins
 		"cccc": "dddd0000-0000", // before the start of an ID
 		"ffff": "ffff0000-0000", // but never two instead of the one with that ID

@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -180,7 +181,8 @@ func TokenFor(networkName string, expires time.Time) string {
 
 // NetworkID is the ID of the account with the given name.
 func NetworkID(networkName string) string {
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(networkName)).String()
+	const customVersion = 8 // for IDs that are made in a way of one's own
+	return uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte(networkName), customVersion).String()
 }
 
 // Accept makes the server accept a token or API key.
