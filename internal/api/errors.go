@@ -16,12 +16,24 @@ var ErrSignInRejected = errors.New("URnetwork didn't accept your sign-in")
 // message is written for people.
 type RefusalError struct {
 	Message string
+	// Reason names the rule behind the refusal, where URnetwork has a name for it.
+	Reason string
 	// RetryAfter is how long to wait before trying again. It is zero when
 	// waiting wouldn't help, or when URnetwork doesn't say.
 	RetryAfter time.Duration
 }
 
 func (refusal *RefusalError) Error() string { return refusal.Message }
+
+// reasonHostedProxiesNeedPro is the reason of a refusal to make a hosted proxy
+// for an account without a Pro plan.
+const reasonHostedProxiesNeedPro = "proxy_pro_required"
+
+// HostedProxiesNeedPro reports whether URnetwork refused because hosted proxies
+// aren't part of the account's plan.
+func (refusal *RefusalError) HostedProxiesNeedPro() bool {
+	return refusal.Reason == reasonHostedProxiesNeedPro
+}
 
 // StatusError is an HTTP failure.
 type StatusError struct {

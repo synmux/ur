@@ -651,6 +651,15 @@ func TestCreateProblems(test *testing.T) {
 	fixture.mustFail("Error: Couldn't create \"germany\": "+limit+"\n", "proxy", "create", "germany")
 }
 
+func TestHostedProxiesNeedPro(test *testing.T) {
+	fixture := newSignedInFixture(test)
+	refusal := apitest.Fault{Refusal: "Hosted proxies are part of Pro. Get Pro at ur.io.", Reason: "proxy_pro_required"}
+	fixture.server.Fail(apitest.PathCreateProxy, refusal)
+	const explanation = "Error: Hosted proxies are part of URnetwork's Pro plan, which your account doesn't have. " +
+		"Use `ur mux` instead, which runs a proxy on this computer and works with every plan.\n"
+	fixture.mustFail(explanation, "proxy", "create", "germany")
+}
+
 func TestCreatePicksFromLists(test *testing.T) {
 	cases := map[string]struct {
 		arguments []string

@@ -1,8 +1,8 @@
 # `ur`
 
-Make and manage your [URnetwork](https://ur.io) proxies from the command line.
+Use [URnetwork](https://ur.io) from the command line.
 
-`ur` creates hosted proxies: URnetwork runs them, and you paste a URL into your browser, script or app to come out in another country. There is nothing to configure and nothing to keep running.
+`ur` creates hosted proxies: URnetwork runs them, and you paste a URL into your browser, script or app to come out in another country. There is nothing to configure and nothing to keep running. You need a UR Pro plan.
 
 ```console
 $ ur proxy create germany
@@ -11,15 +11,16 @@ HTTP   https://<token>.<host>:<port>
 SOCKS  socks5h://<token>:x@<host>:<port>
 ```
 
-It can also fetch a page for you, without any other program:
+It can also fetch a page from another place, without a proxy and without any other program. This works with every plan:
 
 ```console
 $ ur fetch example.com --location germany
-Fetching example.com. Location: Germany.
+Connecting to URnetwork. Location: Germany.
+Fetching example.com.
 <!doctype html>…
 ```
 
-And it can run a proxy on your own computer that takes turns between several places:
+And it can run a proxy on your own computer that takes turns between several places. This works with every plan too, though more than one place needs UR Pro:
 
 ```console
 $ ur mux --locations germany,japan
@@ -63,6 +64,8 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 
 Leave out a place, or the name of a proxy, and `ur` lets you pick from a list.
 
+`ur proxy create` needs a UR Pro plan, because [hosted proxies](https://ur.io/docs/hosted-proxies#limits) are part of it. Everything else works with every plan, apart from `--residential` and more than one place for `ur mux`.
+
 A proxy keeps working until you remove it, but URnetwork retires one that nobody uses for 30 days.
 
 ### Places
@@ -81,7 +84,6 @@ Some websites treat visitors from a data centre with suspicion. A residential-on
 ur proxy create japan --residential
 ```
 
-- You need a UR Pro plan.
 - It is decided when you make the proxy. To change your mind, remove the proxy and make another.
 - If the place has no such connection at the moment, no proxy is made. If it runs out of them later, the proxy stops working until there is one again, because it never falls back to another kind.
 - The proxy spreads its traffic over several connections, so your IP address can still change.
@@ -98,16 +100,18 @@ ur fetch https://example.com/photo.jpg --out photo.jpg
 ```
 
 - `ur` uses `https://` unless the address says otherwise, and follows redirects.
-- Without `--location`, the page comes from the best available place. For now, URnetwork always takes that from the United States.
-- The first fetch from a place makes a proxy for it, such as `ur-fetch-germany`, and later fetches use that again. `--residential` has a proxy of its own for each place, and needs a UR Pro plan. You can remove these proxies whenever you like, because the next fetch makes a new one. On the Free plan, one of them takes up your only proxy.
-- The IP address isn't always the same, and isn't always a new one either.
+- It doesn't use a hosted proxy. It connects to URnetwork itself, as `ur mux` does. It does that for each page, so a small one takes about 7 to 9 seconds. For many pages, use curl with [`ur mux`](#take-turns-between-places), which stays connected.
+- Without `--location`, the page comes from the best available place. That is usually your own country, and `ur` shows which one it is.
+- `--residential` only uses connections that URnetwork classes as home broadband or mobile. It needs a UR Pro plan. If the place has no such connection at the moment, the fetch fails, because it never falls back to another kind.
+- Until it is done, it is one of the [devices](#devices) on your account, called `ur fetch`. If it can't take itself off the list, such as in a power cut, the next `ur fetch` on that computer does it.
+- The IP address isn't always the same, and isn't always a new one either. The website can think that it is in another country than the one you chose, because lists of who has which address don't always agree.
 - With `--out`, a file that is already there is only replaced once the whole page has arrived.
 - If the website answers with an error, such as 404, `ur` exits with 1. It still prints the page that came with the error, but `--out` doesn't save it.
 - A terminal only shows text. In a pipe or a file, you get exactly what the website sent.
 - An `http://` page isn't encrypted, so URnetwork and the person whose connection you come out of can read and change it. With `https://`, they only see which website you visit.
-- Addresses on your computer or your own network don't work, because a proxy can't reach them.
+- Addresses on your computer or your own network don't work, because URnetwork can't reach them.
 
-To send headers, cookies or a form, use [curl with a proxy's URL](#urls).
+To send headers, cookies or a form, use curl with [a proxy's URL](#urls) or [`ur mux`](#take-turns-between-places).
 
 ### Take turns between places
 
@@ -115,37 +119,31 @@ To send headers, cookies or a form, use [curl with a proxy's URL](#urls).
 ur mux
 ur mux --locations germany,japan,iceland
 ur mux --locations 'berlin,"atlanta, georgia"' --http
-ur mux --port 1080 --fresh
+ur mux --port 1080
 ```
 
 `ur mux` runs a proxy on your computer until you press `q` or Ctrl-C. Point a program at the URL that it shows, and each new connection comes out of another place. The order is random, but every place gets its turn before one gets another.
 
-- Without `--locations`, everything comes out of the best available place. If a name has a comma in it, put double quotes around the name and single quotes around the whole list, as in `--locations 'berlin,"atlanta, georgia"'`.
-- Press `n` to remove its proxies and make new ones. That interrupts every connection until the new proxies are ready, which takes a few seconds. If URnetwork can't be reached, the old ones stay in use.
-- It listens on port 6800, or on 6880 with `--http`. If that port is taken, it uses the next free one, and says so.
-- It makes a proxy for each place, such as `ur-mux-germany`, and uses it again the next time. `--fresh` removes all of those at the start and makes new ones. On the Free plan, you can only have one proxy, so you can only use one place, and need `--fresh` to change it.
-- You can run several at once. Each has proxies of its own, such as `ur-mux-2-germany`. Two computers that share an account also share these proxies, so `n` on one interrupts the other.
+It doesn't use hosted proxies. It connects to URnetwork itself, as URnetwork's own apps do, but only for the programs that you point at it. It never shares your own connection.
+
+- Without `--locations`, everything comes out of the best available place. That is usually your own country, and `ur` shows which one it is. If a name has a comma in it, put double quotes around the name and single quotes around the whole list, as in `--locations 'berlin,"atlanta, georgia"'`.
+- More than one location needs a UR Pro plan. `ur` connects once for each location, and the Free plan is for 2 devices at a time.
+- Press `n` for new addresses in the same places. That interrupts every connection until there are other people to come out of, which takes a few seconds. If a place has nobody else, `ur` says so. An old address can still come back now and then, because several people can share one.
+- It is a SOCKS proxy at `socks5h://127.0.0.1:6800`, which also carries UDP for the apps and games that need it. With `--http`, it is an HTTP proxy at `http://127.0.0.1:6880`. If the port is taken, it uses the next free one, and says so.
+- While it runs, it is one of the [devices](#devices) on your account, called `ur mux`. It takes itself off the list when it stops. If it can't, such as in a power cut, the next `ur mux` on that computer does it.
+- You can run several at once. The second one is called `ur mux 2`.
 - Only programs on your computer can use it, but all of them can, because it asks for no password.
-- When there is no terminal to draw on, it prints its URL to standard output, and errors as lines to standard error. That is how to run it in the background: `ur mux </dev/null &`.
+- When there is no terminal to draw on, it prints its URL to standard output, and what happens as lines to standard error. That is how to run it in the background: `ur mux </dev/null &`. It stops when you close the terminal, unless you start it with `nohup`.
 
-There are two kinds:
+The connection to URnetwork is encrypted. Your own network can see that you use URnetwork, but not which websites you visit. The person whose connection you come out of can see that, and can read and change whatever isn't encrypted, such as an `http://` page.
 
-|                                     | SOCKS                                           | `--http`                |
-| ----------------------------------- | ----------------------------------------------- | ----------------------- |
-| The URL for your programs           | `socks5h://127.0.0.1:6800`                      | `http://127.0.0.1:6880` |
-| The connection to URnetwork         | **Not encrypted**                               | Encrypted               |
-| What your own network can see       | Which websites you visit, and the proxy's token | That you use URnetwork  |
-| UDP, which some apps and games need | Yes                                             | No                      |
-| Plan                                | UR Pro                                          | Any                     |
+Some things don't work as they do at home:
 
-The connection between your computer and an `https://` website is encrypted in both cases.
-
-Some things don't work through URnetwork, whichever kind you use:
-
-- A website that remembers your IP address, such as while you are signed in, can object to a visitor who moves around. Use a single place for those, though its IP address can change too.
-- URnetwork ends a connection that has been silent for 30 seconds.
+- Your IP address changes, even with a single place. A website that remembers it, such as while you are signed in, can object to that.
+- A website can think that you are in another country than the one you chose, because lists of who has which address don't always agree. That is most likely in small countries, such as Iceland, but it happens with France too.
+- URnetwork ends a connection that has been silent for about 5 minutes.
 - Sending mail over port 25 is refused by `ur` itself, because URnetwork suspends accounts for it. People who share their connection also block the usual ports for BitTorrent and most ports below 1024. Those for websites, encrypted mail and looking up names work.
-- Addresses on your computer or your own network don't work, because a proxy can't reach them.
+- Addresses on your computer or your own network don't work, because the people whose connections you use can't reach them.
 
 ### URLs
 
@@ -237,7 +235,7 @@ My phone
 ```
 
 - `ur devices attic` shows only that device. The start of an ID works too, and so do several names. `--short` prints one line for each device, and `--json` has a few more figures.
-- These are the devices on your URnetwork account, wherever they are, and not the other things on your Wi-Fi. `ur` can't tell which one of them is this computer. Your proxies are in `ur proxy list`.
+- These are the devices on your URnetwork account, wherever they are, and not the other things on your Wi-Fi. `ur` can't tell which one of them is this computer. A running `ur mux` or `ur fetch` is one of them too, and your proxies are in `ur proxy list`.
 - URnetwork doesn't keep when a device went offline, only when it last connected. It forgets a device that hasn't connected for about 30 days, until you sign in on it again.
 - The system is what the app on the device says. Some apps, such as URnetwork's own program for sharing a connection, don't say.
 - When something is in the way of sharing, there is a line that says why. Most of those are in URnetwork's own words, in which a client is somebody who uses a connection. [Earnings](#earnings) has more about a device that is limited by URnetwork.

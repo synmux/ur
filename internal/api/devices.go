@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -72,4 +73,51 @@ func (client *Client) Devices(ctx context.Context) ([]Device, error) {
 	}
 	err := client.do(ctx, call{method: http.MethodGet, path: "/network/clients", repeatable: true}, &answer)
 	return answer.Devices, err
+}
+
+// NewDevice describes a device to add to the account.
+type NewDevice struct {
+	Name string
+	// ParentID makes the new device a part of another one, which has to be on the
+	// account already. URnetwork lists and limits only devices without a parent,
+	// and removes the parts together with it.
+	ParentID string
+}
+
+// DeviceAccess is a device that was just added, with the secret that lets it
+// connect. URnetwork gives the secret only once.
+type DeviceAccess struct {
+	ClientID string `json:"client_id"`
+	Secret   string `json:"by_client_jwt"`
+}
+
+type createDeviceBody struct {
+	Description string `json:"description"`
+	DeviceSpec  string `json:"device_spec"`
+	ParentID    string `json:"source_client_id,omitempty"`
+}
+
+// CreateDevice adds a device to the account, as an app does when somebody signs
+// in on it.
+func (client *Client) CreateDevice(ctx context.Context, wanted NewDevice) (DeviceAccess, error) {
+	var answer DeviceAccess
+	err := client.do(ctx, call{
+		method:         http.MethodPost,
+		path:           "/network/auth-client",
+		body:           createDeviceBody{Description: wanted.Name, DeviceSpec: deviceSpec, ParentID: wanted.ParentID},
+		repeatable:     true,
+		idempotencyKey: newIdempotencyKey(),
+	}, &answer)
+	if err != nil {
+		return DeviceAccess{}, err
+	}
+	if answer.ClientID == "" || answer.Secret == "" {
+		return DeviceAccess{}, &UnknownOutcomeError{Cause: errors.New("URnetwork's answer has no device in it")}
+	}
+	return answer, nil
+}
+
+// RemoveDevice signs a device out for good, with everything that belongs to it.
+func (client *Client) RemoveDevice(ctx context.Context, clientID string) error {
+	return client.removeClient(ctx, clientID)
 }

@@ -1,6 +1,7 @@
-package tunnel
+package websites
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/urnetwork/connect/v2026"
 	"golang.org/x/net/idna"
 )
 
@@ -16,20 +18,17 @@ import (
 // it, warns the account that tries it, and suspends one that tries again later.
 const mailPort = 25
 
+// anyPort is for asking about an address when its port doesn't matter.
+const anyPort = 443
+
 // numericLabel matches the last part of a host that some systems read as an IP
 // address, whether or not it is a good one. No public name ends in a number.
 var numericLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
 
-// localPrefixes are the addresses that mean something only inside one network
-// or one computer. URnetwork treats a connection to one as an attack on the
-// person whose connection the proxy uses. The list follows docs/IP_SECURITY.md
-// in urnetwork/connect, which has the reason for each.
-var localPrefixes = parsePrefixes(
-	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
-	"192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
-	"::/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "100:0:0:1::/64", "2001::/32", "2001:2::/48", "2001:db8::/32",
-	"2002::/16", "3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
-)
+// translatedPrefix holds IPv4 addresses that a translator wrote as IPv6 ones, such as
+// ::ffff:0:127.0.0.1. URnetwork's rule doesn't have it, although it could lead to a
+// local address too.
+var translatedPrefix = netip.MustParsePrefix("::ffff:0:0:0/96")
 
 // localDomains hold names that exist only inside one network or one computer.
 var localDomains = []string{
@@ -41,29 +40,39 @@ var localDomains = []string{
 // "printer。ｌocal" as "printer.local". So does net/http, more or less.
 var lookupProfile = idna.New(idna.MapForLookup(), idna.Transitional(true), idna.StrictDomainName(false))
 
-func parsePrefixes(texts ...string) []netip.Prefix {
-	prefixes := make([]netip.Prefix, 0, len(texts))
-	for _, prefix := range texts {
-		prefixes = append(prefixes, netip.MustParsePrefix(prefix))
-	}
-	return prefixes
-}
-
-// isLocal reports whether an address is one of those, also when it is written as
-// an IPv6 one, such as ::ffff:10.0.0.1.
+// isLocal reports whether an address means something only inside one network or one
+// computer. URnetwork treats a connection to one as an attack on the person whose
+// connection it comes out of, so its own rule decides. That one is for programs
+// that share a connection, and also refuses the addresses of this computer that
+// everybody can reach. ur doesn't, because they are no attack.
 func isLocal(address netip.Addr) bool {
-	address = address.Unmap() // or no IPv4 prefix contains it
-	return slices.ContainsFunc(localPrefixes, func(prefix netip.Prefix) bool { return prefix.Contains(address) })
+	if translatedPrefix.Contains(address) {
+		return true
+	}
+	return meansLocal(connect.ProviderDialControl("tcp", netip.AddrPortFrom(address, anyPort).String(), nil))
 }
 
-// LocalHostError is an address on this computer or on a local network, which a
-// proxy can't reach.
+// meansLocal reports whether what URnetwork's rule says about an address makes it a
+// local one. An answer that ur doesn't know, such as from a later version, does.
+func meansLocal(answer error) bool {
+	var refused *connect.ProviderDialRefusedError
+	if errors.As(answer, &refused) {
+		switch refused.Reason {
+		case connect.SecurityPolicyReasonProviderLocal, connect.SecurityPolicyReasonProviderLocalUnknown:
+			return false // it is this computer's own, or that couldn't be found out
+		}
+	}
+	return answer != nil
+}
+
+// LocalHostError is an address on this computer or on a local network, which
+// nothing in URnetwork can reach.
 type LocalHostError struct {
 	Host string
 }
 
 func (local *LocalHostError) Error() string {
-	return fmt.Sprintf("%q is on this computer or your own network, which a proxy can't reach", local.Host)
+	return fmt.Sprintf("%q is on this computer or your own network, which URnetwork can't reach", local.Host)
 }
 
 // MailPortError is a connection to the port that URnetwork suspends accounts
@@ -92,7 +101,7 @@ func CheckPort(port string) (uint16, error) {
 	return uint16(parsedPort), nil
 }
 
-// CheckHost refuses hosts that a proxy can't reach. A public name that points to
+// CheckHost refuses hosts that URnetwork can't reach. A public name that points to
 // a local address isn't noticed, because looking it up here would tell the
 // user's own network what they fetch.
 func CheckHost(host string) error {
@@ -126,8 +135,7 @@ func CheckHost(host string) error {
 	return nil
 }
 
-// isNeverInAName reports whether a character could change what a request to the
-// proxy asks for.
+// isNeverInAName reports whether a character could never be part of a name.
 func isNeverInAName(character rune) bool {
 	return unicode.IsSpace(character) || unicode.IsControl(character) || strings.ContainsRune("/?#@[]\\:", character)
 }

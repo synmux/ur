@@ -1,5 +1,5 @@
 // Package apitest is a stand-in for the URnetwork API, for tests only. It keeps
-// proxies in memory and answers in the shapes that the real API uses.
+// proxies and devices in memory and answers in the shapes that the real API uses.
 package apitest
 
 import (
@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,10 @@ const (
 	PathDevices         = "/network/clients"
 	PathSharingDays     = "/stats/providers"
 	PathSharingStatuses = "/network/provider-status"
+
+	// URnetwork treats a proxy as a kind of device.
+	PathCreateDevice = PathCreateProxy
+	PathRemoveDevice = PathRemoveProxy
 )
 
 const (
@@ -54,9 +59,11 @@ type Fault struct {
 	Header http.Header
 	// Drop closes the connection instead of answering.
 	Drop bool
-	// Refusal answers with a refusal instead, and with how many seconds to wait.
+	// Refusal answers with a refusal instead, with how many seconds to wait and
+	// with the name of the rule behind it.
 	Refusal    string
 	RetryAfter float64
+	Reason     string
 	// AfterActing handles the request before failing, as when an answer is lost
 	// on its way back.
 	AfterActing bool
@@ -70,6 +77,17 @@ type Request struct {
 	Body   string
 }
 
+// Device is a device that ur added to the account, or a part of one.
+type Device struct {
+	ClientID string
+	Name     string
+	// ParentID is the device that this one is a part of.
+	ParentID string
+	// Secret is what the device connects with.
+	Secret string
+	Added  time.Time
+}
+
 // Server is a running stand-in.
 type Server struct {
 	URL string
@@ -81,6 +99,7 @@ type Server struct {
 	renewals  map[string]string
 	places    []api.Location
 	proxies   []api.ProxyRecord
+	devices   []Device
 	removed   map[string]bool
 	answers   map[string]json.RawMessage
 	refusals  map[string]string
@@ -93,8 +112,8 @@ type Server struct {
 	fixed     map[string]string
 }
 
-// NewServer starts a stand-in that has a few real places and no proxies. It
-// stops when the test ends.
+// NewServer starts a stand-in that has a few real places, and no proxies or devices.
+// It stops when the test ends.
 func NewServer(test testing.TB) *Server {
 	test.Helper()
 	server := &Server{
@@ -231,6 +250,20 @@ func (server *Server) Proxies() []api.ProxyRecord {
 	return append([]api.ProxyRecord(nil), server.proxies...)
 }
 
+// Devices returns the devices that ur added and that exist now, with their parts.
+func (server *Server) Devices() []Device {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	return append([]Device(nil), server.devices...)
+}
+
+// RemoveDevice removes a device with its parts, as another app would.
+func (server *Server) RemoveDevice(clientID string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.removeDevice(clientID)
+}
+
 // Requests returns the requests to a path, in order.
 func (server *Server) Requests(path string) []Request {
 	server.mutex.Lock()
@@ -322,9 +355,11 @@ func fail(response http.ResponseWriter, fault Fault) {
 		return
 	}
 	if fault.Refusal != "" {
-		answer(response, map[string]any{
-			"error": map[string]any{"message": fault.Refusal, "retry_after_seconds": fault.RetryAfter},
-		})
+		refusal := map[string]any{"message": fault.Refusal, "retry_after_seconds": fault.RetryAfter}
+		if fault.Reason != "" {
+			refusal["reason"] = fault.Reason
+		}
+		answer(response, map[string]any{"error": refusal})
 		return
 	}
 	for name, values := range fault.Header {
@@ -366,13 +401,16 @@ func (server *Server) route(response http.ResponseWriter, request *http.Request,
 	case "GET " + PathBalance:
 		answer(response, server.balance)
 	case "POST " + PathCreateProxy:
-		server.createProxy(response, request, body)
+		server.create(response, request, body)
 	case "POST " + PathRemoveProxy:
-		server.removeProxy(response, body)
+		server.remove(response, body)
 	default:
 		body, found := server.fixed[request.URL.RequestURI()]
 		if !found {
 			body, found = server.fixed[path]
+		}
+		if !found && path == PathDevices {
+			body, found = server.listDevices(), true
 		}
 		if !found || request.Method != http.MethodGet {
 			http.NotFound(response, request)
@@ -424,12 +462,64 @@ func (server *Server) search(response http.ResponseWriter, body json.RawMessage)
 	answer(response, map[string]any{"locations": found})
 }
 
-func (server *Server) createProxy(response http.ResponseWriter, request *http.Request, body json.RawMessage) {
+// create makes a proxy or a device. A request with the same key as an earlier one
+// gets its answer.
+func (server *Server) create(response http.ResponseWriter, request *http.Request, body json.RawMessage) {
 	key := request.Header.Get("Idempotency-Key")
 	if kept, found := server.answers[key]; found && key != "" {
 		answer(response, kept)
 		return
 	}
+	var arguments struct {
+		ProxyConfig json.RawMessage `json:"proxy_config"`
+	}
+	decode(body, &arguments)
+	if arguments.ProxyConfig == nil {
+		server.createDevice(response, key, body)
+		return
+	}
+	server.createProxy(response, key, body)
+}
+
+func (server *Server) createDevice(response http.ResponseWriter, key string, body json.RawMessage) {
+	var arguments struct {
+		Description string `json:"description"`
+		DeviceSpec  string `json:"device_spec"`
+		ParentID    string `json:"source_client_id"`
+	}
+	decode(body, &arguments)
+	if arguments.DeviceSpec == "" {
+		http.Error(response, "Internal server error.", http.StatusInternalServerError)
+		return
+	}
+	if arguments.ParentID != "" && !slices.ContainsFunc(server.devices, func(device Device) bool { return device.ClientID == arguments.ParentID }) {
+		refuse(response, "Client does not exist.")
+		return
+	}
+	device := Device{
+		ClientID: uuid.NewString(), Name: arguments.Description, ParentID: arguments.ParentID, Secret: uuid.NewString(), Added: time.Now(),
+	}
+	server.devices = append(server.devices, device)
+	created := encode(map[string]string{"client_id": device.ClientID, "by_client_jwt": device.Secret})
+	server.answers[key] = created
+	answer(response, created)
+}
+
+// listDevices answers with the devices, but not with their parts.
+func (server *Server) listDevices() string {
+	listed := []map[string]any{}
+	for _, device := range server.devices {
+		if device.ParentID == "" {
+			listed = append(listed, map[string]any{
+				"client_id": device.ClientID, "device_id": uuid.NewString(), "device_name": device.Name, "description": device.Name,
+				"create_time": device.Added, "auth_time": device.Added, "connections": nil,
+			})
+		}
+	}
+	return string(encode(map[string]any{"clients": listed}))
+}
+
+func (server *Server) createProxy(response http.ResponseWriter, key string, body json.RawMessage) {
 	var arguments struct {
 		Description string `json:"description"`
 		DeviceSpec  string `json:"device_spec"`
@@ -485,7 +575,20 @@ func (server *Server) hasPlace(identifier string) bool {
 	return false
 }
 
-func (server *Server) removeProxy(response http.ResponseWriter, body json.RawMessage) {
+func (server *Server) removeDevice(clientID string) {
+	if clientID == "" {
+		return // it is the parent of every device that isn't part of another one
+	}
+	server.devices = slices.DeleteFunc(server.devices, func(device Device) bool {
+		if device.ClientID != clientID && device.ParentID != clientID {
+			return false
+		}
+		server.removed[device.ClientID] = true
+		return true
+	})
+}
+
+func (server *Server) remove(response http.ResponseWriter, body json.RawMessage) {
 	var arguments struct {
 		ClientID string `json:"client_id"`
 	}
@@ -496,6 +599,7 @@ func (server *Server) removeProxy(response http.ResponseWriter, body json.RawMes
 			server.removed[record.ClientID] = true
 		}
 	}
+	server.removeDevice(arguments.ClientID)
 	// The real API keeps a removed proxy for a while, and removing it again
 	// succeeds.
 	if server.removed[arguments.ClientID] {

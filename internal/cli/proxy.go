@@ -110,7 +110,7 @@ func (app *App) createProxy(ctx context.Context, query, name string, residential
 		ResidentialOnly: residentialOnly,
 	})
 	if err != nil {
-		return failedChange(err, fmt.Sprintf("create %q", name), fmt.Sprintf("the proxy %q was created", name))
+		return failedChange(err, fmt.Sprintf("create %q", name), fmt.Sprintf("the proxy %q was created", name), listOfProxies)
 	}
 	created, err := proxy.FromRecord(record)
 	if err != nil {
@@ -372,7 +372,7 @@ func (app *App) removeProxies(ctx context.Context, references []string, skipConf
 			continue
 		}
 		failures = append(failures,
-			failedChange(err, fmt.Sprintf("remove %q", name), fmt.Sprintf("the proxy %q was removed", name)))
+			failedChange(err, fmt.Sprintf("remove %q", name), fmt.Sprintf("the proxy %q was removed", name), listOfProxies))
 		var refusal *api.RefusalError
 		var unknownOutcome *api.UnknownOutcomeError
 		if !errors.As(err, &refusal) || errors.As(err, &unknownOutcome) {

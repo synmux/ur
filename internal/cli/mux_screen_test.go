@@ -6,11 +6,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/exit"
+	"github.com/synmux/ur/internal/exit/exittest"
 	"github.com/synmux/ur/internal/mux"
 )
 
@@ -18,11 +22,12 @@ import (
 func newTestScreen(now time.Time) *muxScreen {
 	shown := muxSnapshot{
 		now: now,
-		places: []mux.PlaceStatus{
-			{Name: "Germany", State: mux.Ready},
-			{Name: "Best available", State: mux.Changing},
-			{Name: "Iceland", State: mux.Failed, Problem: errors.New("couldn't create the proxy \"ur-mux-iceland\": not today")},
+		places: []muxPlace{
+			{PlaceStatus: mux.PlaceStatus{Name: "Germany", State: mux.Ready}},
+			{PlaceStatus: mux.PlaceStatus{Name: "Best available", State: mux.Changing}},
+			{PlaceStatus: mux.PlaceStatus{Name: "Iceland", State: mux.Failed, Problem: exit.ErrNobody}},
 		},
+		isLinked: true,
 		traffic: mux.Status{
 			Connections: []mux.ConnectionStatus{
 				{Target: "oldest.example:443", Place: "Germany", Started: now.Add(-time.Hour), Open: true, Received: 3 << 20, Sent: 10},
@@ -32,13 +37,13 @@ func newTestScreen(now time.Time) *muxScreen {
 			Total: 12, Received: 5 << 20, Sent: 2048,
 			Failures: []mux.Failure{
 				{Place: "Germany", Message: "first.example:443 refused the connection", Count: 3, Last: now.Add(-time.Minute)},
-				{Message: "none of the locations has a working proxy", Count: 1, Last: now},
+				{Message: "none of the locations works at the moment", Count: 1, Last: now},
 			},
 		},
 	}
 	return &muxScreen{
 		heading: "SOCKS proxy listening on port 6800 of this computer.", introduction: "Point your programs at socks5h://127.0.0.1:6800.",
-		explain: (&App{}).explain, look: func() muxSnapshot { return shown }, shown: shown,
+		explain: (&App{}).explainPlace, look: func() muxSnapshot { return shown }, shown: shown,
 	}
 }
 
@@ -85,9 +90,9 @@ Point your programs at socks5h://127.0.0.1:6800.
 
 LOCATIONS
   Germany         ready
-  Best available  getting a new proxy
-  Iceland         out of use: Couldn't create the proxy "ur-mux-iceland": not
-                  today.
+  Best available  connecting
+  Iceland         out of use: Nobody shares a connection there at the moment,
+                  but ur keeps trying.
 
 CONNECTIONS  3 live, 12 in total, 5.00 MiB received, 2.00 KiB sent
   WEBSITE                                    LOCATION  TIME     RECEIVED    SENT
@@ -96,15 +101,15 @@ CONNECTIONS  3 live, 12 in total, 5.00 MiB received, 2.00 KiB sent
   oldest.example:443                         Germany   1:00:00  3.00 MiB    10 B
 
 ERRORS
-  12:34:56  none of the locations has a working proxy
+  12:34:56  none of the locations works at the moment
   12:33:56  Germany: first.example:443 refused the connection (3 times)
 
 
 
 
 
-A location is out of use. Press n to make new proxies.
-n new proxies • q quit`
+
+n new addresses • q quit`
 	if got := strings.Join(linesOf(screen), "\n"); got != want {
 		test.Errorf("got:\n%s\n\nwant:\n%s", got, want)
 	}
@@ -113,7 +118,7 @@ n new proxies • q quit`
 func TestMuxScreenFitsEverySize(test *testing.T) {
 	screen := newTestScreen(time.Now())
 	for index := range 30 {
-		screen.shown.places = append(screen.shown.places, mux.PlaceStatus{Name: fmt.Sprintf("Place %d", index)})
+		screen.shown.places = append(screen.shown.places, muxPlace{PlaceStatus: mux.PlaceStatus{Name: fmt.Sprintf("Place %d", index)}})
 	}
 	for width := 1; width < 130; width += 7 {
 		for height := 1; height < 60; height++ {
@@ -127,14 +132,14 @@ func TestMuxScreenFitsEverySize(test *testing.T) {
 					test.Fatalf("%dx%d: the line %q is too long", width, height, line)
 				}
 			}
-			if width > 30 && lines[height-1] != "n new proxies • q quit" {
+			if width > 30 && lines[height-1] != "n new addresses • q quit" {
 				test.Fatalf("%dx%d: the last line is %q", width, height, lines[height-1])
 			}
 		}
 	}
 	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	drawn := strings.Join(linesOf(screen), "\n")
-	for _, want := range []string{"\n  Germany         ready\n", "\n  … and 28 more\n", "\n  oldest.example:443 ", " Germany: first.example:443 refused"} {
+	for _, want := range []string{"\n  Germany         ready\n", "\n  … and 27 more\n", "\n  oldest.example:443 ", " Germany: first.example:443 refused"} {
 		if !strings.Contains(drawn, want) {
 			test.Errorf("a long section leaves no room for %q:\n%s", want, drawn)
 		}
@@ -143,11 +148,27 @@ func TestMuxScreenFitsEverySize(test *testing.T) {
 
 func TestMuxScreenNews(test *testing.T) {
 	now := time.Date(2026, time.December, 27, 12, 34, 56, 0, time.Local)
+	const lookAgain = "so websites can see the same addresses again."
 	for want, change := range map[string]func(*muxSnapshot){
-		"n new proxies • q quit":              func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
-		"The proxies are new since 12:34:56.": func(shown *muxSnapshot) { shown.replacedAt = now },
-		"Trying again in 5 seconds.":          func(shown *muxSnapshot) { shown.isReplacing, shown.note = true, "Trying again in 5 seconds." },
-		"Some proxies are still the old ones. Couldn't remove it. Press n to try again.": func(shown *muxSnapshot) { shown.problem = errors.New("couldn't remove it") },
+		"n new addresses • q quit": func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
+		"Connections go through other people since 12:34:56, so websites should see new\naddresses.": func(shown *muxSnapshot) { shown.news.renewedAt = now },
+		"Looking for other addresses. ": func(shown *muxSnapshot) { shown.news.isRenewing = true },
+		"There was nobody else in Germany, " + lookAgain + "\nThe other locations have new ones.": func(shown *muxSnapshot) {
+			shown.news = muxNews{renewedAt: now, sameAddresses: []string{"Germany"}}
+		},
+		"There was nobody else, " + lookAgain: func(shown *muxSnapshot) {
+			shown.news = muxNews{renewedAt: now, sameAddresses: []string{"Germany", "Best available"}}
+		},
+		"Couldn't sign in. Press n to try again.": func(shown *muxSnapshot) {
+			shown.news.problem, shown.isLinked = errors.New("couldn't sign in"), false
+		},
+		"Press n to connect again.": func(shown *muxSnapshot) { shown.news.renewedAt, shown.isLinked = now, false },
+		"  Best available  ready, in Iceland": func(shown *muxSnapshot) {
+			shown.places[1] = muxPlace{PlaceStatus: mux.PlaceStatus{Name: "Best available", State: mux.Ready}, where: "Iceland"}
+		},
+		"  Germany         ready, but connections may fail: Your account has no data": func(shown *muxSnapshot) {
+			shown.places[0].Problem = exit.ErrNoData
+		},
 		"ERRORS  none": func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
 		"CONNECTIONS  0 live, 0 in total, 0 B received, 0 B sent": func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
 	} {
@@ -159,6 +180,27 @@ func TestMuxScreenNews(test *testing.T) {
 			test.Errorf("no line starts with %q:\n%s", want, drawn)
 		}
 	}
+}
+
+func TestRenewingNamesThePlacesWithNobodyElse(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		germany, iceland := exittest.NewDevice(nil, "Germany"), exittest.NewDevice(nil, "Best available")
+		link := &deviceLink{}
+		for _, device := range []*exittest.Device{germany, iceland} {
+			device.Join(1)
+			link.exits = append(link.exits, exit.New(device, time.Now))
+		}
+		iceland.RunOut()
+		places := []*api.Location{{Name: "Germany", Type: api.LocationTypeCountry, Country: "Germany"}, nil}
+		session := &muxSession{places: places, rotation: mux.NewRotation(test.Context(), []string{"Germany", "Best available"})}
+		if without := session.renew(test.Context(), link); !slices.Equal(without, []string{"Best available"}) {
+			test.Errorf("nobody else was in %q, want only the best available", without)
+		}
+		// Only the place with somebody new is ready before the next look.
+		if states := session.rotation.Status(); states[0].State != mux.Ready || states[1].State != mux.Changing {
+			test.Errorf("places = %+v", states)
+		}
+	})
 }
 
 func TestShareLines(test *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const defaultScheme = "https"
@@ -49,7 +49,7 @@ func unsupportedSchemeError(scheme string) error {
 	return fmt.Errorf("ur can't fetch %s: addresses, only https:// and http:// ones", strings.ToLower(scheme))
 }
 
-// checkAddress reports what would stop a fetch of the address through a proxy.
+// checkAddress reports what would stop a fetch of the address.
 func checkAddress(address *url.URL) error {
 	if address.Scheme != "https" && address.Scheme != "http" {
 		return unsupportedSchemeError(address.Scheme)
@@ -58,9 +58,9 @@ func checkAddress(address *url.URL) error {
 		return errors.New("the address has no website in it")
 	}
 	if port := address.Port(); port != "" {
-		if _, err := tunnel.CheckPort(port); err != nil {
+		if _, err := websites.CheckPort(port); err != nil {
 			return err
 		}
 	}
-	return tunnel.CheckHost(address.Hostname())
+	return websites.CheckHost(address.Hostname())
 }

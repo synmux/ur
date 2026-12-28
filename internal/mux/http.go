@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/synmux/ur/internal/socks5"
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const (
@@ -184,17 +184,16 @@ func (server *Server) connectHTTP(response http.ResponseWriter, request *http.Re
 func (server *Server) answerFailure(response http.ResponseWriter, request *http.Request, err error) {
 	var reported *reportedError
 	if !errors.As(err, &reported) {
-		// Such as an answer that isn't HTTP. The error itself can have the
-		// address of the hosted proxy in it.
+		// Such as an answer that isn't HTTP.
 		err = server.report(request.Context(), "", errors.New(request.Host+" gave no proper answer"))
 	}
-	var local *tunnel.LocalHostError
-	var mail *tunnel.MailPortError
+	var local *websites.LocalHostError
+	var mail *websites.MailPortError
 	statusCode := http.StatusBadGateway
 	switch {
 	case errors.As(err, &local), errors.As(err, &mail):
 		statusCode = http.StatusForbidden
-	case errors.Is(err, ErrNoProxies):
+	case errors.Is(err, ErrNoPlaces):
 		statusCode = http.StatusServiceUnavailable
 	}
 	http.Error(response, "ur: "+strings.TrimRight(err.Error(), ".")+".", statusCode)

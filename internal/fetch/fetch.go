@@ -1,5 +1,4 @@
-// Package fetch gets web pages through a hosted proxy, and never in any other
-// way.
+// Package fetch gets web pages through URnetwork, and never in any other way.
 package fetch
 
 import (
@@ -13,14 +12,14 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/synmux/ur/internal/tunnel"
+	"github.com/synmux/ur/internal/websites"
 )
 
 const (
 	maximumRedirects = 10
 	handshakeTimeout = 30 * time.Second
-	// The proxy closes a connection that is quiet for 30 seconds, so a longer
-	// silence means that the end of it got lost on the way.
+	// longestSilence is how long a website can send nothing. The person whose
+	// connection carries the page can go away, and nothing says so.
 	longestSilence = time.Minute
 	// How much of the page that comes with a redirect to wait for, and how long.
 	// Nobody sees it, but a connection can only be used again after all of it.
@@ -34,7 +33,7 @@ const (
 
 var errSilence = errors.New("the website stopped sending")
 
-// Client fetches pages through one proxy. Its zero value is not usable; call
+// Client fetches pages through one dialer. Its zero value is not usable; call
 // New.
 type Client struct {
 	httpClient     *http.Client
@@ -60,8 +59,8 @@ func WithLongestSilence(longestSilence time.Duration) Option {
 	return func(configured *configuration) { configured.longestSilence = longestSilence }
 }
 
-// New returns a client that reaches every website through a tunnel.
-func New(through tunnel.Dialer, options ...Option) *Client {
+// New returns a client that reaches every website through a dialer.
+func New(through websites.Dialer, options ...Option) *Client {
 	configured := configuration{longestSilence: longestSilence}
 	for _, option := range options {
 		option(&configured)
@@ -71,7 +70,7 @@ func New(through tunnel.Dialer, options ...Option) *Client {
 		httpClient: &http.Client{
 			CheckRedirect: checkRedirect,
 			Transport: &redirectSkipper{&http.Transport{
-				// Every connection goes through the tunnel, so nothing can reach
+				// Every connection goes through the dialer, so nothing can reach
 				// a website from the user's own address.
 				DialContext:       through.DialContext,
 				TLSClientConfig:   &tls.Config{RootCAs: configured.rootCAs, MinVersion: tls.VersionTLS12},
@@ -194,7 +193,7 @@ func describeFailure(callerContext context.Context, host string, err error) erro
 		err = urlError.Err
 	}
 	var described *describedError
-	var notConnected *tunnel.Error
+	var notConnected *websites.Error
 	var untrusted *tls.CertificateVerificationError
 	switch {
 	case errors.As(err, &described):

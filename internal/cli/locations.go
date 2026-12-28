@@ -19,9 +19,10 @@ import (
 const (
 	// longestShortlist is how many near misses to offer in a picker.
 	longestShortlist = 10
-	// Hosted proxies get the United States when no place is asked for. That is
-	// URnetwork's choice, so it could change.
-	usualBestAvailable = "usually the United States"
+	// A device comes out in the user's own country when no place is asked for, and
+	// in the United States when nobody is there. That is URnetwork's choice, so it
+	// could change. Hosted proxies always get the United States.
+	usualBestAvailable = "usually your own country"
 )
 
 type locationOutput struct {
@@ -143,7 +144,8 @@ func placeLabel(place *api.Location) string {
 	return location.Label(*place)
 }
 
-// describePlace names a place, and says where the best available usually is.
+// describePlace names a place for ur's own connections, and says where the best
+// available usually is.
 func describePlace(place *api.Location) string {
 	if place == nil {
 		return location.BestAvailable + ", " + usualBestAvailable

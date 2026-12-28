@@ -29,8 +29,8 @@ var (
 	changingStyle = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
 	failedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Red)
 
-	replaceKey = key.NewBinding(key.WithKeys("n", "N"), key.WithHelp("n", "new proxies"))
-	quitKey    = key.NewBinding(key.WithKeys("q", "Q", "ctrl+c"), key.WithHelp("q", "quit"))
+	renewKey = key.NewBinding(key.WithKeys("n", "N"), key.WithHelp("n", "new addresses"))
+	quitKey  = key.NewBinding(key.WithKeys("q", "Q", "ctrl+c"), key.WithHelp("q", "quit"))
 )
 
 // muxScreen is the live display of `ur mux`.
@@ -40,7 +40,7 @@ type muxScreen struct {
 	introduction string
 	explain      func(error) string
 	look         func() muxSnapshot
-	replace      func()
+	renew        func()
 	// ended is closed when the display must go.
 	ended <-chan struct{}
 
@@ -54,16 +54,13 @@ type refreshMessage struct{}
 func (app *App) showMuxScreen(ctx context.Context, session *muxSession) error {
 	screen := &muxScreen{
 		heading: session.describePort(),
-		explain: app.explain,
+		explain: app.explainPlace,
 		look:    session.snapshot,
-		replace: func() { session.startReplacing(ctx) },
+		renew:   func() { session.startRenewing(ctx) },
 		ended:   ctx.Done(),
 		shown:   session.snapshot(),
 	}
 	screen.introduction = "Point your programs at " + session.localURL() + "."
-	if !session.useHTTP {
-		screen.introduction += " " + unencryptedNote
-	}
 	if err := app.runScreen(screen); err != nil {
 		return fmt.Errorf("couldn't show what goes on: %w", err)
 	}
@@ -102,8 +99,8 @@ func (screen *muxScreen) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case key.Matches(message, quitKey):
 			return screen, tea.Quit
-		case key.Matches(message, replaceKey):
-			screen.replace()
+		case key.Matches(message, renewKey):
+			screen.renew()
 			screen.shown = screen.look()
 		}
 	case refreshMessage:
@@ -178,13 +175,18 @@ func (screen *muxScreen) places() screenSection {
 	section := screenSection{heading: headingStyle.Render("LOCATIONS")}
 	for _, place := range screen.shown.places {
 		name := screenIndent + place.Name + strings.Repeat(" ", widest-lipgloss.Width(place.Name)) + columnGap
-		state := readyStyle.Render("ready")
-		switch place.State {
-		case mux.Ready:
-		case mux.Changing:
-			state = changingStyle.Render("getting a new proxy")
-		case mux.Failed:
+		var state string
+		switch {
+		case place.State == mux.Changing:
+			state = changingStyle.Render("connecting")
+		case place.State == mux.Failed:
 			state = failedStyle.Render("out of use: ") + screen.explain(place.Problem)
+		case place.Problem != nil:
+			state = changingStyle.Render("ready, but connections may fail: ") + screen.explain(place.Problem)
+		case place.where != "":
+			state = readyStyle.Render("ready") + ", in " + place.where
+		default:
+			state = readyStyle.Render("ready")
 		}
 		section.items = append(section.items, name+screen.wrap(state, lipgloss.Width(name)))
 	}
@@ -232,28 +234,38 @@ func (screen *muxScreen) failures() screenSection {
 	return section
 }
 
-// describeNews says what the user should know about the proxies right now.
+// describeNews says how it went after the user pressed n, or why to press it.
 func (screen *muxScreen) describeNews() string {
+	news := screen.shown.news
+	style, description := readyStyle, ""
 	switch {
-	case screen.shown.isReplacing:
-		return changingStyle.Render(screen.wrap(screen.shown.note, 0))
-	case screen.shown.problem != nil:
-		return failedStyle.Render(screen.wrap(
-			"Some proxies are still the old ones. "+screen.explain(screen.shown.problem)+" Press n to try again.", 0,
-		))
-	case slices.ContainsFunc(screen.shown.places, func(place mux.PlaceStatus) bool { return place.State == mux.Failed }):
-		return failedStyle.Render(screen.wrap("A location is out of use. Press n to make new proxies.", 0))
-	case !screen.shown.replacedAt.IsZero():
-		return readyStyle.Render("The proxies are new since " + formatTime(screen.shown.replacedAt, screen.shown.now) + ".")
+	case news.isRenewing:
+		style, description = changingStyle, "Looking for other addresses. Connections are interrupted until there are some."
+	case news.problem != nil:
+		style, description = failedStyle, screen.explain(news.problem)+" Press n to try again."
+	case !screen.shown.isLinked:
+		style, description = failedStyle, "Press n to connect again."
+	case len(news.sameAddresses) > 0:
+		style, description = changingStyle, "There was nobody else in "+strings.Join(news.sameAddresses, "; ")+
+			", so websites can see the same addresses again. The other locations have new ones."
+		if len(news.sameAddresses) == len(screen.shown.places) {
+			description = "There was nobody else, so websites can see the same addresses again."
+		}
+	case !news.renewedAt.IsZero():
+		// They can have an address in common with the ones before, which nobody can tell.
+		description = "Connections go through other people since " + formatTime(news.renewedAt, screen.shown.now) +
+			", so websites should see new addresses."
+	default:
+		return ""
 	}
-	return ""
+	return style.Render(screen.wrap(description, 0))
 }
 
 func (screen *muxScreen) describeKeys() string {
 	keys := help.New()
 	keys.Styles = help.Styles{ShortKey: headingStyle, ShortSeparator: quietStyle, Ellipsis: quietStyle}
 	keys.SetWidth(screen.width)
-	return keys.ShortHelpView([]key.Binding{replaceKey, quitKey})
+	return keys.ShortHelpView([]key.Binding{renewKey, quitKey})
 }
 
 // lineCount returns how many lines some texts take, one below the other.

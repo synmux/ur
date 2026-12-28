@@ -374,6 +374,55 @@ func TestRemoveProxySurvivesALostAnswer(test *testing.T) {
 	}
 }
 
+func TestDevicesComeAndGoWithTheirParts(test *testing.T) {
+	server := apitest.NewServer(test)
+	client := newClient(test, server)
+	lost := apitest.Fault{Drop: true, AfterActing: true}
+	server.Fail(apitest.PathCreateDevice, lost)
+	device, err := client.CreateDevice(context.Background(), api.NewDevice{Name: "ur mux"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	part, err := client.CreateDevice(context.Background(), api.NewDevice{Name: "a part", ParentID: device.ClientID})
+	if err != nil {
+		test.Fatal(err)
+	}
+	made := server.Devices()
+	if len(made) != 2 || made[0].Name != "ur mux" || made[1].Name != "a part" || made[1].ParentID != device.ClientID {
+		test.Errorf("the account has %+v, want a device with a part", made)
+	}
+	if made[0].Secret != device.Secret || made[1].Secret != part.Secret || made[1].ClientID != part.ClientID {
+		test.Errorf("got %+v and %+v, but the account has %+v", device, part, made)
+	}
+	want := `{"description":"ur mux","device_spec":"ur"}`
+	requests := server.Requests(apitest.PathCreateDevice)
+	if len(requests) != 3 || requests[0].Body != want || requests[0].Header.Get("Idempotency-Key") != requests[1].Header.Get("Idempotency-Key") {
+		test.Errorf("requests = %+v, want %s twice with the same key first", requests, want)
+	}
+	if listed, err := client.Devices(context.Background()); err != nil || len(listed) != 1 || listed[0].ClientID != device.ClientID {
+		test.Errorf("the devices are %+v, %v, want only the one without a parent", listed, err)
+	}
+
+	server.Fail(apitest.PathRemoveDevice, lost)
+	if err := client.RemoveDevice(context.Background(), device.ClientID); err != nil || len(server.Devices()) != 0 {
+		test.Errorf("removing the device = %v, and %+v are left", err, server.Devices())
+	}
+	if _, err := client.CreateDevice(context.Background(), api.NewDevice{Name: "a part", ParentID: device.ClientID}); err == nil {
+		test.Error("a device that is gone got a part")
+	}
+}
+
+func TestADeviceWithoutASecret(test *testing.T) {
+	server := apitest.NewServer(test)
+	client := newClient(test, server)
+	server.Fail(apitest.PathCreateDevice, apitest.Fault{Status: http.StatusOK, Body: `{"client_id":"id"}`})
+	_, err := client.CreateDevice(context.Background(), api.NewDevice{Name: "ur mux"})
+	var unknown *api.UnknownOutcomeError
+	if !errors.As(err, &unknown) {
+		test.Errorf("error = %v, want doubt whether there is a device", err)
+	}
+}
+
 func TestRejectedSignIn(test *testing.T) {
 	server := apitest.NewServer(test)
 	client, err := api.New(server.URL, "unknown-token")
