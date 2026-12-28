@@ -122,6 +122,35 @@ func TestRenewWaitsForOtherPeople(test *testing.T) {
 	})
 }
 
+// Somebody can leave for a moment, such as when their connection is slow.
+func TestRenewAvoidsPeopleWhoLeftBefore(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		device := exittest.NewDevice(nil, "Iceland")
+		device.Join(1)
+		current := exit.New(device, time.Now)
+		current.Status()
+		left := device.People()[0]
+		device.Leave(nil)
+		device.Join(1)
+		if !current.Renew(test.Context()) {
+			test.Error("Renew found nobody else")
+		}
+		device.Return(left)
+		if slices.Contains(device.People(), left) {
+			test.Errorf("%+v came back", left)
+		}
+
+		// When nobody else is left, everybody can.
+		device.RunOut()
+		if current.Renew(test.Context()) {
+			test.Error("Renew found somebody new")
+		}
+		if device.Return(left); !slices.Contains(device.People(), left) {
+			test.Errorf("%+v can't come back", left)
+		}
+	})
+}
+
 func TestRenewingIsNoProblemByItself(test *testing.T) {
 	synctest.Test(test, func(test *testing.T) {
 		device := exittest.NewDevice(nil, "Iceland")

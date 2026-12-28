@@ -87,6 +87,7 @@ type Device struct {
 
 	mutex   sync.Mutex
 	people  []exit.Person
+	avoided map[string]bool
 	trouble error
 	// joined counts everybody who has ever been there.
 	joined     int
@@ -96,7 +97,7 @@ type Device struct {
 
 // NewDevice returns a device where nobody is yet.
 func NewDevice(sites *tunneltest.Network, name string) *Device {
-	return &Device{Name: name, sites: sites}
+	return &Device{Name: name, sites: sites, avoided: map[string]bool{}}
 }
 
 // Join makes some new people appear.
@@ -110,6 +111,15 @@ func (device *Device) joinLocked(count int) {
 	for range count {
 		device.joined++
 		device.people = append(device.people, exit.Person{ID: fmt.Sprintf("%s %d", device.Name, device.joined), Country: device.country})
+	}
+}
+
+// Return makes somebody come back, unless ur avoids them.
+func (device *Device) Return(person exit.Person) {
+	device.mutex.Lock()
+	defer device.mutex.Unlock()
+	if !device.avoided[person.ID] {
+		device.people = append(device.people, person)
 	}
 }
 
@@ -168,9 +178,13 @@ func (device *Device) Trouble() error {
 func (device *Device) Avoid(people []exit.Person) {
 	device.mutex.Lock()
 	defer device.mutex.Unlock()
-	device.people = slices.DeleteFunc(device.people, func(person exit.Person) bool { return slices.Contains(people, person) })
+	for _, person := range people {
+		device.avoided[person.ID] = true
+	}
+	before := len(device.people)
+	device.people = slices.DeleteFunc(device.people, func(person exit.Person) bool { return device.avoided[person.ID] })
 	if !device.hasNoMore {
-		device.joinLocked(len(people))
+		device.joinLocked(before - len(device.people))
 	}
 }
 
@@ -179,6 +193,7 @@ func (device *Device) Reconnect() {
 	device.mutex.Lock()
 	defer device.mutex.Unlock()
 	device.reconnects++
+	clear(device.avoided)
 	device.people = nil
 	device.joinLocked(startingPeople)
 }

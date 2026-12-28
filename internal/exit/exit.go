@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -71,7 +72,8 @@ type Device interface {
 	People() []Person
 	// Trouble says what is in the way, as one of this package's errors.
 	Trouble() error
-	// Avoid stops using some people, and never uses them again until Reconnect.
+	// Avoid stops using some people, who don't have to be there, and never uses them
+	// again until Reconnect.
 	Avoid(people []Person)
 	// Reconnect starts over with anybody.
 	Reconnect()
@@ -97,18 +99,24 @@ type Exit struct {
 	mutex sync.Mutex
 	// aloneSince is when nobody was there any more. It is zero while somebody is.
 	aloneSince time.Time
+	// seen are the people who were there since the latest renewal, by their IDs.
+	// Websites can know the addresses of those who have left too, and they can come
+	// back.
+	seen map[string]Person
 }
 
 // New returns an Exit for a device that has just started to connect.
 func New(device Device, now func() time.Time) *Exit {
-	return &Exit{device: device, now: now, aloneSince: now()}
+	return &Exit{device: device, now: now, aloneSince: now(), seen: map[string]Person{}}
 }
 
-// Status looks at who is there.
+// Status looks at who is there. Call it often, because Renew avoids only the people
+// that somebody has noticed.
 func (exit *Exit) Status() Status {
 	people, trouble := exit.device.People(), exit.device.Trouble()
 	exit.mutex.Lock()
 	defer exit.mutex.Unlock()
+	exit.noticeLocked(people)
 	if len(people) > 0 {
 		exit.aloneSince = time.Time{}
 		status := Status{IsReady: true, Countries: countriesOf(people)}
@@ -132,6 +140,12 @@ func (exit *Exit) Status() Status {
 	return Status{Problem: ErrNobody}
 }
 
+func (exit *Exit) noticeLocked(people []Person) {
+	for _, person := range people {
+		exit.seen[person.ID] = person
+	}
+}
+
 func countriesOf(people []Person) []string {
 	var countries []string
 	for _, person := range people {
@@ -143,14 +157,17 @@ func countriesOf(people []Person) []string {
 	return slices.Compact(countries)
 }
 
-// Renew replaces the people who carry the connections, so that websites see other
-// addresses. It returns when others are there. If there are none, anybody will do,
-// and it returns false.
+// Renew replaces everybody who carried connections since the last time, so that
+// websites see other addresses. It returns when others are there. If there are none,
+// anybody will do, and it returns false.
 func (exit *Exit) Renew(ctx context.Context) bool {
-	exit.device.Avoid(exit.device.People())
 	exit.mutex.Lock()
+	exit.noticeLocked(exit.device.People())
+	known := slices.Collect(maps.Values(exit.seen))
+	clear(exit.seen)
 	exit.aloneSince = exit.now()
 	exit.mutex.Unlock()
+	exit.device.Avoid(known)
 
 	searching, cancel := context.WithTimeout(ctx, longestSearch)
 	defer cancel()
