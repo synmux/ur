@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -390,6 +391,30 @@ func TestSignInBehindALink(test *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Linux follows 40 links, so what ur can read it can save too.
+func TestAsManyLinksAsLinuxFollows(test *testing.T) {
+	directory := test.TempDir()
+	const count = 40
+	next := "sign-in.json"
+	for number := range count {
+		name := fmt.Sprintf("link-%d", number)
+		if number == count-1 {
+			name = "credentials.json"
+		}
+		if err := os.Symlink(next, filepath.Join(directory, name)); err != nil {
+			test.Skip("this user can't make links here")
+		}
+		next = name
+	}
+	store := credentials.NewStore(settings.NewDirectory(directory))
+	if err := store.Save(context.Background(), parse(test, "urn_example")); err != nil {
+		test.Fatal(err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(directory, "sign-in.json")); err != nil || !strings.Contains(string(contents), "urn_example") {
+		test.Errorf("the file behind the links holds %q, %v", contents, err)
 	}
 }
 

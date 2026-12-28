@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"io"
 	"runtime/debug"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -31,6 +33,24 @@ func TestExcludingFlags(test *testing.T) {
 		}
 		if message != testCase.want {
 			test.Errorf("%q gave %q, want %q", testCase.given, message, testCase.want)
+		}
+	}
+}
+
+// fang asks the terminal for its background before it shows an error, so it mustn't get any.
+func TestNoErrorGetsToFang(test *testing.T) {
+	for _, arguments := range []string{
+		"nonsense", "help nonsense", "help proxy creat", "help --nonsense", "account now", "account --nonsense",
+		"check example.com --tcp --ping", "devices --short --json", "proxy url one --http --socks --json",
+	} {
+		root := (&App{}).rootCommand()
+		root.SetArgs(strings.Fields(arguments))
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		var caught error
+		catchErrors(root, &caught)
+		if err := root.Execute(); err != nil || caught == nil {
+			test.Errorf("`ur %s` caught %v, and left %v to fang", arguments, caught, err)
 		}
 	}
 }

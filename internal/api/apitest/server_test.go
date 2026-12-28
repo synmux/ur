@@ -70,7 +70,7 @@ func TestIdempotencyKeys(test *testing.T) {
 		}
 	}
 	if made := server.Devices(); len(made) != 3 {
-		test.Errorf("two requests without a key made %+v", made[1:])
+		test.Errorf("two requests without a key made %+v", made)
 	}
 }
 

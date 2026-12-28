@@ -67,17 +67,19 @@ func (file *File) Commit() error { return file.commit(file.replace) }
 // replaced. One that is mounted by itself into a container is such a file, and so
 // is somebody else's in a folder where people may only remove their own. The new
 // contents are then copied into the file that is there, so a failure part of the
-// way through can damage it.
+// way through can damage it. It never follows a link, which somebody else can have
+// put there in the meantime.
 func (file *File) CommitOrCopy() error {
 	return file.commit(func(from, to string) error {
 		err := file.replace(from, to)
 		if err == nil {
 			return nil
 		}
-		if information, statError := os.Stat(to); statError != nil || !information.Mode().IsRegular() {
+		expected, statError := os.Lstat(to)
+		if statError != nil || !expected.Mode().IsRegular() {
 			return err
 		}
-		if err := overwrite(from, to); err != nil {
+		if err := overwrite(from, to, expected); err != nil {
 			return err
 		}
 		// The new contents are in place, so what can't be removed is no failure.
@@ -108,21 +110,32 @@ func (file *File) commit(putInPlace func(from, to string) error) error {
 	return nil
 }
 
-// overwrite copies the contents of one file into another that exists.
-func overwrite(from, to string) error {
+// overwrite copies the contents of one file into another that exists, which has to be
+// the expected one.
+func overwrite(from, to string, expected fs.FileInfo) error {
 	source, err := os.Open(from)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = source.Close() }()
-	existing, err := os.OpenFile(to, os.O_WRONLY|os.O_TRUNC, 0)
+	existing, err := os.OpenFile(to, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(existing, source); err != nil {
-		return errors.Join(err, existing.Close())
+	opened, err := existing.Stat()
+	if err == nil && !os.SameFile(opened, expected) {
+		err = &fs.PathError{Op: "write", Path: to, Err: errors.New("another file has taken its place")}
 	}
-	return errors.Join(existing.Sync(), existing.Close())
+	if err == nil {
+		err = existing.Truncate(0)
+	}
+	if err == nil {
+		_, err = io.Copy(existing, source)
+	}
+	if err == nil {
+		err = existing.Sync()
+	}
+	return errors.Join(err, existing.Close())
 }
 
 // rename puts a file in the place of another. On Windows that fails for as long as
@@ -151,7 +164,9 @@ func RemoveAbandoned(folder string, age time.Duration) error {
 		}
 		information, err := entry.Info()
 		if err == nil && time.Since(information.ModTime()) > age {
-			err = os.Remove(filepath.Join(folder, entry.Name()))
+			// filepath.Join would work out a ".." that follows a link as if that were an
+			// ordinary folder, and so lead to another one than ReadDir.
+			err = os.Remove(folder + string(filepath.Separator) + entry.Name())
 		}
 		if !errors.Is(err, fs.ErrNotExist) { // because another program finished it
 			problems = append(problems, err)

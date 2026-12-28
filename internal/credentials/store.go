@@ -120,7 +120,7 @@ func (store *Store) whileLocked(ctx context.Context, change func(path string) er
 // behindLinks returns the file that a path leads to, whether or not it exists.
 // Replacing a link instead would leave an old sign-in in the file behind it.
 func behindLinks(path string) (string, error) {
-	for range mostLinks {
+	for range mostLinks + 1 { // the last one looks at what the last link leads to
 		next, err := os.Readlink(path)
 		if err != nil {
 			return path, nil // it isn't a link, or there is nothing yet

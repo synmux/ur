@@ -105,7 +105,9 @@ func TestLookup(test *testing.T) {
 	device := exittest.NewDevice(network, "Iceland")
 	device.Join(1)
 	current := exit.New(device, time.Now)
-	for host, want := range map[string]string{"site.example": websitetest.NamedUDPServerIP, "93.184.215.14": "93.184.215.14"} {
+	for host, want := range map[string]string{
+		"site.example": websitetest.NamedUDPServerIP, "93.184.215.14": "93.184.215.14", "::ffff:93.184.215.14": "93.184.215.14",
+	} {
 		if address, err := current.Lookup(test.Context(), host); err != nil || address.String() != want {
 			test.Errorf("%s is at %s, %v, want %s", host, address, err, want)
 		}

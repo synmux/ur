@@ -147,6 +147,11 @@ func catchErrors(command *cobra.Command, caught *error) {
 	if check := command.Args; check != nil {
 		command.Args = func(command *cobra.Command, arguments []string) error {
 			*caught = check(command, arguments)
+			if *caught != nil {
+				// Or cobra would go on to its own checks, such as the one for flags that
+				// don't go together, and give fang an error from those.
+				command.DisableFlagParsing = true
+			}
 			return nil
 		}
 	}

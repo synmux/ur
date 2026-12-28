@@ -216,7 +216,7 @@ func pause(ctx context.Context, duration time.Duration) error {
 // website gets nothing from that.
 func (exit *Exit) Lookup(ctx context.Context, host string) (netip.Addr, error) {
 	if address, err := netip.ParseAddr(host); err == nil {
-		return address, nil
+		return address.Unmap(), nil
 	}
 	// A connection for UDP begins with a lookup, and nothing else until there is
 	// something to send.

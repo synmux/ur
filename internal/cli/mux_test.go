@@ -753,6 +753,34 @@ func TestMuxScreenConnectsAgain(test *testing.T) {
 	}
 }
 
+// When the last attempt to connect again left a device behind, quitting is the last chance
+// to say so.
+func TestQuittingAfterMuxLeftADeviceBehind(test *testing.T) {
+	fixture := newLinkedFixture(test)
+	var isBroken atomic.Bool
+	open := fixture.app.OpenNetwork
+	fixture.app.OpenNetwork = func(ctx context.Context, apiURL, version string) (exit.Network, error) {
+		if isBroken.Load() {
+			return nil, errors.New("no network today")
+		}
+		return open(ctx, apiURL, version)
+	}
+	running := startMuxScreen(fixture, "--locations", "germany")
+	fixture.server.RemoveDevice(fixture.server.Devices()[0].ClientID)
+	running.failOnce()
+	running.waitForScreen("Press n to connect again.")
+	isBroken.Store(true)
+	fixture.server.Fail(apitest.PathRemoveDevice, apitest.Fault{Refusal: "Not today."})
+	running.press("n")
+	running.waitForScreen("No network today.")
+	running.expectEnd(1)
+	fixture.expectDevices("ur mux")
+	want := "Error: Couldn't remove `ur mux` from your devices, so the next `ur mux` on this computer does that, or URnetwork after about 30 days: Not today.\n"
+	if stderr := running.stderr.String(); !strings.HasSuffix(stderr, want) {
+		test.Errorf("stderr = %q, want %q at the end", stderr, want)
+	}
+}
+
 func TestQuittingWhileMuxConnectsAgain(test *testing.T) {
 	fixture := newLinkedFixture(test)
 	fixture.app.SetLateAnswerWait(10 * time.Millisecond)

@@ -120,6 +120,9 @@ func (server *Server) serveHTTP(ctx context.Context, listeners []net.Listener) e
 	case <-ctx.Done():
 		return nil
 	case err := <-ended:
+		if ctx.Err() != nil {
+			return nil // because it was told to
+		}
 		return err
 	}
 }

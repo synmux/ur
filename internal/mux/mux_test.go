@@ -330,6 +330,29 @@ func TestStoppingWhileThereIsNoRoom(test *testing.T) {
 	})
 }
 
+// net/http hands on that a listener has ended, and that can be the first thing that the
+// server hears about its own end.
+func TestStoppingBeforeItServes(test *testing.T) {
+	ctx, cancel := context.WithCancel(test.Context())
+	cancel()
+	for range 20 {
+		var listeners []net.Listener
+		for range 100 { // so that the first has ended before the last one starts
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				test.Fatal(err)
+			}
+			if err := listener.Close(); err != nil {
+				test.Fatal(err)
+			}
+			listeners = append(listeners, listener)
+		}
+		if err := mux.NewHTTP(mux.NewRotation(ctx, []string{"Germany"}), mux.NewMonitor(time.Now)).Serve(ctx, listeners); err != nil {
+			test.Fatalf("Serve = %v", err)
+		}
+	}
+}
+
 func TestAClosedListenerIsNoFailure(test *testing.T) {
 	tried := make(chan struct{})
 	fixture := newFixtureBehind(test, func(listener net.Listener) net.Listener {

@@ -189,9 +189,10 @@ func (app *App) noteLimits(shown []namedDevice, known fleet.Devices) {
 	}
 }
 
-// noteLeftOut says that URnetwork left out how the sharing of some devices is going.
+// noteLeftOut says that URnetwork left out how the sharing of some devices is going. It
+// leaves out those that are signed out, because `ur devices` can't show them.
 func (app *App) noteLeftOut(known fleet.Devices) {
-	if known.IsPartial && slices.ContainsFunc(known.List, func(device fleet.Device) bool { return device.StatusIsUnknown }) {
+	if known.IsPartial && slices.ContainsFunc(known.SignedIn(), func(device fleet.Device) bool { return device.StatusIsUnknown }) {
 		app.note("You share from more devices than URnetwork describes at once. " +
 			"Run `ur devices` with the name of one to see how its sharing is going.")
 	}

@@ -199,6 +199,60 @@ func TestCommitOrCopyLeavesAFolder(test *testing.T) {
 	}
 }
 
+// Somebody else can put a link there while a page arrives, in a folder such as /tmp where
+// ur can't replace it.
+func TestCommitOrCopyFollowsNoLink(test *testing.T) {
+	folder := test.TempDir()
+	path, private := filepath.Join(folder, "page.html"), filepath.Join(folder, "private")
+	if err := os.WriteFile(private, []byte("old"), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if err := os.Symlink(private, path); err != nil {
+		test.Skip("this user can't make links here")
+	}
+	file := writeNew(test, path, "new")
+	file.SetReplace(func(from, to string) error {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.EPERM}
+	})
+	if err := file.CommitOrCopy(); !errors.Is(err, syscall.EPERM) {
+		test.Errorf("CommitOrCopy onto a link = %v, want EPERM", err)
+	}
+	if contents, err := os.ReadFile(private); err != nil || string(contents) != "old" {
+		test.Errorf("the file behind the link holds %q, %v", contents, err)
+	}
+}
+
+// A ".." after a linked folder leads to the parent of the folder behind the link.
+func TestRemoveAbandonedBehindALinkedFolder(test *testing.T) {
+	folder := test.TempDir()
+	inside, link := filepath.Join(folder, "elsewhere", "inside"), filepath.Join(folder, "link")
+	if err := os.MkdirAll(inside, 0o700); err != nil {
+		test.Fatal(err)
+	}
+	if err := os.Symlink(inside, link); err != nil {
+		test.Skip("this user can't make links here")
+	}
+	if runtime.GOOS == "windows" {
+		test.Skip("Windows works out a \"..\" before it follows a link")
+	}
+	abandoned, other := filepath.Join(folder, "elsewhere", "ur-abandoned.tmp"), filepath.Join(folder, "ur-abandoned.tmp")
+	longAgo := time.Now().Add(-2 * time.Hour)
+	for _, path := range []string{abandoned, other} {
+		if err := errors.Join(os.WriteFile(path, nil, 0o600), os.Chtimes(path, longAgo, longAgo)); err != nil {
+			test.Fatal(err)
+		}
+	}
+	if err := atomicfile.RemoveAbandoned(link+string(filepath.Separator)+"..", time.Hour); err != nil {
+		test.Error(err)
+	}
+	if _, err := os.Stat(abandoned); !errors.Is(err, fs.ErrNotExist) {
+		test.Errorf("the abandoned file is still there: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		test.Errorf("a file in another folder is gone: %v", err)
+	}
+}
+
 func TestRemoveAbandoned(test *testing.T) {
 	folder := test.TempDir()
 	const age = time.Hour

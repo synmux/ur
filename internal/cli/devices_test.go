@@ -403,6 +403,21 @@ func TestDevicesThatURnetworkLeavesOut(test *testing.T) {
 	}
 }
 
+// A device that is signed out isn't shown, so nobody could ask for it by name.
+func TestURnetworkLeavesOutASignedOutDevice(test *testing.T) {
+	fixture := newDevicesFixture(test)
+	fixture.server.SetAnswer(apitest.PathSharingDays, fmt.Sprintf(`{"created_time": %q, "providers": [
+		{"client_id": "0c1b2c3d-0000-4000-8000-000000000009", "uptime_last_24h": 3, "transfer_data_last_24h": 1}
+	]}`, devicesNow.Add(-time.Minute).Format(time.RFC3339)))
+	phoneStatus := fmt.Sprintf(`{"client_id": %q, "reason_code": "network_only"}`, phoneID)
+	fixture.server.SetAnswer(apitest.PathSharingStatuses, `{"truncated": true, "providers": [`+atticStatus+","+shedStatus+","+phoneStatus+`]}`)
+	for _, arguments := range []string{"devices", "devices --json"} {
+		if stdout, stderr := fixture.mustRun(strings.Fields(arguments)...); stderr != "" || strings.Contains(stdout, `"sharing_unknown"`) {
+			test.Errorf("`ur %s` knows about every device that it shows:\n%s\nstderr: %s", arguments, stdout, stderr)
+		}
+	}
+}
+
 // unknownInJSON returns the devices of which a command's JSON says that it isn't
 // known how their sharing goes, with what the command prints beside it.
 func (fixture *fixture) unknownInJSON(arguments ...string) (names, stderr string) {
