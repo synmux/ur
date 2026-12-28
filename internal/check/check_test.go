@@ -226,6 +226,7 @@ func TestWebsites(test *testing.T) {
 
 func TestReports(test *testing.T) {
 	broken := errors.New("broken")
+	bad := check.Try{Answer: 1, StatusCode: http.StatusNotFound}
 	good := func(answer time.Duration) check.Try { return check.Try{Answer: answer, StatusCode: http.StatusOK} }
 	for name, wanted := range map[string]struct {
 		report  check.Report
@@ -236,7 +237,8 @@ func TestReports(test *testing.T) {
 		"nobody was there":          {check.Report{Obstacle: broken}, check.Unchecked, broken, 0},
 		"nobody was there any more": {check.Report{Obstacle: broken, Tries: []check.Try{{Problem: check.ErrNoAnswer}}}, check.Unchecked, broken, 0},
 		"the last problem counts":   {check.Report{Tries: []check.Try{{Problem: check.ErrNoAnswer}, {Problem: broken}}}, check.Unreachable, broken, 0},
-		"only the first one worked": {check.Report{Tries: []check.Try{good(9), {Problem: broken}, {Problem: broken}}}, check.Works, nil, 9},
+		"only the first one worked": {check.Report{Tries: []check.Try{good(9), {Problem: broken}, {Problem: broken}}}, check.Unsteady, nil, 9},
+		"two wrong and two lost":    {check.Report{Tries: []check.Try{bad, {Problem: broken}, bad, {Problem: broken}}}, check.WrongAnswer, nil, 1},
 		"connected each time":       {check.Report{Tries: []check.Try{{Connect: 3, Problem: broken}, {Connect: 5, Problem: broken}}}, check.Unreachable, broken, 0},
 		"two in the middle":         {check.Report{Tries: []check.Try{good(9), good(4), {Problem: broken}, good(2)}}, check.Works, nil, 3},
 	} {
@@ -248,6 +250,11 @@ func TestReports(test *testing.T) {
 	silent := check.Report{Tries: []check.Try{{Problem: broken}, {Connect: 3, Problem: broken}, {Connect: 5, Problem: broken}}}
 	if typical := silent.Typical(); typical.Connect != 4 || !errors.Is(typical.Problem, broken) {
 		test.Errorf("the typical try without an answer is %+v", typical)
+	}
+	// The first connection takes longer then, too.
+	silent = check.Report{Tries: []check.Try{{Connect: 30, Problem: broken}, {Connect: 5, Problem: broken}}}
+	if typical := silent.Typical(); typical.Connect != 5 {
+		test.Errorf("connecting usually took %d", typical.Connect)
 	}
 }
 
@@ -263,9 +270,10 @@ func TestRunPings(test *testing.T) {
 	}{
 		"answers":      {"site.example", exittest.Pings{}, check.Works, 0, ""},
 		"loses one":    {"site.example", exittest.Pings{Lost: []uint16{2}}, check.Works, 1, ""},
+		"loses two":    {"site.example", exittest.Pings{Lost: []uint16{0, 2}}, check.Unsteady, 2, ""},
 		"is silent":    {"site.example", exittest.Pings{Silent: []netip.Addr{reached}}, check.Unreachable, 4, "no answer within 3 seconds"},
 		"has no way":   {"site.example", exittest.Pings{PeopleWithout: 1000}, check.Unchecked, 0, "nobody there carries pings at the moment"},
-		"has no name":  {"nobody.example", exittest.Pings{}, check.Unreachable, 1, "there's no website at \"nobody.example\". Check the address"},
+		"has no name":  {"nobody.example", exittest.Pings{}, check.Unreachable, 1, "there's nothing called \"nobody.example\" on the Internet. Check the address"},
 		"is a machine": {"93.184.215.14", exittest.Pings{}, check.Works, 0, ""},
 	} {
 		network := websitetest.New(test)

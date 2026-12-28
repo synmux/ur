@@ -10,9 +10,11 @@ type Outcome string
 
 // The outcomes of a check.
 const (
-	// Works means that every answer was a good one. A try without an answer doesn't
-	// change that, because it can be the fault of the person who carried it.
+	// Works means that every answer was a good one. A single try without an answer
+	// doesn't change that, because it can be the fault of the person who carried it.
 	Works Outcome = "ok"
+	// Unsteady means that there were good answers, but too many tries without one.
+	Unsteady Outcome = "unsteady"
 	// WrongAnswer means that a website answered at least once with a status that isn't
 	// one for success.
 	WrongAnswer Outcome = "http_error"
@@ -39,6 +41,8 @@ func (report Report) Outcome() Outcome {
 		return Unreachable
 	case report.WrongAnswers() > 0:
 		return WrongAnswer
+	case report.Failures() >= enoughFailures:
+		return Unsteady
 	}
 	return Works
 }
@@ -59,16 +63,16 @@ func (report Report) Problem() error {
 // ones instead of its own.
 func (report Report) Typical() Try {
 	answered := report.answered()
-	if len(answered) == 0 {
-		return Try{Connect: median(report.Tries, func(try Try) time.Duration { return try.Connect }), Problem: report.Problem()}
+	shown, isTimed := Try{Problem: report.Problem()}, Try.hasConnected
+	if len(answered) > 0 {
+		shown, isTimed = answered[0], Try.hasAnswer
+		if wrong := slices.IndexFunc(answered, Try.isWrong); wrong >= 0 {
+			shown = answered[wrong]
+		}
 	}
-	shown := answered[0]
-	if wrong := slices.IndexFunc(answered, Try.isWrong); wrong >= 0 {
-		shown = answered[wrong]
-	}
-	timed := answered
-	if len(answered) > 1 && report.Tries[0].Problem == nil {
-		timed = answered[1:] // the first one had to look up the name
+	timed := choose(report.Tries, isTimed)
+	if len(timed) > 1 && isTimed(report.Tries[0]) {
+		timed = timed[1:] // the first one had to look up the name
 	}
 	shown.Connect = median(timed, func(try Try) time.Duration { return try.Connect })
 	shown.Answer = median(timed, func(try Try) time.Duration { return try.Answer })
@@ -89,9 +93,11 @@ func (report Report) WrongAnswers() int {
 	return count
 }
 
-func (report Report) answered() []Try {
-	return slices.DeleteFunc(slices.Clone(report.Tries), func(try Try) bool { return try.Problem != nil })
-}
+func (report Report) answered() []Try { return choose(report.Tries, Try.hasAnswer) }
+
+func (try Try) hasAnswer() bool { return try.Problem == nil }
+
+func (try Try) hasConnected() bool { return try.Connect > 0 }
 
 // isWrong reports whether a website answered with something else than success. A
 // target that only connects has no status.
@@ -99,17 +105,20 @@ func (try Try) isWrong() bool {
 	return try.StatusCode != 0 && (try.StatusCode < 200 || try.StatusCode > 299)
 }
 
-// median returns the middle one of the times that were measured, or the mean of the
-// middle two.
-func median(tries []Try, choose func(Try) time.Duration) time.Duration {
+// choose returns the tries that fit.
+func choose(tries []Try, fits func(Try) bool) []Try {
+	return slices.DeleteFunc(slices.Clone(tries), func(try Try) bool { return !fits(try) })
+}
+
+// median returns the middle one of some times, or the mean of the middle two. It is zero
+// without any.
+func median(tries []Try, read func(Try) time.Duration) time.Duration {
+	if len(tries) == 0 {
+		return 0
+	}
 	times := make([]time.Duration, 0, len(tries))
 	for _, try := range tries {
-		if took := choose(try); took > 0 {
-			times = append(times, took)
-		}
-	}
-	if len(times) == 0 {
-		return 0
+		times = append(times, read(try))
 	}
 	slices.Sort(times)
 	middle := len(times) / 2

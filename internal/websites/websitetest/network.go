@@ -36,7 +36,7 @@ type Network struct {
 	sites       map[string]string
 	greetings   map[string]string
 	answers     map[string]func([]byte) []byte
-	refused     map[string]bool
+	refused     map[string]int // how many connections are made before
 	silent      map[string]bool
 	connections []Connection
 }
@@ -57,7 +57,7 @@ func New(test testing.TB) *Network {
 	test.Helper()
 	network := &Network{
 		test: test, sites: map[string]string{}, greetings: map[string]string{},
-		answers: map[string]func([]byte) []byte{}, refused: map[string]bool{}, silent: map[string]bool{},
+		answers: map[string]func([]byte) []byte{}, refused: map[string]int{}, silent: map[string]bool{},
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

@@ -86,7 +86,7 @@ func (app *App) checkCommand() *cobra.Command {
 			"More than one location at once needs a Pro plan. On the Free plan, ur checks one after the other. " +
 			"While it runs, `ur check` is one of the devices on your account.\n\n" +
 			"If the target doesn't work from every place, ur exits with 1. " +
-			"A single try without an answer doesn't count, because it can be the fault of the connection.",
+			"A single try without an answer doesn't count, because it can be the fault of the connection, but two do.",
 		Example: "ur check example.com\nur check example.com --locations germany,japan,brazil\n" +
 			"ur check --tcp example.com:5432 --locations 'berlin,\"atlanta, georgia\"'\nur check --ping example.com",
 		Args: func(_ *cobra.Command, arguments []string) error {
@@ -182,7 +182,11 @@ func (app *App) checkFrom(
 	if len(places) > 1 {
 		label += "s"
 	}
-	app.note("Checking %s, which usually takes 10 to 20 seconds. %s: %s.", target, label, strings.Join(names, "; "))
+	patience := "usually takes 10 to 30 seconds"
+	if target.Kind() == check.Ping { // because it may have to look for people who carry them
+		patience = "can take up to a minute"
+	}
+	app.note("Checking %s, which %s. %s: %s.", target, patience, label, strings.Join(names, "; "))
 	link, err := keeper.connect(ctx, client, destinations)
 	if err != nil {
 		return nil, err
@@ -304,24 +308,25 @@ func describeCheck(target check.Target, result placeCheck) string {
 	case check.Unreachable:
 		return describeProblem(result.Problem())
 	}
-	typical := result.Typical()
-	var words string
-	switch target.Kind() {
-	case check.Web:
-		words = strings.TrimSpace(strconv.Itoa(typical.StatusCode) + " " + http.StatusText(typical.StatusCode))
-	case check.TCP:
-		words = "connected"
-	case check.Ping:
-		words = "answered"
+	typical, tries, failures := result.Typical(), len(result.Tries), result.Failures()
+	switch {
+	case target.Kind() == check.TCP && failures > 0:
+		return fmt.Sprintf("connected in only %d of %d tries", tries-failures, tries)
+	case target.Kind() == check.TCP:
+		return "connected"
+	case target.Kind() == check.Ping && failures > 0:
+		return fmt.Sprintf("answered only %d of %d pings", tries-failures, tries)
+	case target.Kind() == check.Ping:
+		return "answered"
 	}
-	tries := len(result.Tries)
-	if wrong := result.WrongAnswers(); wrong > 0 && wrong < tries-result.Failures() {
+	words := strings.TrimSpace(strconv.Itoa(typical.StatusCode) + " " + http.StatusText(typical.StatusCode))
+	if wrong := result.WrongAnswers(); wrong > 0 && wrong < tries-failures {
 		words += fmt.Sprintf(" in %d of %d tries", wrong, tries)
 	}
 	if typical.RedirectedTo != "" {
 		words += ", after a redirect to " + text.Truncate(text.Printable(typical.RedirectedTo), longestRedirect)
 	}
-	if failures := result.Failures(); failures > 0 {
+	if failures > 0 {
 		words += fmt.Sprintf(", but no answer in %d of %d tries", failures, tries)
 	}
 	return words
@@ -344,7 +349,7 @@ func summariseChecks(target check.Target, checked []placeCheck) error {
 		switch result.Outcome() {
 		case check.Unchecked:
 			unchecked++
-		case check.WrongAnswer, check.Unreachable:
+		case check.WrongAnswer, check.Unsteady, check.Unreachable:
 			failed++
 		case check.Works:
 		}

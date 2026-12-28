@@ -119,7 +119,7 @@ func TestUDPFailuresComeWithTheNextDatagram(test *testing.T) {
 	refused := socks5.Address{Host: "192.0.2.1", Port: 53}
 	sites.Refuse(refused.String())
 	for range 2 { // and after that, ur tries again
-		if err := waitForFailure(test, relay, missing); !strings.Contains(err.Error(), `there's no website at "missing.example"`) {
+		if err := waitForFailure(test, relay, missing); !strings.Contains(err.Error(), `there's nothing called "missing.example" on the Internet`) {
 			test.Errorf("error = %v", err)
 		}
 		if err := waitForFailure(test, relay, refused); !strings.Contains(err.Error(), "refused") {

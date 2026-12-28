@@ -15,8 +15,8 @@ import (
 const (
 	// Tries is how often Run tries a target that answers.
 	Tries = 4
-	// enoughFailures is how many tries can fail before Run gives up. A single one
-	// can be the fault of the person who carried it, so that alone says nothing.
+	// enoughFailures is how many tries have to fail before that counts, and Run gives up
+	// then. A single one can be the fault of the person who carried it.
 	enoughFailures = 2
 	// longestTry is how long a target gets to answer.
 	longestTry = 20 * time.Second

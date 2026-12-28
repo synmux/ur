@@ -224,11 +224,11 @@ func TestFailuresAreExplained(test *testing.T) {
 	}{
 		"no such website": {
 			address: "https://missing.example/",
-			want:    `there's no website at "missing.example". Check the address`,
+			want:    `there's nothing called "missing.example" on the Internet. Check the address`,
 		},
 		"no such website without encryption": {
 			address: "http://missing.example/",
-			want:    `there's no website at "missing.example". Check the address`,
+			want:    `there's nothing called "missing.example" on the Internet. Check the address`,
 		},
 		"refused": {
 			prepare: func(network *websitetest.Network) { network.Refuse("site.example:443") },

@@ -41,22 +41,22 @@ func TestCheckFromPlaces(test *testing.T) {
 		{
 			[]string{"site.example"}, []string{"Best available"},
 			"LOCATION  CONNECT  ANSWER  RESULT\nBest available (Iceland)  N ms  N ms  200 OK\n",
-			"Checking https://site.example, which usually takes 10 to 20 seconds. Location: Best available, usually your own country.\n",
+			"Checking https://site.example, which usually takes 10 to 30 seconds. Location: Best available, usually your own country.\n",
 		},
 		{
 			[]string{"site.example", "-l", "brazil,germany", "--locations", "de"}, []string{"Brazil", "Germany"},
 			"LOCATION  CONNECT  ANSWER  RESULT\nBrazil  N ms  N ms  200 OK\nGermany  N ms  N ms  200 OK\n",
-			"Checking https://site.example, which usually takes 10 to 20 seconds. Locations: Brazil; Germany.\n",
+			"Checking https://site.example, which usually takes 10 to 30 seconds. Locations: Brazil; Germany.\n",
 		},
 		{
 			[]string{"old.example/page?secret", "-l", "brazil"}, []string{"Brazil", "Brazil"},
 			"LOCATION  CONNECT  ANSWER  RESULT\nBrazil  N ms  N ms  200 OK, after a redirect to https://site.example/\n",
-			"Checking https://old.example/page?secret, which usually takes 10 to 20 seconds. Location: Brazil.\n",
+			"Checking https://old.example/page?secret, which usually takes 10 to 30 seconds. Location: Brazil.\n",
 		},
 		{
 			[]string{"--tcp", "site.example:443", "-l", "brazil"}, []string{"Brazil"},
 			"LOCATION  CONNECT  RESULT\nBrazil  N ms  connected\n",
-			"Checking site.example:443, which usually takes 10 to 20 seconds. Location: Brazil.\n",
+			"Checking site.example:443, which usually takes 10 to 30 seconds. Location: Brazil.\n",
 		},
 	} {
 		before := len(network.Connections())
@@ -88,7 +88,7 @@ func TestCheckOfWhatDoesNotWork(test *testing.T) {
 		"missing.example": {"N ms  N ms  404 Not Found", "the check of https://missing.example failed from 2 of 2 places."},
 		"odd.example":     {"N ms  N ms  599", "the check of https://odd.example failed from 2 of 2 places."},
 		"shut.example":    {"-  -  shut.example:443 refused the connection", "the check of https://shut.example failed from 2 of 2 places."},
-		"nobody.example":  {"-  -  there's no website at \"nobody.example\". Check the address", "the check of https://nobody.example failed from 2 of 2 places."},
+		"nobody.example":  {"-  -  there's nothing called \"nobody.example\" on the Internet. Check the address", "the check of https://nobody.example failed from 2 of 2 places."},
 	} {
 		stdout, stderr, exitCode := fixture.run("check", address, "-l", "germany,brazil")
 		wantTable := "LOCATION  CONNECT  ANSWER  RESULT\nGermany  " + want[0] + "\nBrazil  " + want[0] + "\n"
@@ -99,11 +99,26 @@ func TestCheckOfWhatDoesNotWork(test *testing.T) {
 	}
 }
 
+func TestCheckOfAPortThatIsUnsteady(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	network.RefuseAfter("site.example:443", 1)
+	stdout, stderr, exitCode := fixture.run("check", "--tcp", "site.example:443")
+	const want = "LOCATION  CONNECT  RESULT\nBest available (Iceland)  N ms  connected in only 1 of 3 tries\n"
+	if exitCode != 1 || withoutTimes(stdout) != want || !strings.HasSuffix(stderr, "Error: The check of site.example:443 failed.\n") {
+		test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
+	}
+	network.RefuseAfter("site.example:443", 1)
+	if stdout, _, _ = fixture.run("check", "--tcp", "site.example:443", "--json"); !strings.Contains(stdout, `"result": "unsteady"`) {
+		test.Errorf("stdout = %q", stdout)
+	}
+	fixture.expectDevices()
+}
+
 func TestCheckWithPings(test *testing.T) {
 	fixture, network := newFetchFixture(test)
 	network.AddUDPServer("site.example:443", func(datagram []byte) []byte { return datagram })
 	reached := netip.MustParseAddr(websitetest.NamedUDPServerIP)
-	const note = "Checking site.example, which usually takes 10 to 20 seconds. Locations: Brazil; Germany.\n"
+	const note = "Checking site.example, which can take up to a minute. Locations: Brazil; Germany.\n"
 	for _, wanted := range []struct {
 		rules    exittest.Pings
 		result   string
@@ -111,7 +126,8 @@ func TestCheckWithPings(test *testing.T) {
 		exitCode int
 	}{
 		{exittest.Pings{}, "N ms  answered", note, 0},
-		{exittest.Pings{Lost: []uint16{2}}, "N ms  answered, but no answer in 1 of 4 tries", note, 0},
+		{exittest.Pings{Lost: []uint16{2}}, "N ms  answered only 3 of 4 pings", note, 0},
+		{exittest.Pings{Lost: []uint16{1, 2}}, "N ms  answered only 2 of 4 pings", note + "Error: The check of site.example failed from 2 of 2 places.\n", 1},
 		{exittest.Pings{Silent: []netip.Addr{reached}}, "-  no answer within 3 seconds", note + "Error: The check of site.example failed from 2 of 2 places.\n", 1},
 		{
 			exittest.Pings{PeopleWithout: 1000}, "-  not checked: nobody there carries pings at the moment",
@@ -224,8 +240,8 @@ func TestCheckOnTheFreePlan(test *testing.T) {
 	stdout, stderr := fixture.mustRun("check", "site.example", "--locations", "germany,brazil")
 	const wantTable = "LOCATION  CONNECT  ANSWER  RESULT\nGermany  N ms  N ms  200 OK\nBrazil  N ms  N ms  200 OK\n"
 	const wantNotes = "The Free plan is for 2 devices at a time, so ur checks one place after the other.\n" +
-		"Checking https://site.example, which usually takes 10 to 20 seconds. Location: Germany.\n" +
-		"Checking https://site.example, which usually takes 10 to 20 seconds. Location: Brazil.\n"
+		"Checking https://site.example, which usually takes 10 to 30 seconds. Location: Germany.\n" +
+		"Checking https://site.example, which usually takes 10 to 30 seconds. Location: Brazil.\n"
 	if withoutTimes(stdout) != wantTable || stderr != wantNotes {
 		test.Errorf("stdout = %q, stderr = %q", stdout, stderr)
 	}
@@ -277,7 +293,7 @@ func TestCancelledCheck(test *testing.T) {
 			return open(ctx, apiURL, version)
 		}
 		exitCode := fixture.app.Run(ctx, []string{"check", "site.example", "-l", "germany,brazil"})
-		want := "Checking https://site.example, which usually takes 10 to 20 seconds. Locations: Germany; Brazil.\nCancelled.\n"
+		want := "Checking https://site.example, which usually takes 10 to 30 seconds. Locations: Germany; Brazil.\nCancelled.\n"
 		if stderr := fixture.stderr.String(); exitCode != 130 || stderr != want || fixture.stdout.Len() != 0 {
 			test.Errorf("%s: exit %d, stdout = %q, stderr = %q, want %q", name, exitCode, fixture.stdout.String(), stderr, want)
 		}

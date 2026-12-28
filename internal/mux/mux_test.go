@@ -346,7 +346,7 @@ func TestFailuresReachTheProgramAndTheMonitor(test *testing.T) {
 		test.Errorf("BIND = %d", reply)
 	}
 	fixture.expectFailures(
-		`Germany: there's no website at "missing.example". Check the address (2)`,
+		`Germany: there's nothing called "missing.example" on the Internet. Check the address (2)`,
 		"Germany: refused.example:443 refused the connection (1)",
 		`: "127.0.0.1" is on this computer or your own network, which URnetwork can't reach (1)`,
 		": ur doesn't connect to port 25, because URnetwork suspends accounts that send mail through it (1)",
@@ -365,7 +365,7 @@ func TestFailuresOverHTTP(test *testing.T) {
 		statusCode int
 		message    string
 	}{
-		"http://missing.example/":   {http.StatusBadGateway, `ur: there's no website at "missing.example". Check the address.`},
+		"http://missing.example/":   {http.StatusBadGateway, `ur: there's nothing called "missing.example" on the Internet. Check the address.`},
 		"http://localhost/":         {http.StatusForbidden, `ur: "localhost" is on this computer or your own network, which URnetwork can't reach.`},
 		"http://mail.example:25/":   {http.StatusForbidden, "ur: ur doesn't connect to port 25"},
 		"http://silent.example/":    {http.StatusBadGateway, "ur: silent.example gave no proper answer."},
@@ -987,7 +987,7 @@ func TestTheSameFailureIsCounted(test *testing.T) {
 			test.Errorf("reply = %d", reply)
 		}
 	}
-	fixture.expectFailures(`Germany: there's no website at "missing.example". Check the address (3)`)
+	fixture.expectFailures(`Germany: there's nothing called "missing.example" on the Internet. Check the address (3)`)
 }
 
 func TestListenSkipsTakenPorts(test *testing.T) {

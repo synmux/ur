@@ -65,7 +65,7 @@ func NewError(failure Failure, message string, cause error) *Error {
 
 // NoWebsite is the failure of a name that nobody has.
 func NoWebsite(host string, cause error) *Error {
-	return NewError(Unreachable, fmt.Sprintf("there's no website at %q. Check the address", host), cause)
+	return NewError(Unreachable, fmt.Sprintf("there's nothing called %q on the Internet. Check the address", host), cause)
 }
 
 // RefusedBy is the failure of a website that has nothing at a port.
