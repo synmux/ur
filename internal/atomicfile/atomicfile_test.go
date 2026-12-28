@@ -265,7 +265,9 @@ func TestRemoveAbandoned(test *testing.T) {
 	}
 	// What Create itself makes has to go, whatever it calls that.
 	for range 20 {
-		writeNew(test, filepath.Join(folder, "page.html"), "abandoned")
+		if err := writeNew(test, filepath.Join(folder, "page.html"), "abandoned").Abandon(); err != nil {
+			test.Fatal(err)
+		}
 	}
 	entries, err := os.ReadDir(folder)
 	if err != nil || len(entries) != 20 {
