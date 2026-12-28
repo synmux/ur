@@ -49,9 +49,20 @@ func isLocal(address netip.Addr) bool {
 	if translatedPrefix.Contains(address) {
 		return true
 	}
-	err := connect.ProviderDialControl("tcp", netip.AddrPortFrom(address, anyPort).String(), nil)
+	return meansLocal(connect.ProviderDialControl("tcp", netip.AddrPortFrom(address, anyPort).String(), nil))
+}
+
+// meansLocal reports whether what URnetwork's rule says about an address makes it a
+// local one. An answer that ur doesn't know, such as from a later version, does.
+func meansLocal(answer error) bool {
 	var refused *connect.ProviderDialRefusedError
-	return errors.As(err, &refused) && refused.Reason == connect.SecurityPolicyReasonNotPublic
+	if errors.As(answer, &refused) {
+		switch refused.Reason {
+		case connect.SecurityPolicyReasonProviderLocal, connect.SecurityPolicyReasonProviderLocalUnknown:
+			return false // it is this computer's own, or that couldn't be found out
+		}
+	}
+	return answer != nil
 }
 
 // LocalHostError is an address on this computer or on a local network, which
