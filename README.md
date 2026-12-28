@@ -51,6 +51,7 @@ A code works once and lasts 5 minutes. After that, `ur` renews your sign-in by i
 | Command                   | What it does                                                                                                                                    |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ur account`              | Shows your plan, [data used and data left](#plan-and-data)                                                                                      |
+| `ur earnings`             | Shows what you [earned by sharing your connection](#earnings), week by week, and how your devices are doing                                     |
 | `ur fetch <address>`      | [Fetches a web page](#fetch-a-page) from the best available place, or from `--location`. `--out` saves it to a file                             |
 | `ur locations [search]`   | Lists countries, or searches for a country, region or city                                                                                      |
 | `ur mux`                  | [Runs a proxy on this computer](#take-turns-between-places) that sends each connection through another of its `--locations`                     |
@@ -172,9 +173,39 @@ Reserved   256.00 GiB for open connections
 - URnetwork reserves some data for each open connection. What a connection doesn't use comes back when it closes. The line is left out when nothing is reserved.
 - With `--json`, the amounts are in bytes.
 
+### Earnings
+
+If you share your connection with URnetwork, this shows what that has earned:
+
+```console
+$ ur earnings
+Ready to claim  3.0000 SN25α
+Confirming      1.2345 SN25α
+Claimed before  2.0000 SN25α
+
+SETTLEMENT   DATA SHARED  EARNED
+8 Jan 2027   3.00 GiB     still counting, up to 19:00:00
+1 Jan 2027   80.00 GiB    not settled yet
+25 Dec 2026  75.00 GiB    1.2345 SN25α
+
+DEVICE  STATUS                SHARED (24 H)  CONNECTED (24 H)  OFFERED (1 H)
+Attic   sharing               2.50 GiB       24.0 h            42 times
+Shed    limited by URnetwork  256.00 MiB     12.5 h            1 time
+```
+
+- URnetwork pays in SN25α, a token on Bittensor. `ur` can't say what it is worth, because URnetwork doesn't.
+- Earnings are settled once a week, on a Friday, for the data of the week that ended on the Sunday before. Nobody can say earlier what the data of this week will earn, because it depends on what everybody else shared.
+- You collect what is ready to claim in URnetwork's own app. What is confirming can be claimed later. These amounts are those of the wallets that are connected now. They include what other accounts earned with the same wallet, and leave out a wallet that you used before, so they don't have to match the weeks.
+- The data of this week is about three hours behind, and that of each device one or two hours.
+- Devices with the same name have the start of their ID after it.
+- Offered is how often URnetwork suggested the device to somebody who was looking for a connection. Not everybody who gets the suggestion uses it.
+- A device that has both IPv4 and IPv6 has two connections to URnetwork, which counts the time of both. So for such a device, the connected time is the most that it can have been, up to 24 hours.
+- A device that is limited by URnetwork didn't pass one of its checks. It never says which one. If the device is still offered to people, the usual reason is that URnetwork doesn't recognise its internet address, or one of them, as a home connection. It can still share and earn, but URnetwork prefers other devices for people who ask for the best connections.
+- `--weeks` shows more than the last 8 settled weeks, up to 104. The list has your 20 busiest devices, and `--json` has them all. In the JSON, amounts of data are in bytes, and earnings are SN25α as text, so that no program rounds them.
+
 ### Scripts
 
-- `--json` works on `account`, `locations`, `proxy create`, `proxy list` and `proxy url`.
+- `--json` works on `account`, `earnings`, `locations`, `proxy create`, `proxy list` and `proxy url`.
 - Results go to standard output. Everything else goes to standard error.
 - Send an auth code or API key to `ur login` on standard input, or set `UR_TOKEN` to an API key to skip signing in.
 - The exit code is 0 for success, 1 for a failure and 130 if you cancel.

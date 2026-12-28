@@ -8,7 +8,7 @@
 2. Account stats: plan, data used and data left. **Done.**
 3. `ur fetch`: get a page through a proxy that `ur` keeps for the purpose. **Done.**
 4. `ur mux`: a SOCKS or HTTP proxy on localhost that takes turns between places, with a live display. **Done.** It also does what `ur socks` was planned for.
-5. Provider earnings. Secondary.
+5. `ur earnings`: what sharing a connection earned, and how the devices that share it are doing. It prints once. **Done.**
 
 WireGuard and OpenVPN are out of scope.
 
@@ -28,6 +28,7 @@ WireGuard and OpenVPN are out of scope.
 | `internal/tunnel`            | Connections through a hosted proxy, over HTTPS or SOCKS, and UDP over SOCKS. Refuses local addresses and port 25 |
 | `internal/tunnel/tunneltest` | A stand-in for both kinds of proxy and for websites, for tests only                                              |
 | `internal/socks5`            | Reads and writes the messages of SOCKS 5                                                                         |
+| `internal/earnings`          | Joins what the API says about weeks, wallets and devices that share a connection                                 |
 | `internal/fetch`             | Gets pages through a tunnel                                                                                      |
 | `internal/mux`               | The proxy on localhost: whose turn it is, live connections and failures                                          |
 | `internal/text`              | Comparing names, and cleaning untrusted text for the terminal                                                    |
@@ -58,7 +59,7 @@ trunk check
 
 The specification is at <https://ur.io/openapi.yml>. These points are easy to get wrong:
 
-- A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, except those about an idempotency key, which are JSON with `error` and `code` strings.
+- A refusal is an HTTP 200 with an `error` object, which `api.Client` checks for on every call. Other failures are plain text, with two exceptions: those about an idempotency key are JSON with `error` and `code` strings, and those of `/sn/ledger/account` are problem details (RFC 9457) with `title` and `detail`.
 - `/network/auth-client` creates a proxy. Send an `Idempotency-Key`, and the same one on every retry, or a lost answer leaves a second proxy behind. `/network/remove-client` takes no key, but removing a proxy again succeeds for about two days, so it is safe to retry.
 - `/network/proxies` doesn't return a proxy's location or exit class, except in `exit` for a proxy that has an exit of its own. `ur` stores `ur: <place>` or `ur residential: <place>` as the proxy's `principal` when it creates one. URnetwork gives that no meaning, never changes it, and shows it only inside the account. It allows 256 bytes there. `description` holds 256 characters, and more than that is a 500.
 - `device_spec` can't be empty, so `ur` always sends `ur`. Don't keep anything there, because URnetwork overwrites it with `resident proxy` when a proxy is first used.
@@ -81,6 +82,12 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - `ur fetch` finds its proxies by `ur fetch: <place>` or `ur fetch residential: <place>` as the `principal`. `ur mux` uses `ur mux: <place>`, and `ur mux 2: <place>` when another one is already running on the same computer. A lock in the settings folder, `mux-<number>.lock`, says which numbers are taken.
 - `plan_label` is the plan's name for people: `Free`, `Pro` or `Pro (Founder)`. The `plan` fields say `supporter` for both kinds of Pro. The account's proxy limit isn't in the answer.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
+- Providers earn SN25α, not dollars. URnetwork stopped paying USDC in November 2026, so every `payout` field in dollars and `unpaid_bytes_provided` are always 0, and `/account/payout-wallet` refuses. No route has a price for SN25α. Amounts are in rao, a billionth of one, as strings of digits.
+- An epoch lasts about 7 days and ends on a Friday evening (UTC). Data is counted in blocks from Sunday 00:00 UTC, and a block belongs to the epoch in which it ends. So from Sunday to Friday, `/account/epochs` has two weeks that aren't settled: `current_epoch`, which hardly grows any more, and `current_block`, which belongs to the next epoch. From Friday to Sunday, `current_block` is part of `current_epoch`. An epoch that has ended but isn't settled is in neither list, and `internal/earnings` adds it. The first epochs have no `amount_rao`.
+- What can be claimed is `cumulative` less `claimed` in `/sn/ledger/account`, which is about a wallet, not an account. `/sn/wallet` lists the wallets that are connected now, often the same one several times, and only those with a `consent_scope` are paid, until their `through_epoch`. One that has run out stays in the list. An epoch's `amount_rao` is what the account earned with any wallet, so the epochs can add up to more than the wallets have received. Wallet addresses are private, so `ur` never prints them.
+- `/stats/providers` takes several seconds and can be up to 6 hours old when URnetwork is busy (`created_time`). Its data is in GiB, for whole hours up to one or two hours ago. `/network/provider-status` looks at 32 devices at most. Its `reason_code` `withheld` covers three checks, and nothing says which one failed. According to the server's source (December 2026), a risky address (a VPN, or one registered in another country) and a quarantined certificate stop a device from being offered at all. An address that isn't recognised as a home connection only keeps it out of the quality list and out of residential-only proxies. That one is very common, so don't call the device blocked.
+- A device that shares keeps one connection for IPv4 and one for IPv6, if it has both. Its `uptime_last_24h` is the sum over its connections, so it can be 48 hours, and `api.SharingDays` stops at 24. One connection from an address that fails a check is enough for `withheld`.
+- There is no live stream of statistics, and byte counts in real time exist only inside the program that shares the connection. For the last 24 hours, `/stats/providers-overview-last-n` gives new figures about once a minute. For 3, 7 and 30 days it answered with a 503 or not at all on 2026-12-27, and so did `/stats/providers-overview-last-90`. That is why `ur earnings` has no chart and no live view.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 
 `UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine.

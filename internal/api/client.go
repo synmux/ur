@@ -249,14 +249,17 @@ func newStatusError(response *http.Response, body []byte) *StatusError {
 	}
 	message := string(body)
 	// Failures are plain text, except those about an idempotency key, which are
-	// an IdempotencyRefusal.
+	// an IdempotencyRefusal, and those of the ledger, which are problem details
+	// (RFC 9457).
 	var refusal struct {
 		Code    string `json:"code"`
 		Message string `json:"error"`
+		Title   string `json:"title"`
+		Detail  string `json:"detail"`
 	}
-	if json.Unmarshal(body, &refusal) == nil && refusal.Message != "" {
+	if json.Unmarshal(body, &refusal) == nil {
 		statusError.Code = refusal.Code
-		message = refusal.Message
+		message = cmp.Or(refusal.Message, refusal.Detail, refusal.Title, message)
 	}
 	statusError.Message = tidyMessage(message)
 	return statusError

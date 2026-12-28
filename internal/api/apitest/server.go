@@ -30,6 +30,13 @@ const (
 	PathListProxies = "/network/proxies"
 	PathRemoveProxy = "/network/remove-client"
 	PathBalance     = "/subscription/balance"
+
+	PathEpochs          = "/account/epochs"
+	PathWallets         = "/sn/wallet"
+	PathLedger          = "/sn/ledger/account"
+	PathDevices         = "/network/clients"
+	PathSharingDays     = "/stats/providers"
+	PathSharingStatuses = "/network/provider-status"
 )
 
 const (
@@ -83,6 +90,7 @@ type Server struct {
 	requests  []Request
 	noSOCKS   bool
 	balance   map[string]any
+	fixed     map[string]string
 }
 
 // NewServer starts a stand-in that has a few real places and no proxies. It
@@ -101,6 +109,7 @@ func NewServer(test testing.TB) *Server {
 		faults:    map[string][]Fault{},
 		before:    map[string]func(){},
 		after:     map[string]func(){},
+		fixed:     map[string]string{},
 	}
 	listener := httptest.NewServer(http.HandlerFunc(server.serve))
 	test.Cleanup(listener.Close)
@@ -169,6 +178,14 @@ func (server *Server) SetBalance(plan string, total, left, reserved int64) {
 		"pending_payout_usd_nano_cents": 0,
 		"onboarding_offer":              nil,
 	}
+}
+
+// SetAnswer makes every GET request to a path answer with this JSON. The path can
+// have a query, and then only requests with the same query get the answer.
+func (server *Server) SetAnswer(path, body string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.fixed[path] = body
 }
 
 // Refuse makes every request to a path answer with a refusal message.
@@ -353,7 +370,15 @@ func (server *Server) route(response http.ResponseWriter, request *http.Request,
 	case "POST " + PathRemoveProxy:
 		server.removeProxy(response, body)
 	default:
-		http.NotFound(response, request)
+		body, found := server.fixed[request.URL.RequestURI()]
+		if !found {
+			body, found = server.fixed[path]
+		}
+		if !found || request.Method != http.MethodGet {
+			http.NotFound(response, request)
+			return
+		}
+		answer(response, json.RawMessage(body))
 	}
 }
 
