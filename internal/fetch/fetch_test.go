@@ -1,6 +1,7 @@
 package fetch_test
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -154,6 +156,194 @@ func TestRedirects(test *testing.T) {
 	for _, made := range network.Connections() {
 		if !strings.HasSuffix(made.Address, ".example:443") && made.Address != "final.example:80" {
 			test.Errorf("ur connected to %s", made.Address)
+		}
+	}
+}
+
+// open fetches an address without reading the page.
+func open(test *testing.T, client *fetch.Client, address string) *fetch.Page {
+	test.Helper()
+	parsedAddress, err := fetch.ParseAddress(address)
+	if err != nil {
+		test.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(test.Context(), 10*time.Second)
+	test.Cleanup(cancel)
+	page, err := client.Get(ctx, parsedAddress)
+	if err != nil {
+		test.Fatalf("%s: %v", address, err)
+	}
+	test.Cleanup(func() { _ = page.Body.Close() })
+	return page
+}
+
+// redirectTo sends everybody to the address after "?to=", and says what it knows about them
+// when there is none.
+func redirectTo(describe func(*http.Request) string) http.HandlerFunc {
+	return func(response http.ResponseWriter, request *http.Request) {
+		if target := request.URL.Query().Get("to"); target != "" {
+			http.Redirect(response, request, target, http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(response, describe(request))
+	}
+}
+
+func TestCookies(test *testing.T) {
+	network := websitetest.New(test)
+	describe := func(request *http.Request) string { return "cookies: " + request.Header.Get("Cookie") }
+	network.AddSite("one.co.uk", func(response http.ResponseWriter, request *http.Request) {
+		if _, err := request.Cookie("visited"); request.URL.Path == "/start" && err != nil {
+			http.SetCookie(response, &http.Cookie{Name: "visited", Value: "yes", Path: "/"})
+			http.SetCookie(response, &http.Cookie{Name: "everywhere", Value: "yes", Path: "/", Domain: "co.uk"})
+			http.Redirect(response, request, request.URL.String(), http.StatusFound)
+			return
+		}
+		redirectTo(describe)(response, request)
+	})
+	network.AddSite("two.co.uk", redirectTo(describe))
+	client := newClient(network)
+	for _, wanted := range []struct{ address, want string }{
+		{"https://one.co.uk/start", "cookies: visited=yes"}, // which it only shows to those who send the cookie back
+		{"https://one.co.uk/start?to=https://two.co.uk/", "cookies: "},
+		{"https://one.co.uk/", "cookies: visited=yes"},
+	} {
+		if contents, _, err := get(test.Context(), client, wanted.address); err != nil || contents != wanted.want {
+			test.Errorf("%s gave %q, %v, want %q", wanted.address, contents, err, wanted.want)
+		}
+	}
+	if contents, _, err := get(test.Context(), newClient(network), "https://one.co.uk/"); err != nil || contents != "cookies: " {
+		test.Errorf("another client sent %q, %v", contents, err)
+	}
+}
+
+func TestLostEncryption(test *testing.T) {
+	network := websitetest.New(test)
+	describe := func(*http.Request) string { return "arrived" }
+	network.AddSite("one.example", redirectTo(describe))
+	network.AddSite("two.example", redirectTo(describe))
+	for address, want := range map[string]bool{
+		"https://one.example/":                                false,
+		"http://one.example/":                                 false, // there was nothing to lose
+		"https://one.example/?to=https://two.example/":        false,
+		"http://one.example/?to=https://two.example/":         false,
+		"https://one.example/?to=http://two.example/":         true,
+		"https://one.example/?to=http://one.example/?to=/end": true,
+		"https://one.example/?to=" + url.QueryEscape("http://two.example/?to=https://one.example/end"): true,
+	} {
+		if page := open(test, newClient(network), address); page.LostEncryption != want {
+			test.Errorf("%s ended at %s, and lost its encryption: %t, want %t", address, page.Address, page.LostEncryption, want)
+		}
+	}
+}
+
+func TestPasswordsStayAtTheirWebsite(test *testing.T) {
+	network := websitetest.New(test)
+	handle := redirectTo(func(request *http.Request) string {
+		name, password, _ := request.BasicAuth()
+		return name + ":" + password
+	})
+	for _, host := range []string{"site.example", "SITE.example", "sub.site.example", "other.example", "xn--mnchen-3ya.example"} {
+		network.AddSite(host, handle)
+	}
+	network.AddServer("site.example:8080", "", func(connection net.Conn) {
+		request, err := http.ReadRequest(bufio.NewReader(connection))
+		if err != nil {
+			return
+		}
+		answer := httptest.NewRecorder()
+		handle(answer, request)
+		_ = answer.Result().Write(connection)
+	})
+	const kept, dropped = "somebody:secret", ":"
+	for target, want := range map[string]string{
+		"/end":                                               kept,
+		"https://site.example/end":                           kept,
+		"https://site.example:443/end":                       kept,
+		"https://SITE.example/end":                           kept,
+		"//site.example/end":                                 kept,
+		"http://site.example/end":                            dropped,
+		"http://site.example:8080/end":                       dropped,
+		"https://sub.site.example/":                          dropped,
+		"https://other.example/":                             dropped,
+		"https://site.example@other.example/":                "site.example:",
+		"https://else:entirely@site.example/":                "else:entirely",
+		"https://other.example/?to=https://site.example/end": kept, // as curl does
+	} {
+		address := "https://somebody:secret@site.example/?to=" + url.QueryEscape(target)
+		if contents, _, err := get(test.Context(), newClient(network), address); err != nil || contents != want {
+			test.Errorf("after a redirect to %s, the website got %q, %v, want %q", target, contents, err, want)
+		}
+	}
+	for address, want := range map[string]string{
+		"http://somebody:secret@site.example/?to=http://site.example/end":                kept,
+		"http://somebody:secret@site.example/?to=http://site.example:8080/end":           dropped,
+		"https://somebody:secret@münchen.example/?to=https://xn--mnchen-3ya.example/":    kept, // which is the same name
+		"https://somebody:secret@xn--mnchen-3ya.example/?to=https://münchen.example/end": kept,
+	} {
+		if contents, _, err := get(test.Context(), newClient(network), address); err != nil || contents != want {
+			test.Errorf("%s gave %q, %v, want %q", address, contents, err, want)
+		}
+	}
+}
+
+// A name in another script is only shown the way that a person typed it. One that a website
+// sends can look like the name of another website.
+func TestNamesInOtherScripts(test *testing.T) {
+	network := websitetest.New(test)
+	handle := redirectTo(func(*http.Request) string { return "arrived" })
+	for _, host := range []string{"xn--mnchen-3ya.example", "xn--exmple-4nf.example", "site.example"} {
+		network.AddSite(host, handle)
+	}
+	for typed, want := range map[string]struct{ host, address string }{
+		"münchen.example":                                {"münchen.example", "https://münchen.example"},
+		"http://MÜNCHEN.example/ä?ö":                     {"MÜNCHEN.example", "http://MÜNCHEN.example/%C3%A4?ö"},
+		"https://m%C3%BCnchen:secret@münchen.example/":   {"münchen.example", "https://m%C3%BCnchen:xxxxx@münchen.example/"},
+		"xn--mnchen-3ya.example":                         {"xn--mnchen-3ya.example", "https://xn--mnchen-3ya.example"},
+		"https://m%C3%BCnchen.example/?münchen.example":  {"xn--mnchen-3ya.example", "https://xn--mnchen-3ya.example/?münchen.example"},
+		"https://m%C3%BCnchen.example/":                  {"xn--mnchen-3ya.example", "https://xn--mnchen-3ya.example/"},
+		"münchen.example/?to=/end":                       {"münchen.example", "https://münchen.example/end"},
+		"münchen.example/?to=https://site.example/":      {"site.example", "https://site.example/"},
+		"site.example/?to=https://MÜNCHEN.example/":      {"xn--mnchen-3ya.example", "https://xn--mnchen-3ya.example/"},
+		"site.example/?to=https://münchen.example/":      {"xn--mnchen-3ya.example", "https://xn--mnchen-3ya.example/"},
+		"site.example/?to=https://ex\u0430mple.example/": {"xn--exmple-4nf.example", "https://xn--exmple-4nf.example/"},
+	} {
+		before := len(network.Connections())
+		if page := open(test, newClient(network), typed); page.Host != want.host || page.Address != want.address {
+			test.Errorf("%s is %s at %s, want %+v", typed, page.Address, page.Host, want)
+		}
+		if made := len(network.Connections()) - before; made > 2 { // one for each website
+			test.Errorf("%s took %d connections", typed, made)
+		}
+	}
+	network.AddUnencryptedSite("xn--exmple-4nf.example", handle)
+	for typed, want := range map[string]string{
+		"https://ex\u0430mple.example/":                  "the website at ex\u0430mple.example doesn't encrypt",
+		"site.example/?to=https://ex\u0430mple.example/": "the website at xn--exmple-4nf.example doesn't encrypt",
+	} {
+		address, err := fetch.ParseAddress(typed)
+		if err != nil {
+			test.Fatal(err)
+		}
+		if _, err := newClient(network).Get(test.Context(), address); err == nil || !strings.HasPrefix(err.Error(), want) {
+			test.Errorf("%s = %v, want %q", typed, err, want)
+		}
+	}
+}
+
+func TestReadable(test *testing.T) {
+	for typed, want := range map[string]string{
+		"https://münchen.example:8080/a b":  "https://münchen.example:8080/a%20b",
+		"https://somebody@site.example":     "https://somebody@site.example",
+		"https://a\u202eb.example/":         "https://a%E2%80%AEb.example/", // which would turn the rest of the line round
+		"https://[2606:4700:4700::1111]:80": "https://[2606:4700:4700::1111]:80",
+	} {
+		address, err := url.Parse(typed)
+		if err != nil {
+			test.Fatal(err)
+		}
+		if got := fetch.Readable(address); got != want {
+			test.Errorf("Readable(%q) = %q, want %q", typed, got, want)
 		}
 	}
 }
@@ -313,6 +503,26 @@ func TestFailuresAreExplained(test *testing.T) {
 	}
 }
 
+// A character that ends the name of the website too early makes the start of the password a
+// port, or its end a website.
+func TestPasswordsAreInNoError(test *testing.T) {
+	const want = "that isn't a web address. If there is a password in it, write % as %25, # as %23, / as %2F and ? as %3F there"
+	for _, password := range []string{"hunter2#", "hunter2/", "hunter2?x", "99999#", "25/", "0?", "1234#", "1234/", "hun@ter2#", "hun@ter2/more", "100%", "hun%zzter2", "hunter 2", "hunter2\\"} {
+		typed := "https://user:" + password + "@site.example/"
+		if _, err := fetch.ParseAddress(typed); err == nil || err.Error() != want {
+			test.Errorf("ParseAddress(%q) = %v, want %q", typed, err, want)
+		}
+	}
+	const right = "https://user:%25%23%2F%3F@site.example/"
+	address, err := fetch.ParseAddress(right)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if password, _ := address.User.Password(); password != "%#/?" || address.Host != "site.example" {
+		test.Errorf("%s has the password %q for %s", right, password, address.Host)
+	}
+}
+
 // startingDialer says when it begins to connect.
 type startingDialer struct {
 	websites.Dialer
@@ -371,31 +581,55 @@ func TestParseAddress(test *testing.T) {
 		"https://example.com/?to=http://localhost/": "https://example.com/?to=http://localhost/",
 		"example.com/?to=https://example.org/":      "https://example.com/?to=https://example.org/",
 		"example.com:8080/https://example.org/":     "https://example.com:8080/https://example.org/",
+		"example.com:":                              "https://example.com",
+		"example.com:/page":                         "https://example.com/page",
+		"https://example.com:/":                     "https://example.com/",
+		"https://example.com/@somebody":             "https://example.com/@somebody",
 	} {
 		address, err := fetch.ParseAddress(typed)
 		if err != nil || address.String() != want {
 			test.Errorf("ParseAddress(%q) = %v, %v, want %s", typed, address, err, want)
 		}
 	}
+	const hidden = "that isn't a web address. If there is a password in it, write % as %25, # as %23, / as %2F and ? as %3F there"
 	for typed, want := range map[string]string{
-		"":                             "the address is empty",
-		"https://":                     "the address has no website in it",
-		"https:///page":                "the address has no website in it",
-		"://example.com":               "the address has no website in it",
-		"ftp://example.com/":           "ur can't fetch ftp: addresses",
-		"file:///etc/passwd":           "ur can't fetch file: addresses",
-		"mailto:someone@example.com":   "ur can't fetch mailto: addresses",
-		"javascript:alert(1)":          "ur can't fetch javascript: addresses",
-		"file:/etc/passwd":             "ur can't fetch file: addresses",
-		"mailto:123@example.com":       "ur can't fetch mailto: addresses",
-		"https://user:secret@exa mple": "that isn't a web address: ",
-		"example.com:99999":            "99999 isn't a port",
-		"example.com:0":                "0 isn't a port",
-		"http://example.com:25/":       "ur doesn't connect to port 25",
+		"":                                "the address is empty",
+		"https://":                        "the address has no website in it",
+		"https:///page":                   "the address has no website in it",
+		"://example.com":                  "the address has no website in it",
+		"ftp://example.com/":              "ur can't fetch ftp: addresses",
+		"file:///etc/passwd":              "ur can't fetch file: addresses",
+		"mailto:someone@example.com":      "ur can't fetch mailto: addresses",
+		"javascript:alert(1)":             "ur can't fetch javascript: addresses",
+		"file:/etc/passwd":                "ur can't fetch file: addresses",
+		"mailto:123@example.com":          "ur can't fetch mailto: addresses",
+		"https://user:secret@exa mple":    hidden,
+		"example.com:abc":                 `that isn't a web address: invalid port ":abc" after host`,
+		"google":                          `"google" isn't a whole address. A website's name has a dot in it, such as google.com`,
+		"http://localhost:3000/@somebody": `"localhost" is on this computer`,
+		"https://google/@somebody":        `"google" isn't a whole address.`,
+		"example.com:99999":               "99999 isn't a port",
+		"example.com:0":                   "0 isn't a port",
+		"http://example.com:25/":          "ur doesn't connect to port 25",
 	} {
 		_, err := fetch.ParseAddress(typed)
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret") {
 			test.Errorf("ParseAddress(%q) = %v, want %q", typed, err, want)
+		}
+	}
+	const badStart = "the start of the address isn't right. Write https:// or http:// once, such as in https://example.com"
+	for _, typed := range []string{
+		"https:/example.com", "http:example.com", "https:\\\\example.com", "HTTP:/example.com", "https:", "https//example.com", "http//example.com",
+		"https://https://example.com", "https://http//example.com", "https://HTTPS://example.com",
+	} {
+		if _, err := fetch.ParseAddress(typed); err == nil || err.Error() != badStart {
+			test.Errorf("ParseAddress(%q) = %v, want %q", typed, err, badStart)
+		}
+	}
+	const incomplete = "an address with a name and a password has to start with https:// or http://, such as https://name:password@example.com"
+	for _, typed := range []string{"user:secret@example.com", "user.name:secret@example.com", "user:123@example.com", "user:sec/ret@example.com"} {
+		if _, err := fetch.ParseAddress(typed); err == nil || err.Error() != incomplete {
+			test.Errorf("ParseAddress(%q) = %v, want %q", typed, err, incomplete)
 		}
 	}
 	for _, host := range []string{

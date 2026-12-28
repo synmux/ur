@@ -4,6 +4,7 @@ package websites
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -44,7 +45,12 @@ func (failed *Error) Unwrap() error { return failed.cause }
 func CheckAddress(address string) (host string, port uint16, err error) {
 	host, typedPort, err := net.SplitHostPort(address)
 	if err != nil {
-		return "", 0, fmt.Errorf("couldn't read the website's address: %w", err)
+		reason := err
+		var unread *net.AddrError
+		if errors.As(err, &unread) {
+			reason = errors.New(unread.Err) // the rest repeats the address, however long it is
+		}
+		return "", 0, fmt.Errorf("couldn't read the website's address %q: %w", ShortHost(address), reason)
 	}
 	// net/http can turn an unusual way to write an address into an ordinary one.
 	if err := CheckHost(host); err != nil {
@@ -55,7 +61,7 @@ func CheckAddress(address string) (host string, port uint16, err error) {
 }
 
 func joinAddress(host string, port uint16) string {
-	return net.JoinHostPort(host, strconv.Itoa(int(port)))
+	return net.JoinHostPort(ShortHost(host), strconv.Itoa(int(port)))
 }
 
 // NewError returns an Error for a reason that this package has no text for.
@@ -65,7 +71,7 @@ func NewError(failure Failure, message string, cause error) *Error {
 
 // NoWebsite is the failure of a name that nobody has.
 func NoWebsite(host string, cause error) *Error {
-	return NewError(Unreachable, fmt.Sprintf("there's nothing called %q on the Internet. Check the address", host), cause)
+	return NewError(Unreachable, fmt.Sprintf("there's nothing called %q on the Internet. Check the address", ShortHost(host)), cause)
 }
 
 // RefusedBy is the failure of a website that has nothing at a port.
@@ -76,7 +82,7 @@ func RefusedBy(host string, port uint16, cause error) *Error {
 // OutOfTime is the failure of a website that didn't answer. It can be down, or the
 // person whose connection ur used is, or that connection blocks the port.
 func OutOfTime(host string, port uint16, cause error) *Error {
-	message := fmt.Sprintf("URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", host)
+	message := fmt.Sprintf("URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", ShortHost(host))
 	if IsOftenBlocked(port) {
 		message = fmt.Sprintf(
 			"URnetwork couldn't reach %s in time. It blocks most ports below %d, so port %d may never work",

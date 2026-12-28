@@ -55,7 +55,8 @@ func Run(ctx context.Context, target Target, through websites.Dialer, options ..
 		}
 		if errors.Is(try.Problem, context.DeadlineExceeded) {
 			try.Problem = ErrNoAnswer
-			if target.kind == TCP && websites.IsOftenBlocked(target.port) {
+			// A connection to a website means that somebody let the port through.
+			if target.port != 0 && try.Connect == 0 && websites.IsOftenBlocked(target.port) {
 				try.Problem = fmt.Errorf("%w, but URnetwork blocks most ports below 1024", ErrNoAnswer)
 			}
 		}
@@ -84,7 +85,7 @@ func tryOnce(ctx context.Context, target Target, through websites.Dialer, option
 	}
 	try := Try{Connect: dialer.firstConnect(), Answer: time.Since(started), StatusCode: page.StatusCode}
 	_ = page.Body.Close()
-	if page.Address != target.page.Redacted() {
+	if page.Address != target.String() {
 		try.RedirectedTo = page.Address
 	}
 	return try

@@ -1,10 +1,14 @@
 package exit
 
 import (
+	"context"
+	"encoding/base64"
 	"errors"
 	"net/netip"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/urnetwork/connect/v2026"
 	"github.com/urnetwork/sdk/v2026"
@@ -130,5 +134,98 @@ func TestProviderSpecs(test *testing.T) {
 	}
 	if spec, err := providerSpecFor(&api.Location{ID: "nonsense"}); err == nil {
 		test.Errorf("nonsense became %+v", spec)
+	}
+}
+
+// deviceSecret looks like what the API gives to a device.
+func deviceSecret() string {
+	encode := base64.RawURLEncoding.EncodeToString
+	return encode([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + encode([]byte(`{
+		"client_id": "0190a1b2-0000-7000-8000-000000000001", "device_id": "0190a1b2-0000-7000-8000-000000000001",
+		"network_id": "0190a1b2-0000-7000-8000-000000000002", "user_id": "0190a1b2-0000-7000-8000-000000000003",
+		"network_name": "example", "exp": 4102444800
+	}`)) + "." + encode([]byte("signature"))
+}
+
+// openDevice opens a real device of the SDK in a network that has ended already, so that
+// nothing leaves this computer.
+func openDevice(test *testing.T) *sdkDevice {
+	test.Helper()
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	network, err := OpenNetwork(ended, "https://api.example.invalid", "")
+	if err != nil {
+		test.Fatal(err)
+	}
+	test.Cleanup(network.Close)
+	opened, err := network.Open(deviceSecret(), Destination{})
+	if err != nil {
+		test.Fatal(err)
+	}
+	return opened.(*sdkDevice)
+}
+
+// These settings keep everything off the user's own connection, and other people's traffic
+// too. A wrong one breaks nothing that anybody would notice.
+func TestTheOwnConnectionIsNeverUsed(test *testing.T) {
+	settings := deviceSettings()
+	for setting, isOn := range map[string]bool{
+		"DefaultRouteLocal": settings.DefaultRouteLocal, "AllowProvider": settings.AllowProvider, "EnableRpc": settings.EnableRpc,
+		"ProvideExtenderEnabled": settings.ProvideExtenderEnabled, "DefaultProvideExtender": settings.DefaultProvideExtender,
+		"providing": settings.DefaultProvideControlMode != sdk.ProvideControlModeNever,
+	} {
+		if isOn {
+			test.Errorf("a device starts with %s", setting)
+		}
+	}
+	if settings := pingSettings(); !settings.NeverRouteLocally || !settings.EnableIcmp {
+		test.Errorf("pings can go out locally: %t, and are carried: %t", !settings.NeverRouteLocally, settings.EnableIcmp)
+	}
+
+	opened := openDevice(test)
+	device := opened.device
+	if device.GetRouteLocal() {
+		test.Error("the device uses this computer's own connection")
+	}
+	if device.GetProvideMode() != sdk.ProvideModeNone || device.GetProvideEnabled() || device.GetProvideExtender() ||
+		device.GetProvideControlMode() != sdk.ProvideControlModeNever {
+		test.Errorf("the device shares this connection: mode %d, enabled %t, extender %t, control %s",
+			device.GetProvideMode(), device.GetProvideEnabled(), device.GetProvideExtender(), device.GetProvideControlMode())
+	}
+	// Without a place, there is only the own connection left.
+	device.SetConnectLocation(nil)
+	ctx, cancel := context.WithTimeout(test.Context(), time.Second)
+	defer cancel()
+	if _, err := opened.DialContext(ctx, "tcp", "site.example:443"); !errors.Is(err, sdk.ErrTunnelNotConnected) {
+		test.Errorf("a connection without a place = %v", err)
+	}
+}
+
+// slowCloser needs some time to end, or never ends.
+type slowCloser struct{ needs time.Duration }
+
+func (slow slowCloser) CloseAndWait(ctx context.Context) error { return pause(ctx, slow.needs) }
+
+func TestClosingHasALimit(test *testing.T) {
+	for name, wanted := range map[string]struct {
+		device, space, took time.Duration
+	}{
+		"everything ends":          {time.Second, 2 * time.Second, 3 * time.Second},
+		"a device doesn't end":     {time.Hour, 0, longestGoodbye},
+		"the space doesn't end":    {time.Second, time.Hour, longestGoodbye},
+		"both of them take longer": {time.Hour, time.Hour, longestGoodbye},
+	} {
+		synctest.Test(test, func(test *testing.T) {
+			running, stop := context.WithCancel(test.Context())
+			started := time.Now()
+			endAll([]closer{slowCloser{wanted.device}, slowCloser{0}}, stop, func() { time.Sleep(wanted.space) })
+			if took := time.Since(started); took != wanted.took {
+				test.Errorf("%s: closing took %s, want %s", name, took, wanted.took)
+			}
+			if running.Err() == nil {
+				test.Errorf("%s: what goes around the devices still runs", name)
+			}
+			time.Sleep(2 * time.Hour) // until the rest has ended too
+		})
 	}
 }

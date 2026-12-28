@@ -3,6 +3,8 @@ package exit_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"testing"
@@ -103,13 +105,18 @@ func TestLookup(test *testing.T) {
 	device := exittest.NewDevice(network, "Iceland")
 	device.Join(1)
 	current := exit.New(device, time.Now)
-	for host, want := range map[string]string{"site.example": websitetest.NamedUDPServerIP, "93.184.215.14": "93.184.215.14", "::ffff:1.1.1.1": "1.1.1.1"} {
+	for host, want := range map[string]string{"site.example": websitetest.NamedUDPServerIP, "93.184.215.14": "93.184.215.14"} {
 		if address, err := current.Lookup(test.Context(), host); err != nil || address.String() != want {
 			test.Errorf("%s is at %s, %v, want %s", host, address, err, want)
 		}
 	}
-	var missing *websites.Error
-	if address, err := current.Lookup(test.Context(), "nobody.example"); !errors.As(err, &missing) {
-		test.Errorf("nobody.example is at %s, %v", address, err)
+	// This one only has an address for TCP, as a website that is only on IPv6 has.
+	network.AddSite("newer.example", func(http.ResponseWriter, *http.Request) {})
+	for _, host := range []string{"nobody.example", "newer.example"} {
+		want := fmt.Sprintf("there's nothing called %q on the Internet, or it has no IPv4 address, which pings need. Check the address", host)
+		var missing *websites.Error
+		if address, err := current.Lookup(test.Context(), host); !errors.As(err, &missing) || missing.Failure != websites.Unreachable || err.Error() != want {
+			test.Errorf("%s is at %s, %v, want %q", host, address, err, want)
+		}
 	}
 }

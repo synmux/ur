@@ -20,18 +20,19 @@ const (
 	WrongAnswer Outcome = "http_error"
 	// Unreachable means that there was never an answer.
 	Unreachable Outcome = "no_answer"
-	// Unchecked means that nobody was there to try, which says nothing about the
-	// target.
+	// Unchecked means that nobody was there to try, or not for long enough, which says
+	// nothing about the target.
 	Unchecked Outcome = "not_checked"
 )
 
 // Report is how a target did from one place.
 type Report struct {
 	Tries []Try
-	// HasLookup means that the first try could take longer than the others, because it
-	// had to look up the name.
+	// HasLookup means that the first try that got anywhere could take longer than the
+	// others, because it had to look up the name.
 	HasLookup bool
-	// Obstacle is why nobody could try. Without one, the tries say how it went.
+	// Obstacle is why nobody could try, or why nobody could any more after some tries.
+	// Without one, the tries say how it went.
 	Obstacle error
 }
 
@@ -74,7 +75,7 @@ func (report Report) Typical() Try {
 		}
 	}
 	timed := choose(report.Tries, isTimed)
-	if report.HasLookup && len(timed) > 1 && isTimed(report.Tries[0]) {
+	if report.HasLookup && len(timed) > 1 {
 		timed = timed[1:]
 	}
 	shown.Connect = median(timed, func(try Try) time.Duration { return try.Connect })

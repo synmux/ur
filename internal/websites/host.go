@@ -12,6 +12,8 @@ import (
 
 	"github.com/urnetwork/connect/v2026"
 	"golang.org/x/net/idna"
+
+	"github.com/synmux/ur/internal/text"
 )
 
 // mailPort is where mail servers accept mail from each other. URnetwork blocks
@@ -21,6 +23,10 @@ const mailPort = 25
 // anyPort is for asking about an address when its port doesn't matter.
 const anyPort = 443
 
+// longestShown is how much of a host goes into a text. Any program can ask ur mux for a
+// name that would fill the screen.
+const longestShown = 80
+
 // numericLabel matches the last part of a host that some systems read as an IP
 // address, whether or not it is a good one. No public name ends in a number.
 var numericLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
@@ -29,6 +35,16 @@ var numericLabel = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
 // ::ffff:0:127.0.0.1. URnetwork's rule doesn't have it, although it could lead to a
 // local address too.
 var translatedPrefix = netip.MustParsePrefix("::ffff:0:0:0/96")
+
+var (
+	// carrierGrade holds the addresses that providers and some VPNs give to their own
+	// customers. Go doesn't call them private.
+	carrierGrade = netip.MustParsePrefix("100.64.0.0/10")
+	// These hold IPv6 addresses that end with an IPv4 one, or begin with it after 2
+	// bytes.
+	endWithIPv4      = []netip.Prefix{netip.MustParsePrefix("::/96"), netip.MustParsePrefix("64:ff9b::/96"), translatedPrefix}
+	beginningForIPv4 = netip.MustParsePrefix("2002::/16")
+)
 
 // localDomains hold names that exist only inside one network or one computer.
 var localDomains = []string{
@@ -65,6 +81,28 @@ func meansLocal(answer error) bool {
 	return answer != nil
 }
 
+// isOnOwnNetwork reports whether an address is one that a computer or a local network
+// can have. The others that isLocal knows are kept for something else, so nobody has them.
+func isOnOwnNetwork(address netip.Addr) bool {
+	address = address.Unmap()
+	switch {
+	case address.IsLoopback(), address.IsPrivate(), address.IsUnspecified(), address.IsLinkLocalUnicast(),
+		address.IsLinkLocalMulticast(), address.IsInterfaceLocalMulticast(), carrierGrade.Contains(address):
+		return true
+	}
+	written := address.As16()
+	switch {
+	case slices.ContainsFunc(endWithIPv4, func(prefix netip.Prefix) bool { return prefix.Contains(address) }):
+		return isOnOwnNetwork(netip.AddrFrom4([4]byte(written[12:])))
+	case beginningForIPv4.Contains(address):
+		return isOnOwnNetwork(netip.AddrFrom4([4]byte(written[2:6])))
+	}
+	return false
+}
+
+// ShortHost returns a host for a text, which isn't the place for a very long one.
+func ShortHost(host string) string { return text.Truncate(host, longestShown) }
+
 // LocalHostError is an address on this computer or on a local network, which
 // nothing in URnetwork can reach.
 type LocalHostError struct {
@@ -72,8 +110,33 @@ type LocalHostError struct {
 }
 
 func (local *LocalHostError) Error() string {
-	return fmt.Sprintf("%q is on this computer or your own network, which URnetwork can't reach", local.Host)
+	return fmt.Sprintf("%q is on this computer or your own network, which URnetwork can't reach", ShortHost(local.Host))
 }
+
+// OneWordError is a name without a dot. Only a local network could know such a name, so
+// it is a LocalHostError too, but most people who type one have a website in mind.
+type OneWordError struct {
+	Host string
+}
+
+func (word *OneWordError) Error() string {
+	shown := ShortHost(word.Host)
+	return fmt.Sprintf("%q isn't a whole address. A website's name has a dot in it, such as %s.com", shown, strings.TrimRight(shown, "."))
+}
+
+func (word *OneWordError) Unwrap() error { return &LocalHostError{Host: word.Host} }
+
+// ReservedAddressError is an IP address that nobody on the Internet can have, such as one
+// for examples. URnetwork treats it like a local one, so it is a LocalHostError too.
+type ReservedAddressError struct {
+	Host string
+}
+
+func (reserved *ReservedAddressError) Error() string {
+	return fmt.Sprintf("%q isn't an address that everybody on the Internet can reach. Check the address", ShortHost(reserved.Host))
+}
+
+func (reserved *ReservedAddressError) Unwrap() error { return &LocalHostError{Host: reserved.Host} }
 
 // MailPortError is a connection to the port that URnetwork suspends accounts
 // for.
@@ -99,7 +162,7 @@ func IsOftenBlocked(port uint16) bool {
 func CheckPort(port string) (uint16, error) {
 	parsedPort, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || parsedPort == 0 {
-		return 0, fmt.Errorf("%s isn't a port. Ports go from 1 to 65535", port)
+		return 0, fmt.Errorf("%s isn't a port. Ports go from 1 to 65535", ShortHost(port))
 	}
 	if parsedPort == mailPort {
 		return 0, &MailPortError{}
@@ -115,28 +178,34 @@ func CheckHost(host string) error {
 	name, _, hasZone := strings.Cut(mapped, "%") // as in "fe80::1%en0"
 	name = strings.TrimRight(name, ".")
 	if address, err := netip.ParseAddr(name); err == nil {
-		if isLocal(address) {
+		switch isRefused := isLocal(address); {
+		case isRefused && isOnOwnNetwork(address):
 			return &LocalHostError{Host: host}
-		}
-		if hasZone { // which only local addresses have
-			return fmt.Errorf("%q isn't a public IP address", host)
+		case isRefused:
+			return &ReservedAddressError{Host: host}
+		case hasZone: // which only local addresses have
+			return fmt.Errorf("%q isn't a public IP address", ShortHost(host))
 		}
 		return nil
 	}
 	labels := strings.Split(name, ".")
 	if numericLabel.MatchString(labels[len(labels)-1]) {
 		// Such as "127.1", "127.0.0.08" or "2130706433".
-		return fmt.Errorf("%q isn't a complete IP address", host)
+		return fmt.Errorf("%q isn't a complete IP address", ShortHost(host))
 	}
-	isLocalName := len(labels) == 1 || slices.ContainsFunc(localDomains, func(domain string) bool {
+	isLocalName := slices.ContainsFunc(localDomains, func(domain string) bool {
 		return name == domain || strings.HasSuffix(name, "."+domain)
 	})
-	isName := name != "" && !strings.ContainsFunc(name, isNeverInAName) // programs can send anything
+	// Programs can send anything. URnetwork leaves out white space at both ends, some of
+	// which the profile turns into letters.
+	isName := name != "" && !strings.ContainsFunc(name, isNeverInAName) && !strings.ContainsFunc(host, isNeverInAName)
 	switch {
 	case isName && isLocalName:
 		return &LocalHostError{Host: host}
 	case !isName || hasZone:
-		return fmt.Errorf("%q isn't the name of a website", host)
+		return fmt.Errorf("%q isn't the name of a website", ShortHost(host))
+	case len(labels) == 1:
+		return &OneWordError{Host: host}
 	}
 	return nil
 }
