@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,7 +72,8 @@ func (keeper *deviceKeeper) connect(
 	ctx context.Context, client *api.Client, destinations []exit.Destination,
 ) (*deviceLink, error) {
 	var stillThere []string
-	for _, leftover := range keeper.claim.record.devices() {
+	leftovers, _ := keeper.claim.record.devices() // which only save URnetwork some work
+	for _, leftover := range leftovers {
 		// That is no reason not to connect. The next one tries again.
 		if err := removeDevice(ctx, client, leftover); err != nil {
 			stillThere = append(stillThere, leftover)
@@ -82,7 +84,7 @@ func (keeper *deviceKeeper) connect(
 		command := keeper.claim.command()
 		return nil, failedChange(err, "add `"+command+"` to your devices", "`"+command+"` was added to your devices", listOfDevices)
 	}
-	keeper.claim.record.keep(append(stillThere, device.ClientID))
+	_ = keeper.claim.record.keep(append(stillThere, device.ClientID))
 	link := &deviceLink{deviceID: device.ClientID}
 	if err := keeper.open(ctx, client, link, destinations); err != nil {
 		return nil, errors.Join(err, keeper.disconnect(ctx, link))
@@ -155,10 +157,7 @@ func (keeper *deviceKeeper) disconnect(ctx context.Context, link *deviceLink) er
 		err = removeDevice(cleaning, client, link.deviceID)
 	}
 	if err != nil {
-		return fmt.Errorf(
-			"couldn't remove `%[1]s` from your devices, so the next `%[1]s` on this computer does that, or URnetwork after about 30 days: %[2]w",
-			keeper.claim.command(), err,
-		)
+		return fmt.Errorf("couldn't remove `%s` from your devices, so %s: %w", keeper.claim.command(), keeper.claim.whoRemovesLeftovers(), err)
 	}
 	keeper.claim.record.drop(link.deviceID)
 	return nil
@@ -189,10 +188,12 @@ type deviceClaim struct {
 // this computer, until it is released.
 func (app *App) claimDevice(name string) deviceClaim {
 	for number := 1; ; number++ {
-		release, err := app.Settings.Claim(fmt.Sprintf("%s-%d.lock", name, number))
+		release, err := app.Settings.Claim(lockName(name, number))
 		switch {
 		case err == nil:
-			return deviceClaim{name: name, number: number, record: newDeviceRecord(app.Settings, name, number), release: release}
+			claim := deviceClaim{name: name, number: number, record: newDeviceRecord(app.Settings, name, number), release: release}
+			app.adoptLeftovers(claim)
+			return claim
 		case !errors.Is(err, settings.ErrBusy):
 			// It works without a number too, such as in a container without a home
 			// folder. Without a record, it can't mistake another one's device for a
@@ -200,6 +201,41 @@ func (app *App) claimDevice(name string) deviceClaim {
 			return deviceClaim{name: name, number: 1, release: func() {}}
 		}
 	}
+}
+
+// adoptLeftovers moves what other numbers have in their records into that of this
+// command, unless they are running. Otherwise, a device of "ur fetch 2" would stay until
+// two of them run at once again.
+func (app *App) adoptLeftovers(claim deviceClaim) {
+	folder, err := app.Settings.Path()
+	if err != nil {
+		return
+	}
+	files, _ := os.ReadDir(folder) // what it can't read stays for the next one
+	for _, file := range files {
+		var number int
+		if _, err := fmt.Sscanf(file.Name(), claim.name+"-%d", &number); err != nil || number == claim.number || file.Name() != recordName(claim.name, number) {
+			continue
+		}
+		release, err := app.Settings.Claim(lockName(claim.name, number))
+		if err != nil {
+			continue // because it is running, so these are no leftovers
+		}
+		claim.record.adopt(newDeviceRecord(app.Settings, claim.name, number))
+		release()
+	}
+}
+
+func lockName(name string, number int) string { return fmt.Sprintf("%s-%d.lock", name, number) }
+
+func recordName(name string, number int) string { return fmt.Sprintf("%s-%d.device", name, number) }
+
+// whoRemovesLeftovers says what becomes of a device that this command can't remove.
+func (claim deviceClaim) whoRemovesLeftovers() string {
+	if claim.record.path == "" {
+		return "URnetwork does that after about 30 days"
+	}
+	return "the next `" + claim.command() + "` on this computer does that, or URnetwork after about 30 days"
 }
 
 // command is what the user typed, such as "ur mux".
@@ -215,10 +251,10 @@ func (claim deviceClaim) deviceName() string {
 
 // deviceRecord is a file with the IDs of the devices that a command has on the account:
 // its own, and any that an earlier one left and that couldn't be removed yet. It is for
-// the next one with the same name and number, in case this one can't remove them, such as
-// when the computer loses its power. Without the file, they would stay until URnetwork
-// removes them, which is why nothing here is an error. Only the command that has the
-// number touches the file.
+// the next one with the same name, in case this one can't remove them, such as when the
+// computer loses its power. Without the file, they would stay until URnetwork removes
+// them, which is why no error here stops a command. Only a command that has the lock of
+// the number touches the file.
 type deviceRecord struct {
 	path string // empty when there is no place for the file
 }
@@ -228,46 +264,63 @@ func newDeviceRecord(directory settings.Directory, name string, number int) devi
 	if err != nil {
 		return deviceRecord{}
 	}
-	return deviceRecord{path: filepath.Join(folder, fmt.Sprintf("%s-%d.device", name, number))}
+	return deviceRecord{path: filepath.Join(folder, recordName(name, number))}
 }
 
 // devices returns the IDs in the file, which has one on each line.
-func (record deviceRecord) devices() []string {
+func (record deviceRecord) devices() ([]string, error) {
 	if record.path == "" {
-		return nil
+		return nil, nil
 	}
 	contents, err := os.ReadFile(record.path)
-	if err != nil {
-		return nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
-	return slices.DeleteFunc(strings.Fields(string(contents)), func(word string) bool { return uuid.Validate(word) != nil })
+	return slices.DeleteFunc(strings.Fields(string(contents)), func(word string) bool { return uuid.Validate(word) != nil }), nil
 }
 
-// drop takes a device that is gone out of the file.
+// drop takes a device that is gone out of the file. If the file can't be read, it stays,
+// because it can have others.
 func (record deviceRecord) drop(deviceID string) {
-	record.keep(slices.DeleteFunc(record.devices(), func(kept string) bool { return kept == deviceID }))
+	if kept, err := record.devices(); err == nil {
+		_ = record.keep(slices.DeleteFunc(kept, func(other string) bool { return other == deviceID }))
+	}
+}
+
+// adopt moves the devices from another record into this one.
+func (record deviceRecord) adopt(other deviceRecord) {
+	adopted, err := other.devices()
+	if err != nil {
+		return
+	}
+	kept, _ := record.devices()
+	if err := record.keep(append(kept, adopted...)); err == nil {
+		_ = other.keep(nil)
+	}
 }
 
 // keep replaces what is in the file. Without any devices, there is no file.
-func (record deviceRecord) keep(deviceIDs []string) {
+func (record deviceRecord) keep(deviceIDs []string) error {
 	if record.path == "" {
-		return
+		return nil
 	}
 	if len(deviceIDs) == 0 {
-		_ = os.Remove(record.path)
-		return
+		if err := os.Remove(record.path); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	file, err := atomicfile.Create(record.path, recordMode)
 	if err != nil {
-		return
+		return err
 	}
 	defer func() { _ = file.Discard() }()
 	// An unusual umask could otherwise leave a file that the next ur can't read.
 	if err := file.Chmod(recordMode); err != nil {
-		return
+		return err
 	}
 	if _, err := fmt.Fprintln(file, strings.Join(deviceIDs, "\n")); err != nil {
-		return
+		return err
 	}
-	_ = file.Commit()
+	return file.Commit()
 }

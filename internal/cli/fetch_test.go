@@ -183,6 +183,82 @@ func TestFetchRemembersEveryDeviceThatIsLeft(test *testing.T) {
 	}
 }
 
+// Two at once are rare, so nobody should have to do that again to get rid of a device.
+func TestFetchRemovesWhatEveryNumberLeft(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	refusal := apitest.Fault{Refusal: "Not today."}
+	var left []string
+	for number := range 2 {
+		fixture.server.Fail(apitest.PathRemoveDevice, slices.Repeat([]apitest.Fault{refusal}, number+1)...)
+		fixture.mustRun("fetch", "site.example")
+		record := filepath.Join(fixture.settingsPath(), "fetch-1.device")
+		contents, err := os.ReadFile(record)
+		if err != nil {
+			test.Fatal(err)
+		}
+		left = append(left, string(contents))
+	}
+	first, both := left[0], left[1]
+	second := strings.TrimPrefix(both, first)
+	write := func(name, contents string) {
+		if err := os.WriteFile(filepath.Join(fixture.settingsPath(), name), []byte(contents), 0o600); err != nil {
+			test.Fatal(err)
+		}
+	}
+	write("fetch-1.device", first)
+	write("fetch-12.device", second)
+	write("fetch-3.device", "not an ID")
+	others := []string{"fetch-x.device", "fetch-2.device.old", "mux-2.device"}
+	for _, name := range others {
+		write(name, second)
+	}
+
+	if _, stderr := fixture.mustRun("fetch", "site.example"); stderr != fetchingBest {
+		test.Errorf("stderr = %q", stderr)
+	}
+	fixture.expectDevices()
+	for _, name := range others {
+		if err := os.Remove(filepath.Join(fixture.settingsPath(), name)); err != nil {
+			test.Errorf("ur touched a file that isn't its own: %v", err)
+		}
+	}
+	if left, err := filepath.Glob(filepath.Join(fixture.settingsPath(), "*.device*")); err != nil || len(left) != 0 {
+		test.Errorf("ur left %q, %v", left, err)
+	}
+}
+
+func TestFetchLeavesTheDeviceOfARunningOneAlone(test *testing.T) {
+	fixture, network := newFetchFixture(test)
+	var during []string
+	network.AddSite("outer.example", func(response http.ResponseWriter, _ *http.Request) {
+		app := *fixture.app
+		app.Stdout, app.Stderr = io.Discard, io.Discard
+		app.Run(test.Context(), []string{"fetch", "site.example"})
+		during = fixture.deviceNames()
+		_, _ = io.WriteString(response, "the page")
+	})
+	fixture.mustRun("fetch", "outer.example")
+	if !slices.Equal(during, []string{"ur fetch"}) {
+		test.Errorf("after the second one, the account has the devices %q", during)
+	}
+	fixture.expectDevices()
+}
+
+func TestFetchWithoutASettingsFolderCannotPromiseToCleanUp(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	inTheWay := filepath.Join(test.TempDir(), "file")
+	if err := os.WriteFile(inTheWay, nil, 0o600); err != nil {
+		test.Fatal(err)
+	}
+	fixture.app.EnvironmentToken = fixture.savedToken()
+	fixture.app.Settings = settings.NewDirectory(filepath.Join(inTheWay, "ur"))
+	fixture.server.Fail(apitest.PathRemoveDevice, apitest.Fault{Refusal: "Not today."})
+	want := fetchingBest + "Warning: couldn't remove `ur fetch` from your devices, so URnetwork does that after about 30 days: Not today.\n"
+	if _, stderr := fixture.mustRun("fetch", "site.example"); stderr != want {
+		test.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
 func TestFetchWithNobodyThere(test *testing.T) {
 	const tryAgain = ". Try again in a minute, or choose another place."
 	for _, trouble := range []struct {
