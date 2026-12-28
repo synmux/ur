@@ -23,6 +23,9 @@ const (
 	// in the United States when nobody is there. That is URnetwork's choice, so it
 	// could change. Hosted proxies always get the United States.
 	usualBestAvailable = "usually your own country"
+
+	// freePlan is what api.Balance calls the plan that costs nothing.
+	freePlan = "Free"
 )
 
 type locationOutput struct {
@@ -134,6 +137,93 @@ func (app *App) chooseLocation(ctx context.Context, finder location.Finder, quer
 			fmt.Sprintf("URnetwork has nowhere called %q right now.", text.Printable(query)), shortlist)
 	}
 	return nil, err
+}
+
+// addLocationsFlag gives a command the option that takes lists of places. The usage
+// says what happens there.
+func addLocationsFlag(command *cobra.Command, lists *[]string, usage string) {
+	command.Flags().StringArrayVarP(lists, "locations", "l", nil, usage+", separated by commas (default: the best available)")
+}
+
+// splitLocationLists reads every --locations that the user gave, as one list.
+func splitLocationLists(lists []string) ([]string, error) {
+	var names []string
+	for _, list := range lists {
+		listed, err := splitLocations(list)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, listed...)
+	}
+	return names, nil
+}
+
+// splitLocations reads a list of places. Commas separate them, except between
+// double quotes, because a place can be called "Atlanta, Georgia".
+func splitLocations(list string) ([]string, error) {
+	var names []string
+	var name strings.Builder
+	isQuoted := false
+	for _, character := range list + "," {
+		switch {
+		case character == '"':
+			isQuoted = !isQuoted
+		case character == ',' && !isQuoted:
+			if trimmed := strings.TrimSpace(name.String()); trimmed != "" {
+				names = append(names, trimmed)
+			}
+			name.Reset()
+		default:
+			name.WriteRune(character)
+		}
+	}
+	switch {
+	case isQuoted:
+		return nil, errors.New("a quote in --locations has no end")
+	case len(names) == 0:
+		return nil, errors.New("--locations is empty")
+	}
+	return names, nil
+}
+
+// choosePlaces finds the places that the user named, each of them once. Without any
+// names, it is the best available, which is a nil place.
+func (app *App) choosePlaces(ctx context.Context, client *api.Client, names []string) ([]*api.Location, error) {
+	if len(names) == 0 {
+		return []*api.Location{nil}, nil
+	}
+	var places []*api.Location
+	for _, name := range names {
+		place, err := app.chooseLocation(ctx, client, name)
+		var ambiguous *location.AmbiguousError
+		if errors.As(err, &ambiguous) {
+			return nil, fmt.Errorf(
+				"%w. Put double quotes around a name that has a comma in it, such as --locations 'japan,\"atlanta, georgia\"'", err,
+			)
+		}
+		if err != nil {
+			return nil, err
+		}
+		isListed := slices.ContainsFunc(places, func(listed *api.Location) bool {
+			return listed == place || listed != nil && place != nil && listed.ID == place.ID
+		})
+		if !isListed {
+			places = append(places, place)
+		}
+	}
+	return places, nil
+}
+
+// allowsSeveralPlaces reports whether an account can be connected to several places at
+// once, which the Free plan isn't meant for. That is ur's own rule. URnetwork wouldn't
+// notice. So a plan whose name ur doesn't get allows it, because a refusal could hit
+// somebody who pays.
+func allowsSeveralPlaces(ctx context.Context, client *api.Client) (bool, error) {
+	balance, err := client.Balance(ctx)
+	if err != nil {
+		return false, fmt.Errorf("couldn't check your plan: %w", err)
+	}
+	return balance.Plan != freePlan, nil
 }
 
 // placeLabel names a place that chooseLocation found.
