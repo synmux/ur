@@ -140,8 +140,10 @@ func checkRedirect(next *http.Request, earlier []*http.Request) error {
 
 // Page is a website's answer.
 type Page struct {
-	// Host is the website that answered, which redirects can change.
+	// Host is the website that answered, and Address the whole address, without a
+	// password. Redirects can change both.
 	Host       string
+	Address    string
 	StatusCode int
 	// Body is the content. Close it when done. Its errors are written for
 	// people, and a page that ends early is one.
@@ -171,7 +173,7 @@ func (client *Client) Get(ctx context.Context, address *url.URL) (*Page, error) 
 		return nil, describeFailure(ctx, address.Hostname(), err)
 	}
 	host := response.Request.URL.Hostname()
-	return &Page{Host: host, StatusCode: response.StatusCode, Body: &pageBody{
+	return &Page{Host: host, Address: response.Request.URL.Redacted(), StatusCode: response.StatusCode, Body: &pageBody{
 		contents:       response.Body,
 		callerContext:  ctx,
 		fetching:       fetching,
@@ -208,7 +210,7 @@ func describeFailure(callerContext context.Context, host string, err error) erro
 	case errors.As(err, &notConnected):
 		return notConnected
 	case errors.As(err, &untrusted):
-		return fmt.Errorf("the connection to %s isn't safe, because its certificate can't be trusted: %w", host, untrusted.Err)
+		return fmt.Errorf("the connection to %s isn't safe, because %w", host, describeCertificate(untrusted.Err))
 	case errors.Is(err, http.ErrSchemeMismatch):
 		return fmt.Errorf(
 			"the website at %s doesn't encrypt its pages there. To fetch one that others can read on the way, start the address with http://", host,
@@ -219,6 +221,22 @@ func describeFailure(callerContext context.Context, host string, err error) erro
 		return fmt.Errorf("the connection to %s ended before there was an answer", host)
 	}
 	return fmt.Errorf("couldn't fetch the page from %s: %w", host, err)
+}
+
+// describeCertificate says what is wrong with a website's certificate.
+func describeCertificate(err error) error {
+	var invalid x509.CertificateInvalidError
+	var wrongName x509.HostnameError
+	var unknown x509.UnknownAuthorityError
+	switch {
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return &describedError{message: "its certificate has expired, or the clock of this computer is wrong", cause: err}
+	case errors.As(err, &wrongName):
+		return &describedError{message: "its certificate is for another website", cause: err}
+	case errors.As(err, &unknown):
+		return &describedError{message: "nobody that this computer trusts has signed its certificate", cause: err}
+	}
+	return fmt.Errorf("its certificate can't be trusted: %w", err)
 }
 
 // pageBody reads a page and gives up on a website that goes quiet.
