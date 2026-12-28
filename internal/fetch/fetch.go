@@ -88,7 +88,10 @@ func New(through websites.Dialer, options ...Option) *Client {
 // redirectSkipper finishes with the page that comes with a redirect before
 // net/http sees it. net/http would wait for the start of that page, however long
 // it takes.
-type redirectSkipper struct{ transport http.RoundTripper }
+type redirectSkipper struct{ transport *http.Transport }
+
+// CloseIdleConnections is what http.Client looks for when it has to do the same.
+func (skipper *redirectSkipper) CloseIdleConnections() { skipper.transport.CloseIdleConnections() }
 
 // RoundTrip sends one request.
 func (skipper *redirectSkipper) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -177,6 +180,10 @@ func (client *Client) Get(ctx context.Context, address *url.URL) (*Page, error) 
 		longestSilence: client.longestSilence,
 	}}, nil
 }
+
+// Close ends the connections that are only kept for another page. A page that somebody
+// still reads isn't cut short.
+func (client *Client) Close() { client.httpClient.CloseIdleConnections() }
 
 // describeFailure says why no answer came from a website.
 func describeFailure(callerContext context.Context, host string, err error) error {

@@ -30,7 +30,7 @@ func ParseAddress(typed string) (*url.URL, error) {
 	}
 	if !completeAddress.MatchString(typed) {
 		if scheme := typedScheme.FindStringSubmatch(typed); scheme != nil {
-			return nil, unsupportedSchemeError(scheme[1])
+			return nil, &UnsupportedSchemeError{Scheme: strings.ToLower(scheme[1])}
 		}
 		typed = defaultScheme + "://" + strings.TrimPrefix(typed, "//")
 	}
@@ -45,14 +45,20 @@ func ParseAddress(typed string) (*url.URL, error) {
 	return address, checkAddress(address)
 }
 
-func unsupportedSchemeError(scheme string) error {
-	return fmt.Errorf("ur can't fetch %s: addresses, only https:// and http:// ones", strings.ToLower(scheme))
+// UnsupportedSchemeError is an address that isn't one of a web page.
+type UnsupportedSchemeError struct {
+	// Scheme is the part before the colon, in lower case.
+	Scheme string
+}
+
+func (unsupported *UnsupportedSchemeError) Error() string {
+	return fmt.Sprintf("ur can't fetch %s: addresses, only https:// and http:// ones", unsupported.Scheme)
 }
 
 // checkAddress reports what would stop a fetch of the address.
 func checkAddress(address *url.URL) error {
 	if address.Scheme != "https" && address.Scheme != "http" {
-		return unsupportedSchemeError(address.Scheme)
+		return &UnsupportedSchemeError{Scheme: strings.ToLower(address.Scheme)}
 	}
 	if address.Hostname() == "" {
 		return errors.New("the address has no website in it")
