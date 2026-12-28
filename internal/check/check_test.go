@@ -240,7 +240,8 @@ func TestReports(test *testing.T) {
 		"only the first one worked": {check.Report{Tries: []check.Try{good(9), {Problem: broken}, {Problem: broken}}}, check.Unsteady, nil, 9},
 		"two wrong and two lost":    {check.Report{Tries: []check.Try{bad, {Problem: broken}, bad, {Problem: broken}}}, check.WrongAnswer, nil, 1},
 		"connected each time":       {check.Report{Tries: []check.Try{{Connect: 3, Problem: broken}, {Connect: 5, Problem: broken}}}, check.Unreachable, broken, 0},
-		"two in the middle":         {check.Report{Tries: []check.Try{good(9), good(4), {Problem: broken}, good(2)}}, check.Works, nil, 3},
+		"two in the middle":         {check.Report{HasLookup: true, Tries: []check.Try{good(9), good(4), {Problem: broken}, good(2)}}, check.Works, nil, 3},
+		"without a lookup":          {check.Report{Tries: []check.Try{good(1), good(4), good(2), good(6)}}, check.Works, nil, 3},
 	} {
 		if got := wanted.report; got.Outcome() != wanted.outcome || !errors.Is(got.Problem(), wanted.problem) || got.Typical().Answer != wanted.answer {
 			test.Errorf("%s: %s, %v, %d, want %s, %v, %d", name, got.Outcome(), got.Problem(), got.Typical().Answer, wanted.outcome, wanted.problem, wanted.answer)
@@ -252,7 +253,7 @@ func TestReports(test *testing.T) {
 		test.Errorf("the typical try without an answer is %+v", typical)
 	}
 	// The first connection takes longer then, too.
-	silent = check.Report{Tries: []check.Try{{Connect: 30, Problem: broken}, {Connect: 5, Problem: broken}}}
+	silent = check.Report{HasLookup: true, Tries: []check.Try{{Connect: 30, Problem: broken}, {Connect: 5, Problem: broken}}}
 	if typical := silent.Typical(); typical.Connect != 5 {
 		test.Errorf("connecting usually took %d", typical.Connect)
 	}

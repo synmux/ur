@@ -28,6 +28,9 @@ const (
 // Report is how a target did from one place.
 type Report struct {
 	Tries []Try
+	// HasLookup means that the first try could take longer than the others, because it
+	// had to look up the name.
+	HasLookup bool
 	// Obstacle is why nobody could try. Without one, the tries say how it went.
 	Obstacle error
 }
@@ -71,8 +74,8 @@ func (report Report) Typical() Try {
 		}
 	}
 	timed := choose(report.Tries, isTimed)
-	if len(timed) > 1 && isTimed(report.Tries[0]) {
-		timed = timed[1:] // the first one had to look up the name
+	if report.HasLookup && len(timed) > 1 && isTimed(report.Tries[0]) {
+		timed = timed[1:]
 	}
 	shown.Connect = median(timed, func(try Try) time.Duration { return try.Connect })
 	shown.Answer = median(timed, func(try Try) time.Duration { return try.Answer })

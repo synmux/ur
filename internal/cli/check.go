@@ -78,9 +78,9 @@ func (app *App) checkCommand() *cobra.Command {
 			"With --tcp, ur only connects to a port, and that is enough. " +
 			"With --ping, it sends pings, which only some of the people who share their connection can pass on. " +
 			"If nobody at a place can, ur says so.\n\n" +
-			fmt.Sprintf("From each place, ur tries %d times. ", check.Tries) +
+			fmt.Sprintf("From each place, ur tries %d times. With a page or a port, it stops after two tries without an answer. ", check.Tries) +
 			"CONNECT is how long it usually took to connect, and ANSWER how long it took from the start until an answer began. " +
-			"Both leave out the first try, which is slower, and the time to connect to URnetwork itself. " +
+			"They leave out the time to connect to URnetwork itself, and the first try of a page or a port, which is slower. " +
 			"They include the way through URnetwork, which can be several times as long the next time, " +
 			"so only big differences mean something.\n\n" +
 			"More than one location at once needs a Pro plan. On the Free plan, ur checks one after the other. " +

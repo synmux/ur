@@ -45,7 +45,7 @@ type Try struct {
 // take longer than the others, because the name isn't known yet. The only error is
 // that of the context.
 func Run(ctx context.Context, target Target, through websites.Dialer, options ...fetch.Option) (Report, error) {
-	var report Report
+	report := Report{HasLookup: true}
 	for len(report.Tries) < Tries && report.Failures() < enoughFailures {
 		limited, cancel := context.WithTimeout(ctx, longestTry)
 		try := tryOnce(limited, target, through, options)

@@ -20,7 +20,7 @@ Fetching example.com.
 <!doctype html>…
 ```
 
-It can check whether a website works from several places at once, and how long it takes. On the Free plan, it does one place after the other:
+It can check whether a website works from other places, and how long it takes. With UR Pro, it checks from several places at once, and otherwise from one after the other:
 
 ```console
 $ ur check example.com --locations germany,japan
@@ -133,7 +133,7 @@ ur check --tcp example.com:5432 --locations 'berlin,"atlanta, georgia"'
 ur check --ping example.com --locations "united kingdom, japan"
 ```
 
-`ur` tries the target 4 times from each place, and connects to URnetwork itself, as `ur fetch` does, so there is no hosted proxy in the way. A check usually takes 10 to 30 seconds. One that gets no answer, or that has to look for somebody who carries pings, can take up to a minute.
+`ur` tries the target 4 times from each place. With a website or a port, it stops after two tries without an answer. It connects to URnetwork itself, as `ur fetch` does, so there is no hosted proxy in the way. A check usually takes 10 to 30 seconds. One that gets no answer, or that has to look for somebody who carries pings, can take up to a minute.
 
 | What you check | What `ur` does                       | When it works                                       |
 | -------------- | ------------------------------------ | --------------------------------------------------- |
@@ -141,7 +141,7 @@ ur check --ping example.com --locations "united kingdom, japan"
 | `--tcp`        | Connects to the port, and hangs up   | Something accepts the connection                    |
 | `--ping`       | Sends a ping each second             | The computer at that address answers. Many never do |
 
-- CONNECT is how long it usually took to connect to the target, and ANSWER how long from the start until the answer began. The first try is left out, because looking up the name makes it slower. So is the time that `ur` needs to connect to URnetwork.
+- CONNECT is how long it usually took to connect to the target, and ANSWER how long from the start until the answer began. The time that `ur` needs to connect to URnetwork is left out. So is the first try of a website or a port, because looking up the name makes it slower.
 - Both times include the way through URnetwork. While the same person carries your connection, they stay within about 10% of each other. The next check can go through somebody else and take several times as long. So only compare big differences, or check several times.
 - If a target doesn't work from every place, `ur` exits with 1. One lost try is shown but doesn't count as a failure, because it can be the fault of the person who carried it. Two lost tries count, and so does a single wrong status.
 - A closed port usually looks like one that doesn't answer, because URnetwork doesn't say which one it was.
