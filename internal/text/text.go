@@ -20,6 +20,40 @@ func Fold(name string) string {
 	return strings.Join(strings.Fields(cases.Fold().String(withoutAccents(name))), " ")
 }
 
+// minimumIDFragment is how much of an ID is enough to name something by it.
+const minimumIDFragment = 4
+
+// FindNamed returns the items that a person means by a reference: the one that has
+// it as its ID, or else all that have it as their name, or else all whose ID starts
+// with it. The function returns the ID and the name of an item.
+func FindNamed[Item any](items []Item, reference string, identify func(Item) (itemID, name string)) []Item {
+	reference = strings.TrimSpace(reference)
+	if reference == "" {
+		return nil
+	}
+	foldedReference := Fold(reference)
+	for _, fits := range []func(itemID, name string) bool{
+		// Only capitals are the same here, because a name that differs from an ID by
+		// an accent is still the name of something else.
+		func(itemID, _ string) bool { return strings.EqualFold(itemID, reference) },
+		func(_, name string) bool { return Fold(name) == foldedReference },
+		func(itemID, _ string) bool {
+			return len(reference) >= minimumIDFragment && strings.HasPrefix(strings.ToLower(itemID), strings.ToLower(reference))
+		},
+	} {
+		var matches []Item
+		for _, item := range items {
+			if fits(identify(item)) {
+				matches = append(matches, item)
+			}
+		}
+		if len(matches) > 0 {
+			return matches
+		}
+	}
+	return nil
+}
+
 // withoutAccents removes the accents from Latin and Greek letters. In other
 // scripts such a mark can make another letter, as it does for か and が.
 func withoutAccents(name string) string {

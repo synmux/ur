@@ -72,3 +72,27 @@ func TestTerminalWriter(test *testing.T) {
 		}
 	}
 }
+
+func TestFindNamed(test *testing.T) {
+	type thing struct{ itemID, name string }
+	things := []thing{
+		{"aaaa1111", "Attic"}, {"aaaa2222", "shed"}, {"bbbb0000", "Shed"}, {"cccc0000", "AAAA1111"}, {"dddd0000", "bbbb"}, {"eeee0000", ""}, {"ffff0000", "ééee0000"},
+	}
+	for reference, want := range map[string][]string{
+		" ATTIC ": {"aaaa1111"}, "shed": {"aaaa2222", "bbbb0000"},
+		"aaaa1111": {"aaaa1111"}, // a whole ID wins over a name
+		"bbbb":     {"dddd0000"}, // a name wins over part of an ID
+		"ééee0000": {"ffff0000"}, // not the ID without the accents
+		"Aaaa":     {"aaaa1111", "aaaa2222"},
+		"ccc":      nil, // too short
+		"":         nil, "barn": nil,
+	} {
+		var got []string
+		for _, found := range text.FindNamed(things, reference, func(item thing) (string, string) { return item.itemID, item.name }) {
+			got = append(got, found.itemID)
+		}
+		if !slices.Equal(got, want) {
+			test.Errorf("%q finds %q, want %q", reference, got, want)
+		}
+	}
+}

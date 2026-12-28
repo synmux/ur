@@ -23,8 +23,8 @@ func (app *App) rootCommand() *cobra.Command {
 	// Shells shouldn't offer files, except for the few flags that take one.
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 	root.AddCommand(
-		app.loginCommand(), app.logoutCommand(), app.accountCommand(), app.earningsCommand(), app.locationsCommand(),
-		app.proxyCommand(), app.fetchCommand(), app.muxCommand(), app.mumCommand(),
+		app.loginCommand(), app.logoutCommand(), app.accountCommand(), app.earningsCommand(), app.devicesCommand(),
+		app.locationsCommand(), app.proxyCommand(), app.fetchCommand(), app.muxCommand(), app.mumCommand(),
 	)
 	return root
 }

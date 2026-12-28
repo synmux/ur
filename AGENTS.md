@@ -9,6 +9,7 @@
 3. `ur fetch`: get a page through a proxy that `ur` keeps for the purpose. **Done.**
 4. `ur mux`: a SOCKS or HTTP proxy on localhost that takes turns between places, with a live display. **Done.** It also does what `ur socks` was planned for.
 5. `ur earnings`: what sharing a connection earned, and how the devices that share it are doing. It prints once. **Done.**
+6. `ur devices`: everything about the devices that are signed in to the account, on a card for each. **Done.**
 
 WireGuard and OpenVPN are out of scope.
 
@@ -28,7 +29,8 @@ WireGuard and OpenVPN are out of scope.
 | `internal/tunnel`            | Connections through a hosted proxy, over HTTPS or SOCKS, and UDP over SOCKS. Refuses local addresses and port 25 |
 | `internal/tunnel/tunneltest` | A stand-in for both kinds of proxy and for websites, for tests only                                              |
 | `internal/socks5`            | Reads and writes the messages of SOCKS 5                                                                         |
-| `internal/earnings`          | Joins what the API says about weeks, wallets and devices that share a connection                                 |
+| `internal/fleet`             | Joins what the API says in three places about the account's devices                                              |
+| `internal/earnings`          | Joins what the API says about weeks and wallets, and picks the devices that share a connection                   |
 | `internal/fetch`             | Gets pages through a tunnel                                                                                      |
 | `internal/mux`               | The proxy on localhost: whose turn it is, live connections and failures                                          |
 | `internal/text`              | Comparing names, and cleaning untrusted text for the terminal                                                    |
@@ -87,6 +89,12 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - What can be claimed is `cumulative` less `claimed` in `/sn/ledger/account`, which is about a wallet, not an account. `/sn/wallet` lists the wallets that are connected now, often the same one several times, and only those with a `consent_scope` are paid, until their `through_epoch`. One that has run out stays in the list. An epoch's `amount_rao` is what the account earned with any wallet, so the epochs can add up to more than the wallets have received. Wallet addresses are private, so `ur` never prints them.
 - `/stats/providers` takes several seconds and can be up to 6 hours old when URnetwork is busy (`created_time`). Its data is in GiB, for whole hours up to one or two hours ago. `/network/provider-status` looks at 32 devices at most. Its `reason_code` `withheld` covers three checks, and nothing says which one failed. According to the server's source (December 2026), a risky address (a VPN, or one registered in another country) and a quarantined certificate stop a device from being offered at all. An address that isn't recognised as a home connection only keeps it out of the quality list and out of residential-only proxies. That one is very common, so don't call the device blocked.
 - A device that shares keeps one connection for IPv4 and one for IPv6, if it has both. Its `uptime_last_24h` is the sum over its connections, so it can be 48 hours, and `api.SharingDays` stops at 24. One connection from an address that fails a check is enough for `withheld`.
+- `/network/clients` has the devices that are signed in, without the hosted proxies. Its `connections` are only those that are open now, and `auth_time` is when a device last connected or signed in, to the hour. So nothing says when a device went offline. `provide_mode` is 3 for a device that shares with everyone, and missing for any other. `device_spec` is what the app says, and URnetwork's own program for sharing says nothing.
+- URnetwork's server drops a device that hasn't connected for 30 days from the list, and its app has to sign in again. That is in its source (`TopLevelClientIdleExpiration`), not in the specification, and it has changed before, so `ur` says "about 30 days".
+- A reliability is added up over the connections too, so it can be 2, and `ur devices` stops at 100%. `connected_events_last_24h` leaves out connections that have closed, so it isn't a history.
+- `/network/provider-status` without `format=compact` has the English texts. `has_value` false means that a score isn't measured, although its `value` is 0. A device that is `withheld` has no weights and tiers. A tier above its maximum, or a weight that doesn't pass, means that people get the device only when the others run out. `?client_id=` asks for one device that the 32 leave out. It refuses with `Provider client not found in this network.` for one that doesn't share at all. A device that shares only with the account's own devices has a status, `network_only`, although `/network/clients` gives it no `provide_mode`, so without a status `ur` says "not with everyone" and not "no".
+- `search_interest_last_24h` in `/stats/providers` and `appearances` in `/network/provider-status` count the same thing: how often URnetwork offered the device to somebody.
+- Nothing links a sign-in in `/network/sessions` to a device. `/network/peers` knows only the last 5 minutes. `/stats/provider-last-n` has the IDs of other people's devices, so `ur` doesn't use it.
 - There is no live stream of statistics, and byte counts in real time exist only inside the program that shares the connection. For the last 24 hours, `/stats/providers-overview-last-n` gives new figures about once a minute. For 3, 7 and 30 days it answered with a 503 or not at all on 2026-12-27, and so did `/stats/providers-overview-last-90`. That is why `ur earnings` has no chart and no live view.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 
