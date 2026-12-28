@@ -11,10 +11,12 @@ Last updated: 2026-12-28
 | Change how tables, cards, JSON, sizes or dates print   | `internal/cli/output.go`         | All commands share these helpers                                                                   |
 | Change a prompt                                        | `internal/cli/prompt.go`         | The `Prompter` interface, and how it is drawn with huh                                             |
 | Change signing in or out                               | `internal/cli/login.go`          | Auth codes and API keys. `internal/credentials/store.go` saves the result                          |
+| Change what Ctrl-C or a closed pipe does               | `internal/cli/signals.go`        | How a command is cancelled. `internal/cli/closed_pipe.go` is for a reader that has gone            |
+| Change what `ur --version` says                        | `internal/cli/version.go`        | A release, or what Go recorded                                                                     |
 | Change when a sign-in is renewed                       | `internal/cli/app.go`            | `clientFor` renews it. `internal/credentials/token.go` says when it is due                         |
 | Call another API route                                 | `internal/api/client.go`         | `do` has the retries and the check for refusals. The routes are in the files beside it, by subject |
 | Give the tests an API route or a failure               | `internal/api/apitest/server.go` | The stand-in that the command tests talk to                                                        |
-| Change how a typed place is understood                 | `internal/location/location.go`  | Common names, fuzzy search, and what is ambiguous                                                  |
+| Change how a typed place is understood                 | `internal/location/location.go`  | Fuzzy search, and what is ambiguous. `names.go` beside it has common names and state codes         |
 | Change `--locations`, or the Free plan's one place     | `internal/cli/locations.go`      | `choosePlaces` and `allowsSeveralPlaces`, for `ur mux` and `ur check`                              |
 | Change how hosted proxies are made, listed or removed  | `internal/cli/proxy.go`          | All of `ur proxy`                                                                                  |
 | Change a proxy's name, stored place or URLs            | `internal/proxy/proxy.go`        | Reads and writes the note that holds the place, and completes the URLs                             |
@@ -55,12 +57,12 @@ Last updated: 2026-12-28
 | -------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `cmd/ur/`                        | The program                                               | `main.go`                                                                                |
 | `internal/cli/`                  | Commands, and everything that people read                 | `app.go`, `root.go`, `errors.go`, `output.go`, `device_link.go`, `mux_session.go`        |
-| `internal/api/`                  | Client for URnetwork's API                                | `client.go`, `errors.go`, `proxies.go`, `devices.go`, `sharing.go`, `earnings.go`        |
+| `internal/api/`                  | Client for URnetwork's API                                | `client.go`, `errors.go`, `list.go`, `proxies.go`, `devices.go`, `sharing.go`            |
 | `internal/api/apitest/`          | Stand-in for the API, for tests                           | `server.go`, `places.go`                                                                 |
 | `internal/settings/`             | The settings folder and its locks                         | `settings.go`                                                                            |
 | `internal/credentials/`          | The saved sign-in                                         | `store.go`, `token.go`                                                                   |
-| `internal/atomicfile/`           | Files that are replaced whole or not at all               | `atomicfile.go`                                                                          |
-| `internal/location/`             | From typed words to one place                             | `location.go`, `testdata/`                                                               |
+| `internal/atomicfile/`           | Files that are replaced whole or not at all               | `atomicfile.go`, `in_use_windows.go`                                                     |
+| `internal/location/`             | From typed words to one place                             | `location.go`, `names.go`, `testdata/`                                                   |
 | `internal/proxy/`                | Hosted proxies, as people see them                        | `proxy.go`                                                                               |
 | `internal/websites/`             | Which addresses are allowed, and what failures are called | `host.go`, `websites.go`                                                                 |
 | `internal/websites/websitetest/` | Stand-in for websites, for tests                          | `network.go`, `dial.go`                                                                  |
@@ -81,38 +83,38 @@ Last updated: 2026-12-28
 
 (The 30 to know first. Chosen by hand, not a full index.)
 
-| Symbol                    | File:line-range                         | Kind      |
-| ------------------------- | --------------------------------------- | --------- |
-| `App`                     | `internal/cli/app.go:37-63`             | struct    |
-| `App.Run`                 | `internal/cli/app.go:95-117`            | method    |
-| `App.clientFor`           | `internal/cli/app.go:156-175`           | method    |
-| `App.rootCommand`         | `internal/cli/root.go:9-31`             | method    |
-| `App.explain`             | `internal/cli/errors.go:39-56`          | method    |
-| `App.choosePlaces`        | `internal/cli/locations.go:191-215`     | method    |
-| `Prompter`                | `internal/cli/prompt.go:21-30`          | interface |
-| `deviceKeeper`            | `internal/cli/device_link.go:45-54`     | struct    |
-| `muxSession`              | `internal/cli/mux_session.go:35-55`     | struct    |
-| `api.Client`              | `internal/api/client.go:49-55`          | struct    |
-| `api.Client.do`           | `internal/api/client.go:127-163`        | method    |
-| `api.Location`            | `internal/api/locations.go:19-35`       | struct    |
-| `api.RefusalError`        | `internal/api/errors.go:17-24`          | struct    |
-| `api.UnknownOutcomeError` | `internal/api/errors.go:55-57`          | struct    |
-| `apitest.Server`          | `internal/api/apitest/server.go:92-113` | struct    |
-| `credentials.Store`       | `internal/credentials/store.go:28-31`   | struct    |
-| `credentials.Token`       | `internal/credentials/token.go:25-31`   | struct    |
-| `location.Resolve`        | `internal/location/location.go:130-170` | function  |
-| `proxy.Proxy`             | `internal/proxy/proxy.go:40-54`         | struct    |
-| `fleet.Device`            | `internal/fleet/fleet.go:16-33`         | struct    |
-| `earnings.Week`           | `internal/earnings/weeks.go:31-43`      | struct    |
-| `websites.Dialer`         | `internal/websites/websites.go:13-15`   | interface |
-| `websites.CheckAddress`   | `internal/websites/websites.go:44-55`   | function  |
-| `exit.Exit`               | `internal/exit/exit.go:112-124`         | struct    |
-| `exit.Network`            | `internal/exit/exit.go:72-81`           | interface |
-| `exit.OpenNetwork`        | `internal/exit/sdk.go:59-73`            | function  |
-| `fetch.Client`            | `internal/fetch/fetch.go:38-41`         | struct    |
-| `check.Report`            | `internal/check/report.go:29-36`        | struct    |
-| `mux.Rotation`            | `internal/mux/rotation.go:70-79`        | struct    |
-| `text.Printable`          | `internal/text/text.go:94-105`          | function  |
+| Symbol                    | File:line-range                          | Kind      |
+| ------------------------- | ---------------------------------------- | --------- |
+| `App`                     | `internal/cli/app.go:39-68`              | struct    |
+| `App.Run`                 | `internal/cli/app.go:100-128`            | method    |
+| `App.clientFor`           | `internal/cli/app.go:195-217`            | method    |
+| `App.rootCommand`         | `internal/cli/root.go:11-37`             | method    |
+| `App.explain`             | `internal/cli/errors.go:36-56`           | method    |
+| `App.choosePlaces`        | `internal/cli/locations.go:223-247`      | method    |
+| `Prompter`                | `internal/cli/prompt.go:28-37`           | interface |
+| `deviceKeeper`            | `internal/cli/device_link.go:53-62`      | struct    |
+| `muxSession`              | `internal/cli/mux_session.go:35-55`      | struct    |
+| `api.Client`              | `internal/api/client.go:51-59`           | struct    |
+| `api.Client.do`           | `internal/api/client.go:135-185`         | method    |
+| `api.Location`            | `internal/api/locations.go:19-35`        | struct    |
+| `api.RefusalError`        | `internal/api/errors.go:17-24`           | struct    |
+| `api.UnknownOutcomeError` | `internal/api/errors.go:57-59`           | struct    |
+| `apitest.Server`          | `internal/api/apitest/server.go:112-134` | struct    |
+| `credentials.Store`       | `internal/credentials/store.go:31-34`    | struct    |
+| `credentials.Token`       | `internal/credentials/token.go:25-34`    | struct    |
+| `location.Resolve`        | `internal/location/location.go:128-165`  | function  |
+| `proxy.Proxy`             | `internal/proxy/proxy.go:40-57`          | struct    |
+| `fleet.Device`            | `internal/fleet/fleet.go:17-35`          | struct    |
+| `earnings.Week`           | `internal/earnings/weeks.go:31-43`       | struct    |
+| `websites.Dialer`         | `internal/websites/websites.go:14-16`    | interface |
+| `websites.CheckAddress`   | `internal/websites/websites.go:45-61`    | function  |
+| `exit.Exit`               | `internal/exit/exit.go:112-124`          | struct    |
+| `exit.Network`            | `internal/exit/exit.go:72-81`            | interface |
+| `exit.OpenNetwork`        | `internal/exit/sdk.go:59-73`             | function  |
+| `fetch.Client`            | `internal/fetch/fetch.go:42-45`          | struct    |
+| `check.Report`            | `internal/check/report.go:29-37`         | struct    |
+| `mux.Rotation`            | `internal/mux/rotation.go:71-82`         | struct    |
+| `text.Printable`          | `internal/text/text.go:110-121`          | function  |
 
 ## Integration Points
 
@@ -133,12 +135,12 @@ Last updated: 2026-12-28
 - `AGENTS.md` has the conventions, and the traps in URnetwork's API and SDK. This list only has what it leaves out.
 - "Proxy" means two things: `internal/proxy` is about proxies that URnetwork hosts, and `internal/mux` is the one on this computer. They share no code.
 - Five types are called `Device`: `api.Device` (what the API lists), `fleet.Device` (that and how its sharing goes), `exit.Device` (a connection to one place), and the stand-ins in `apitest` and `exittest`.
-- A nil `*api.Location` isn't a mistake. It means the best available (`internal/cli/locations.go:189`).
-- `sdkDevice.DialContext` is safe despite its name, because it calls the SDK's `DialTunnelOnlyContext` (`internal/exit/sdk.go:187`).
-- `internal/fetch` and `internal/mux` don't import `internal/exit`. They take any `websites.Dialer`, and `mux` finds out by a type assertion whether it carries UDP (`internal/mux/socks.go:232`).
-- Two refusals are only recognised by URnetwork's exact words: `saysDeviceIsGone` (`internal/cli/device_link.go:32`) and `notSharing` (`internal/api/sharing.go:205`). If URnetwork changes them, they become ordinary errors.
-- `ur devices` takes most of its words for how sharing goes from `sharingStates` in `internal/cli/earnings.go:298`, so a change there shows in both commands.
-- In `apitest`, proxies and devices have the same routes, so a `Fault` for `PathCreateProxy` also hits `PathCreateDevice` (`internal/api/apitest/server.go:43`).
+- A nil `*api.Location` isn't a mistake. It means the best available (`internal/cli/locations.go:222`).
+- `sdkDevice.DialContext` is safe despite its name, because it calls the SDK's `DialTunnelOnlyContext` (`internal/exit/sdk.go:210`).
+- `internal/fetch` and `internal/mux` don't import `internal/exit`. They take any `websites.Dialer`, and `mux` finds out by a type assertion whether it carries UDP (`internal/mux/socks.go:236`).
+- Three refusals are only recognised by URnetwork's words: `saysDeviceIsGone` (`internal/cli/device_link.go:38`), `saysAgentKey` (`internal/cli/login.go:22`) and `notSharing` (`internal/api/sharing.go:206`). If URnetwork changes them, they become ordinary errors.
+- `ur devices` and `ur earnings` take their words for how sharing goes from `sharingStates` in `internal/cli/device_card.go:94`, for people and for the JSON. So a change there shows in both commands.
+- In `apitest`, proxies and devices have the same routes, so a `Fault` for `PathCreateProxy` also hits `PathCreateDevice` (`internal/api/apitest/server.go:44`).
 - `internal/location/testdata/` has answers that the real API gave. A few tests about file permissions only run on Unix (`umask_test.go`).
 - Nothing runs the tests by itself. There is no CI in the repository, and Trunk's hooks only format and lint.
 - Nothing in the repository sets `version` in `cmd/ur/main.go`. Builds without it show what Go recorded.
