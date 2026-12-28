@@ -105,22 +105,29 @@ func TestFetchFromPlaces(test *testing.T) {
 func TestFetchesAtTheSameTime(test *testing.T) {
 	fixture, network := newFetchFixture(test)
 	const together = 3
-	var arrived sync.WaitGroup
-	arrived.Add(together)
+	var arrived atomic.Int64
+	allArrived := make(chan struct{})
 	var during atomic.Value
-	network.AddSite("site.example", func(response http.ResponseWriter, _ *http.Request) {
-		arrived.Done()
-		arrived.Wait() // so that all of them are there at once
+	network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
+		if arrived.Add(1) == together {
+			close(allArrived)
+		}
+		select {
+		case <-allArrived: // so that all of them are there at once
+		case <-request.Context().Done(): // or the test would wait for one that failed
+		}
 		during.CompareAndSwap(nil, fixture.deviceNames())
 		_, _ = io.WriteString(response, "the page")
 	})
+	ctx, cancel := context.WithTimeout(test.Context(), time.Minute)
+	defer cancel()
 	var fetches sync.WaitGroup
 	for range together {
 		app := *fixture.app
 		var stdout, stderr strings.Builder
 		app.Stdout, app.Stderr = &stdout, &stderr
 		fetches.Go(func() {
-			if exitCode := app.Run(context.Background(), []string{"fetch", "site.example"}); exitCode != 0 || stdout.String() != "the page" {
+			if exitCode := app.Run(ctx, []string{"fetch", "site.example"}); exitCode != 0 || stdout.String() != "the page" {
 				test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout.String(), stderr.String())
 			}
 		})
@@ -150,6 +157,29 @@ func TestFetchThatCannotRemoveItsDevice(test *testing.T) {
 	fixture.expectDevices()
 	if removals := fixture.server.Requests(apitest.PathRemoveDevice); len(removals) != 3 || !strings.Contains(removals[1].Body, left) {
 		test.Errorf("the removals are %+v, want the second one to be of %s", removals, left)
+	}
+}
+
+func TestFetchRemembersEveryDeviceThatIsLeft(test *testing.T) {
+	fixture, _ := newFetchFixture(test)
+	refusal := apitest.Fault{Refusal: "Not today."}
+	for _, step := range []struct {
+		faults []apitest.Fault
+		left   []string
+	}{
+		{[]apitest.Fault{refusal}, []string{"ur fetch"}},
+		{[]apitest.Fault{refusal, refusal}, []string{"ur fetch", "ur fetch"}},
+		{[]apitest.Fault{refusal}, []string{"ur fetch"}}, // the first one, because the others could be removed
+		{nil, nil},
+	} {
+		fixture.server.Fail(apitest.PathRemoveDevice, step.faults...)
+		if stdout, _ := fixture.mustRun("fetch", "site.example"); stdout != "the page" {
+			test.Errorf("stdout = %q, want the page", stdout)
+		}
+		fixture.expectDevices(step.left...)
+	}
+	if left, err := filepath.Glob(filepath.Join(fixture.settingsPath(), "*.device")); err != nil || len(left) != 0 {
+		test.Errorf("ur left %q, %v", left, err)
 	}
 }
 

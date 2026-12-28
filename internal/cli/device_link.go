@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,22 +65,24 @@ func (keeper *deviceKeeper) quietClient(ctx context.Context) (*api.Client, error
 }
 
 // connect adds a device to the account and starts to connect to every destination.
-// When that fails, it takes the device away again. It first removes a device that is
-// still in the record, from an earlier command or an attempt that failed.
+// When that fails, it takes the device away again. It first removes the devices that
+// are still in the record, from an earlier command or an attempt that failed.
 func (keeper *deviceKeeper) connect(
 	ctx context.Context, client *api.Client, destinations []exit.Destination,
 ) (*deviceLink, error) {
-	if leftover := keeper.claim.record.leftover(); leftover != "" {
-		// It can be on another account, or gone already. Either way, it is no reason
-		// not to connect.
-		_ = removeDevice(ctx, client, leftover)
+	var stillThere []string
+	for _, leftover := range keeper.claim.record.devices() {
+		// That is no reason not to connect. The next one tries again.
+		if err := removeDevice(ctx, client, leftover); err != nil {
+			stillThere = append(stillThere, leftover)
+		}
 	}
 	device, err := client.CreateDevice(ctx, api.NewDevice{Name: keeper.claim.deviceName()})
 	if err != nil {
 		command := keeper.claim.command()
 		return nil, failedChange(err, "add `"+command+"` to your devices", "`"+command+"` was added to your devices", listOfDevices)
 	}
-	keeper.claim.record.keep(device.ClientID)
+	keeper.claim.record.keep(append(stillThere, device.ClientID))
 	link := &deviceLink{deviceID: device.ClientID}
 	if err := keeper.open(ctx, client, link, destinations); err != nil {
 		return nil, errors.Join(err, keeper.disconnect(ctx, link))
@@ -157,11 +160,12 @@ func (keeper *deviceKeeper) disconnect(ctx context.Context, link *deviceLink) er
 			keeper.claim.command(), err,
 		)
 	}
-	keeper.claim.record.clear()
+	keeper.claim.record.drop(link.deviceID)
 	return nil
 }
 
-// removeDevice removes a device. It is fine if somebody else has done that.
+// removeDevice removes a device. It is fine if somebody else has done that, or if the
+// device is on another account.
 func removeDevice(ctx context.Context, client *api.Client, deviceID string) error {
 	err := client.RemoveDevice(ctx, deviceID)
 	var refusal *api.RefusalError
@@ -209,10 +213,12 @@ func (claim deviceClaim) deviceName() string {
 	return fmt.Sprintf("%s %d", claim.command(), claim.number)
 }
 
-// deviceRecord is a file with the ID of the device that a command has on the account.
-// It is for the next one with the same name and number, in case this one can't remove the
-// device, such as when the computer loses its power. Without the file, the device
-// would stay until URnetwork removes it, which is why nothing here is an error.
+// deviceRecord is a file with the IDs of the devices that a command has on the account:
+// its own, and any that an earlier one left and that couldn't be removed yet. It is for
+// the next one with the same name and number, in case this one can't remove them, such as
+// when the computer loses its power. Without the file, they would stay until URnetwork
+// removes them, which is why nothing here is an error. Only the command that has the
+// number touches the file.
 type deviceRecord struct {
 	path string // empty when there is no place for the file
 }
@@ -225,21 +231,30 @@ func newDeviceRecord(directory settings.Directory, name string, number int) devi
 	return deviceRecord{path: filepath.Join(folder, fmt.Sprintf("%s-%d.device", name, number))}
 }
 
-// leftover returns the ID in the file, or nothing.
-func (record deviceRecord) leftover() string {
+// devices returns the IDs in the file, which has one on each line.
+func (record deviceRecord) devices() []string {
 	if record.path == "" {
-		return ""
+		return nil
 	}
 	contents, err := os.ReadFile(record.path)
-	deviceID := strings.TrimSpace(string(contents))
-	if err != nil || uuid.Validate(deviceID) != nil {
-		return ""
+	if err != nil {
+		return nil
 	}
-	return deviceID
+	return slices.DeleteFunc(strings.Fields(string(contents)), func(word string) bool { return uuid.Validate(word) != nil })
 }
 
-func (record deviceRecord) keep(deviceID string) {
+// drop takes a device that is gone out of the file.
+func (record deviceRecord) drop(deviceID string) {
+	record.keep(slices.DeleteFunc(record.devices(), func(kept string) bool { return kept == deviceID }))
+}
+
+// keep replaces what is in the file. Without any devices, there is no file.
+func (record deviceRecord) keep(deviceIDs []string) {
 	if record.path == "" {
+		return
+	}
+	if len(deviceIDs) == 0 {
+		_ = os.Remove(record.path)
 		return
 	}
 	file, err := atomicfile.Create(record.path, recordMode)
@@ -251,14 +266,8 @@ func (record deviceRecord) keep(deviceID string) {
 	if err := file.Chmod(recordMode); err != nil {
 		return
 	}
-	if _, err := fmt.Fprintln(file, deviceID); err != nil {
+	if _, err := fmt.Fprintln(file, strings.Join(deviceIDs, "\n")); err != nil {
 		return
 	}
 	_ = file.Commit()
-}
-
-func (record deviceRecord) clear() {
-	if record.path != "" {
-		_ = os.Remove(record.path)
-	}
 }
