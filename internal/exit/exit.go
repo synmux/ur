@@ -111,7 +111,8 @@ type Exit struct {
 	now    func() time.Time
 
 	mutex sync.Mutex
-	// aloneSince is when nobody was there any more. It is zero while somebody is.
+	// aloneSince is when nobody was there any more, or when Renew last began or ended.
+	// Status sets it to zero while somebody is there.
 	aloneSince time.Time
 	// seen are the people who were there since the latest renewal, by their IDs.
 	// Websites can know the addresses of those who have left too, and they can come
@@ -209,6 +210,7 @@ func (exit *Exit) Renew(ctx context.Context) bool {
 	exit.aloneSince = exit.now()
 	exit.mutex.Unlock()
 	exit.device.Avoid(known)
+	defer exit.waitAnew() // because those who come next have only just begun
 
 	searching, cancel := context.WithTimeout(ctx, longestSearch)
 	defer cancel()
@@ -223,6 +225,13 @@ func (exit *Exit) Renew(ctx context.Context) bool {
 		}
 	}
 	return true
+}
+
+// waitAnew gives people all the time again before Status calls their absence a problem.
+func (exit *Exit) waitAnew() {
+	exit.mutex.Lock()
+	defer exit.mutex.Unlock()
+	exit.aloneSince = exit.now()
 }
 
 // DialContext opens a connection to a website, given as a host and port. It refuses

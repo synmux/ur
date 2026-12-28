@@ -213,6 +213,24 @@ func TestRenewingIsNoProblemByItself(test *testing.T) {
 	})
 }
 
+// The people who are asked again after a search for nothing need some seconds.
+func TestSearchForNothingLeavesTimeToReconnect(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		device := exittest.NewDevice(nil, "Iceland")
+		device.Join(1)
+		current := exit.New(device, time.Now)
+		device.RunOut()
+		if current.Renew(test.Context()) {
+			test.Fatal("Renew found somebody new")
+		}
+		device.Leave(nil)
+		time.Sleep(10 * time.Second)
+		expectStatus(test, current, exit.Status{})
+		time.Sleep(20 * time.Second)
+		expectStatus(test, current, exit.Status{Problem: exit.ErrNobody})
+	})
+}
+
 func newExit(test *testing.T) (*exit.Exit, *websitetest.Network) {
 	test.Helper()
 	sites := websitetest.New(test)
