@@ -32,7 +32,7 @@ func (app *App) accountCommand() *cobra.Command {
 			"When URnetwork renews some of it, that part starts again from nothing used, " +
 			"so this isn't a record of everything you have ever used.\n\n" +
 			"URnetwork reserves some data for each open connection. What a connection doesn't use comes back when it closes.",
-		Args: cobra.NoArgs,
+		Args: noArguments,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return app.showAccount(command.Context(), asJSON)
 		},

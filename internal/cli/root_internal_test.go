@@ -1,0 +1,56 @@
+package cli
+
+import (
+	"runtime/debug"
+	"testing"
+
+	"github.com/spf13/cobra"
+)
+
+func TestExcludingFlags(test *testing.T) {
+	for _, testCase := range []struct {
+		given []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"--http"}, ""},
+		{[]string{"--http", "--other"}, ""},
+		{[]string{"--json", "--http"}, "ur can't use --http and --json at the same time"},
+		{[]string{"--json=false", "--socks", "--http"}, "ur can't use --http, --socks and --json at the same time"},
+	} {
+		command := &cobra.Command{Use: "example"}
+		for _, name := range []string{"http", "socks", "json", "other"} {
+			command.Flags().Bool(name, false, "")
+		}
+		if err := command.ParseFlags(testCase.given); err != nil {
+			test.Fatal(err)
+		}
+		message := ""
+		if err := excludingFlags(command, "http", "socks", "json"); err != nil {
+			message = err.Error()
+		}
+		if message != testCase.want {
+			test.Errorf("%q gave %q, want %q", testCase.given, message, testCase.want)
+		}
+	}
+}
+
+func TestReadVersion(test *testing.T) {
+	for _, testCase := range []struct{ set, recorded, want string }{
+		{"1.2.3", "v1.0.0", "1.2.3"},
+		{"v1.2.3", "", "1.2.3"},
+		{"", "v1.0.0", "1.0.0"}, // after `go install`
+		{"", "(devel)", ""},
+		{"", "", ""},
+	} {
+		version := readVersion(testCase.set, func() (*debug.BuildInfo, bool) {
+			return &debug.BuildInfo{Main: debug.Module{Version: testCase.recorded}}, true
+		})
+		if version != testCase.want {
+			test.Errorf("readVersion(%q) = %q when Go recorded %q, want %q", testCase.set, version, testCase.recorded, testCase.want)
+		}
+	}
+	if version := readVersion("", func() (*debug.BuildInfo, bool) { return nil, false }); version != "" {
+		test.Errorf("readVersion = %q without a record, want nothing", version)
+	}
+}

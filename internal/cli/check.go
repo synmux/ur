@@ -24,6 +24,9 @@ import (
 // signing in can go on for ever.
 const longestRedirect = 80
 
+// errNotReached is what is in the way of a place whose turn never came.
+var errNotReached = errors.New("ur stopped before it got to this place")
+
 // checkChoices are the options of `ur check`.
 type checkChoices struct {
 	// locations are the names that the user typed. None means the best available.
@@ -72,8 +75,8 @@ func (app *App) checkCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "check <address>",
 		Short: "See whether a website works from other places",
-		Long: "Ask for a web page through URnetwork, and show whether it works and how long it takes. " +
-			"With --locations, it asks from several places at once.\n\n" +
+		Long: "Ask for a web page through URnetwork, from one place or from several, " +
+			"and show whether it works and how long it takes.\n\n" +
 			"A website works if it answers with a status from 200 to 299, after any redirects. " +
 			"With --tcp, ur only connects to a port, and that is enough. " +
 			"With --ping, it sends pings, which only some of the people who share their connection can pass on. " +
@@ -89,7 +92,10 @@ func (app *App) checkCommand() *cobra.Command {
 			"A single try without an answer doesn't count, because it can be the fault of the connection, but two do.",
 		Example: "ur check example.com\nur check example.com --locations germany,japan,brazil\n" +
 			"ur check --tcp example.com:5432 --locations 'berlin,\"atlanta, georgia\"'\nur check --ping example.com",
-		Args: func(_ *cobra.Command, arguments []string) error {
+		Args: func(command *cobra.Command, arguments []string) error {
+			if err := excludingFlags(command, "tcp", "ping"); err != nil {
+				return err
+			}
 			switch len(arguments) {
 			case 0:
 				return errors.New("say what to check, such as `ur check example.com`")
@@ -104,8 +110,6 @@ func (app *App) checkCommand() *cobra.Command {
 		RunE: func(command *cobra.Command, arguments []string) error {
 			parse := check.ParsePage
 			switch {
-			case useTCP && usePing:
-				return errors.New("ur can't use --tcp and --ping at the same time")
 			case useTCP:
 				parse = check.ParseTCP
 			case usePing:
@@ -125,6 +129,7 @@ func (app *App) checkCommand() *cobra.Command {
 	command.Flags().BoolVar(&useTCP, "tcp", false, "Only connect to a host and port, such as example.com:5432")
 	command.Flags().BoolVar(&usePing, "ping", false, "Only send pings (ICMP) to a name or an IPv4 address")
 	addJSONFlag(command, &choices.asJSON)
+	command.MarkFlagsMutuallyExclusive("tcp", "ping")
 	return command
 }
 
@@ -156,20 +161,40 @@ func (app *App) runCheck(ctx context.Context, target check.Target, choices check
 	defer claim.release()
 	keeper := &deviceKeeper{app: app, claim: claim, signIn: signIn}
 	var checked []placeCheck
+	var stopped error // why ur didn't get to every place, if it didn't
 	for group := range slices.Chunk(places, atOnce) {
-		results, err := app.checkFrom(ctx, client, keeper, target, group)
-		if err != nil {
-			return err
+		if stopped != nil {
+			checked = append(checked, uncheckedPlaces(group, errNotReached)...)
+			continue
 		}
+		var results []placeCheck
+		results, stopped = app.checkFrom(ctx, client, keeper, target, group)
 		checked = append(checked, results...)
 	}
-	if err := app.showChecks(target, checked, choices.asJSON); err != nil {
-		return err
+	isDone := func(result placeCheck) bool { return result.Outcome() != check.Unchecked }
+	// What is known about some places is worth showing, although the rest is missing.
+	if stopped == nil || slices.ContainsFunc(checked, isDone) {
+		if err := app.showChecks(target, checked, choices.asJSON); err != nil {
+			return errors.Join(stopped, err)
+		}
+	}
+	if stopped != nil {
+		return stopped
 	}
 	return summariseChecks(target, checked)
 }
 
-// checkFrom checks a target from some places at once.
+// uncheckedPlaces are the results of places that ur couldn't check.
+func uncheckedPlaces(places []*api.Location, obstacle error) []placeCheck {
+	results := make([]placeCheck, 0, len(places))
+	for _, place := range places {
+		results = append(results, placeCheck{place: place, Report: check.Report{Obstacle: obstacle}})
+	}
+	return results
+}
+
+// checkFrom checks a target from some places at once. It has a result for each of them,
+// even if an error stopped it.
 func (app *App) checkFrom(
 	ctx context.Context, client *api.Client, keeper *deviceKeeper, target check.Target, places []*api.Location,
 ) ([]placeCheck, error) {
@@ -189,11 +214,11 @@ func (app *App) checkFrom(
 	app.note("Checking %s, which %s. %s: %s.", target, patience, label, strings.Join(names, "; "))
 	link, err := keeper.connect(ctx, client, destinations)
 	if err != nil {
-		return nil, err
+		return uncheckedPlaces(places, err), err
 	}
 	if target.Kind() == check.Ping {
 		if err := keeper.addPingers(ctx, client, link, places); err != nil {
-			return nil, errors.Join(err, keeper.disconnect(ctx, link))
+			return uncheckedPlaces(places, err), errors.Join(err, keeper.disconnect(ctx, link))
 		}
 	}
 	results := make([]placeCheck, len(places))
@@ -204,7 +229,7 @@ func (app *App) checkFrom(
 	checking.Wait()
 	// The result is what counts, so this doesn't make the command fail.
 	if err := keeper.disconnect(ctx, link); err != nil {
-		app.note("Warning: %v", err)
+		app.warn(err)
 	}
 	return results, ctx.Err()
 }
@@ -226,7 +251,7 @@ func (app *App) checkThrough(ctx context.Context, target check.Target, link *dev
 	switch {
 	case err != nil:
 		result.Obstacle = err
-	case result.Outcome() == check.Unreachable:
+	case result.Outcome() == check.Unreachable, result.Outcome() == check.Unsteady:
 		result.Obstacle = whyNobodyCarries(through.Status())
 	}
 	return result
@@ -304,6 +329,9 @@ func (result placeCheck) name() string {
 func describeCheck(target check.Target, result placeCheck) string {
 	switch result.Outcome() {
 	case check.Unchecked:
+		if len(result.Tries) > result.Failures() {
+			return "not checked to the end: " + describeProblem(result.Problem())
+		}
 		return "not checked: " + describeProblem(result.Problem())
 	case check.Unreachable:
 		return describeProblem(result.Problem())
@@ -335,8 +363,11 @@ func describeCheck(target check.Target, result placeCheck) string {
 // describeProblem says what went wrong on one line, without a capital letter, because it
 // stands next to other things. Nothing went wrong if there is no problem.
 func describeProblem(problem error) string {
-	if problem == nil {
+	switch {
+	case problem == nil:
 		return ""
+	case isCancelled(problem):
+		return "you cancelled"
 	}
 	return text.Printable(strings.ReplaceAll(problem.Error(), "\n", " "))
 }

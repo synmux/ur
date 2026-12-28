@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"charm.land/fang/v2"
 	"charm.land/lipgloss/v2"
 
 	"github.com/synmux/ur/internal/api"
@@ -26,21 +25,22 @@ func isCancelled(err error) bool {
 
 // printError shows an error as one plain sentence, with what to do about it
 // where ur knows.
-func (app *App) printError(output io.Writer, _ fang.Styles, err error) {
+func (app *App) printError(err error) {
 	message := app.explain(err)
-	if isCancelled(err) {
-		_, _ = lipgloss.Fprintln(output, message)
-		return
+	if !isCancelled(err) {
+		message = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Red).Render("Error:") + " " + message
 	}
-	label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Red).Render("Error:")
-	_, _ = lipgloss.Fprintln(output, label, message)
+	_, _ = lipgloss.Fprintln(app.Stderr, message)
 }
 
 func (app *App) explain(err error) string {
 	var unknownOutcome *unconfirmedChangeError
+	var looseEnd *looseEndError
 	switch {
 	case errors.As(err, &unknownOutcome):
 		return sentences(err.Error())
+	case isCancelled(err) && errors.As(err, &looseEnd):
+		return "Cancelled.\n" + sentences(looseEnd.Error())
 	case isCancelled(err):
 		return "Cancelled."
 	case errors.Is(err, credentials.ErrNotSignedIn):
@@ -50,14 +50,43 @@ func (app *App) explain(err error) string {
 	case errors.Is(err, api.ErrSignInRejected):
 		return "Your sign-in no longer works. Run `ur login` to sign in again."
 	case needsPro(err):
-		return needsProExplanation
+		return sentence(errNeedsPro.Error())
 	}
-	return sentences(err.Error())
+	return sentences(err.Error()) + adviseOnRetry(err)
 }
 
-// needsProExplanation is for an account whose plan has no hosted proxies.
-const needsProExplanation = "Hosted proxies are part of URnetwork's Pro plan, which your account doesn't have. " +
-	"Use `ur mux` instead, which runs a proxy on this computer and works with every plan."
+// adviseOnRetry says when to try again, if URnetwork said so and its message doesn't.
+func adviseOnRetry(err error) string {
+	var refusal *api.RefusalError
+	var failure *api.StatusError
+	var wait time.Duration
+	switch {
+	case errors.As(err, &refusal):
+		wait = refusal.RetryAfter
+	case errors.As(err, &failure):
+		wait = failure.RetryAfter
+	}
+	if wait <= 0 || strings.Contains(strings.ToLower(err.Error()), "try again") {
+		return ""
+	}
+	return " Try again in " + describeWait(wait) + "."
+}
+
+// describeWait rounds up, because trying too early is worse than too late.
+func describeWait(wait time.Duration) string {
+	unit, name := time.Second, "second"
+	switch {
+	case wait > 90*time.Minute:
+		unit, name = time.Hour, "hour"
+	case wait > 90*time.Second:
+		unit, name = time.Minute, "minute"
+	}
+	return countOf(int((wait+unit-1)/unit), name)
+}
+
+// errNeedsPro is for an account whose plan has no hosted proxies.
+var errNeedsPro = errors.New("hosted proxies are part of URnetwork's Pro plan, which your account doesn't have. " +
+	"Use `ur mux` instead, which runs a proxy on this computer and works with every plan")
 
 // needsPro reports whether something failed only because hosted proxies aren't
 // part of the account's plan.
@@ -79,17 +108,38 @@ func sentences(message string) string {
 // sentence gives an error message a capital letter and a full stop. Messages
 // can include text from the API.
 func sentence(message string) string {
-	message = text.Printable(message)
+	message = withFullStop(message)
 	first, size := utf8.DecodeRuneInString(message)
-	if size == 0 {
-		return ""
+	if size == 0 || startsWithName(message) {
+		return message
 	}
-	message = string(unicode.ToUpper(first)) + message[size:]
-	if strings.ContainsRune(".!?", rune(message[len(message)-1])) {
+	return string(unicode.ToUpper(first)) + message[size:]
+}
+
+// startsWithName reports whether a message starts with something that is always written
+// the same way: ur, or an address such as example.com.
+func startsWithName(message string) bool {
+	word, _, _ := strings.Cut(message, " ")
+	return word == "ur" || strings.HasPrefix(word, "ur'") || strings.ContainsAny(strings.TrimRight(word, ".:,"), ".:/")
+}
+
+// withFullStop ends a message as a sentence.
+func withFullStop(message string) string {
+	message = text.Printable(message)
+	last, size := utf8.DecodeLastRuneInString(message)
+	if size == 0 || strings.ContainsRune(".!?…", last) {
 		return message
 	}
 	return message + "."
 }
+
+// looseEndError is something that a command leaves behind and that the user should know
+// about, even if they cancelled the command.
+type looseEndError struct{ problem error }
+
+func (looseEnd *looseEndError) Error() string { return looseEnd.problem.Error() }
+
+func (looseEnd *looseEndError) Unwrap() error { return looseEnd.problem }
 
 // The commands that show whether URnetwork made a change.
 const (

@@ -109,7 +109,7 @@ func (fixture *fixture) saveToken(secret string) {
 	if err != nil {
 		fixture.test.Fatal(err)
 	}
-	if err := fixture.store.Save(token); err != nil {
+	if err := fixture.store.Save(context.Background(), token); err != nil {
 		fixture.test.Fatal(err)
 	}
 }
@@ -340,13 +340,13 @@ func TestRenewalKeepsANewerChoice(test *testing.T) {
 		"signed in to another account": {
 			change: func(store *credentials.Store) error {
 				token, err := credentials.ParseToken(other)
-				return errors.Join(err, store.Save(token))
+				return errors.Join(err, store.Save(context.Background(), token))
 			},
 			want: other,
 		},
 		"signed out": {
 			change: func(store *credentials.Store) error {
-				_, err := store.Delete()
+				_, err := store.Delete(context.Background())
 				return err
 			},
 			wantError: credentials.ErrNotSignedIn,
@@ -492,24 +492,34 @@ func TestLocations(test *testing.T) {
 		test.Errorf("got:\n%s\nwant:\n%s", stdout, want)
 	}
 	fixture.mustFail(`URnetwork has nowhere called "zzzz" right now.`, "locations", "zzzz")
+	// Two places with one name have to look different, and so that ur understands it.
+	stdout, _ = fixture.mustRun("locations", "georgia")
+	for _, want := range []string{"\nGeorgia, GE ", "\nGeorgia, United States "} {
+		if !strings.Contains(stdout, want) {
+			test.Errorf("got:\n%s\nwant %q in it", stdout, want)
+		}
+	}
+	fixture.mustFail(`URnetwork has nowhere called "zzzz" right now.`, "locations", "zzzz", "--json")
 
-	stdout, _ = fixture.mustRun("locations", "munich", "--json")
-	var places []map[string]any
-	if err := json.Unmarshal([]byte(stdout), &places); err != nil {
+	stdout, _ = fixture.mustRun("location", "munich", "--json")
+	var found struct {
+		Locations []map[string]any `json:"locations"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &found); err != nil {
 		test.Fatal(err)
 	}
+	places := found.Locations
 	if len(places) != 1 || places[0]["label"] != "Munich, Bavaria, Germany" || places[0]["stable"] != false {
 		test.Errorf("places = %v", places)
-	}
-	if stdout, _ = fixture.mustRun("locations", "zzzz", "--json"); stdout != "[]\n" {
-		test.Errorf("no places as JSON = %q, want an empty list", stdout)
 	}
 }
 
 func TestNoCountries(test *testing.T) {
 	fixture := newFixture(test)
-	fixture.server.Fail(apitest.PathCountries, apitest.Fault{Status: http.StatusOK, Body: `{"locations":[]}`})
+	nothing := apitest.Fault{Status: http.StatusOK, Body: `{"locations":[]}`}
+	fixture.server.Fail(apitest.PathCountries, nothing, nothing)
 	fixture.mustFail("URnetwork lists no countries right now.", "locations")
+	fixture.mustFail("URnetwork lists no countries right now.", "locations", "--json")
 }
 
 func TestCreateListAndURL(test *testing.T) {
@@ -551,7 +561,7 @@ func TestCreateListAndURL(test *testing.T) {
 
 func TestProxyJSON(test *testing.T) {
 	fixture := newSignedInFixture(test)
-	if stdout, _ := fixture.mustRun("proxy", "list", "--json"); stdout != "[]\n" {
+	if stdout, _ := fixture.mustRun("proxy", "list", "--json"); stdout != "{\n  \"proxies\": []\n}\n" {
 		test.Errorf("no proxies as JSON = %q, want an empty list", stdout)
 	}
 	var created, shown map[string]any
@@ -572,8 +582,8 @@ func TestProxyJSON(test *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &shown); err != nil {
 		test.Fatal(err)
 	}
-	if _, found := shown["created"]; !found {
-		test.Errorf("shown = %v, want when the proxy was created", shown)
+	if want := record.CreateTime.UTC().Format(time.RFC3339); shown["created"] != want {
+		test.Errorf("shown = %v, want that the proxy was created at %s", shown, want)
 	}
 	delete(shown, "created") // URnetwork doesn't send it when it creates a proxy
 	if !maps.Equal(shown, created) {
@@ -609,15 +619,27 @@ func TestResidentialOnlyIsShownWhereverAProxyIs(test *testing.T) {
 			test.Errorf("list lacks %q:\n%s", want, listed)
 		}
 	}
+	// Nobody knows about a proxy that another app made.
+	fixture.server.AddProxy("another", "", time.Now())
 	listed, _ = fixture.mustRun("proxy", "list", "--json")
-	if count := strings.Count(listed, "residential_only"); count != 1 {
-		test.Errorf("list as JSON marks %d proxies as residential only, want 1:\n%s", count, listed)
+	var decoded struct {
+		Proxies []map[string]any `json:"proxies"`
+	}
+	if err := json.Unmarshal([]byte(listed), &decoded); err != nil {
+		test.Fatal(err)
+	}
+	marks := map[any]any{}
+	for _, shown := range decoded.Proxies {
+		marks[shown["name"]] = shown["residential_only"]
+	}
+	if want := map[any]any{"germany": false, "germany-2": true, "another": nil}; !maps.Equal(marks, want) {
+		test.Errorf("list as JSON says who is residential only: %v, want %v", marks, want)
 	}
 
 	fixture.app.Interactive = true
 	fixture.prompter.pick = "germany-2 (Germany, residential only)"
 	fixture.mustRun("proxy", "url")
-	if want := "|germany-2 (Germany, residential only)"; !strings.HasSuffix(fixture.prompter.asked[0], want) {
+	if want := "|germany-2 (Germany, residential only)|"; !strings.Contains(fixture.prompter.asked[0], want) {
 		test.Errorf("asked %q, want a choice of %q", fixture.prompter.asked[0], want)
 	}
 }
@@ -626,7 +648,7 @@ func TestCreateProblems(test *testing.T) {
 	fixture := newSignedInFixture(test)
 	fixture.server.AddProxy("Taken", "", time.Now())
 	fixture.mustFail("Say where the proxy should be", "proxy", "create")
-	fixture.mustFail(`"georgia" is more than one place. Choose one of "Georgia" or "Georgia, United States".`, "proxy", "create", "georgia")
+	fixture.mustFail(`"georgia" is more than one place. Choose one of "Georgia, GE" or "Georgia, United States".`, "proxy", "create", "georgia")
 	fixture.mustFail(`Did you mean "Germany"`, "proxy", "create", "germny")
 	fixture.mustFail(`You already have a proxy called "taken".`, "proxy", "create", "germany", "--name", "taken")
 	fixture.mustFail("You already have a proxy called", "proxy", "create", "germany", "--name", fixture.server.Proxies()[0].ClientID)
@@ -671,7 +693,7 @@ func TestCreatePicksFromLists(test *testing.T) {
 		"best available": {pick: "Best available", asked: "Where should the proxy be?", location: "ur: Best available"},
 		"two Georgias": {
 			arguments: []string{"georgia"}, pick: "Georgia, United States",
-			asked: "Which georgia? Georgia|Georgia, United States", location: "ur: Georgia, United States",
+			asked: "Which georgia? Georgia, GE|Georgia, United States", location: "ur: Georgia, United States",
 		},
 		"typing mistake": {
 			arguments: []string{"germny"}, pick: "Germany",
@@ -724,7 +746,7 @@ func TestURLProblems(test *testing.T) {
 	fixture.server.Fail(apitest.PathListProxies, unreachable, unreachable)
 	fixture.mustFail(`URnetwork gave no HTTP URL for "web".`, "proxy", "url", "web")
 	fixture.mustFail(`URnetwork gave no HTTP URL for "web".`, "proxy", "url", "web", "--json")
-	fixture.mustFail("none of the others can be", "proxy", "url", "germany", "--socks", "--http")
+	fixture.mustFail("can't use --http and --socks at the same time.", "proxy", "url", "germany", "--socks", "--http")
 	if stdout, _ := fixture.mustRun("proxy", "url", "germany"); !strings.Contains(stdout, "SOCKS  not included in your plan\n") {
 		test.Errorf("url printed %q", stdout)
 	}
@@ -840,7 +862,7 @@ func TestPickersTellTwinsApart(test *testing.T) {
 
 func TestUsageProblems(test *testing.T) {
 	fixture := newSignedInFixture(test)
-	fixture.mustFail(`Unknown command "lisst"`, "proxy", "lisst")
+	fixture.mustFail("`ur proxy` has no command called \"lisst\". Did you mean `ur proxy list`?", "proxy", "lisst")
 	fixture.mustFail("Run `ur proxy list --help` to see the options.", "proxy", "list", "--nope")
 	if stdout, _ := fixture.mustRun("proxy"); !strings.Contains(stdout, "create [location]") {
 		test.Errorf("ur proxy printed:\n%s\nwant its help", stdout)

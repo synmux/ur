@@ -19,6 +19,9 @@ const (
 	lockName        = "credentials.lock"
 	longestLockWait = 5 * time.Second // a change takes a few milliseconds
 	credentialsMode = 0o600
+	mostLinks       = 40 // as on Linux
+	// abandonedAge is far longer than any change takes.
+	abandonedAge = time.Hour
 )
 
 // ErrNotSignedIn means that no sign-in is saved.
@@ -60,25 +63,31 @@ func (store *Store) Load() (Token, error) {
 		return Token{}, fmt.Errorf("couldn't read your saved sign-in: %w", err)
 	}
 	var saved savedCredentials
-	if err := json.Unmarshal(contents, &saved); err != nil {
-		return Token{}, fmt.Errorf("your saved sign-in at %s is damaged: %w", path, err)
-	}
+	// Without JSON there is no token either.
+	_ = json.Unmarshal(contents, &saved)
 	token, err := ParseToken(saved.Token)
 	if err != nil {
-		return Token{}, fmt.Errorf("your saved sign-in at %s is damaged: %w", path, err)
+		return Token{}, fmt.Errorf("your saved sign-in at %s is damaged. Run `ur login` to sign in again", path)
 	}
 	return token, nil
 }
 
 // Save replaces the saved sign-in.
-func (store *Store) Save(token Token) error {
-	return store.whileLocked(func(path string) error { return write(path, token) })
+func (store *Store) Save(ctx context.Context, token Token) error {
+	return store.whileLocked(ctx, func(path string) error {
+		if err := write(path, token); err != nil {
+			return err
+		}
+		// The sign-in is saved, so this can wait for the next time.
+		_ = store.removeAbandoned(path)
+		return nil
+	})
 }
 
 // Prepare reports what would stop Save. An auth code works only once, so it is
 // worth checking before using one.
-func (store *Store) Prepare() error {
-	return store.whileLocked(func(path string) error {
+func (store *Store) Prepare(ctx context.Context) error {
+	return store.whileLocked(ctx, func(path string) error {
 		trial, err := atomicfile.Create(path, credentialsMode)
 		if err != nil {
 			return fmt.Errorf("couldn't save a sign-in: %w", err)
@@ -88,15 +97,57 @@ func (store *Store) Prepare() error {
 }
 
 // whileLocked makes a change to the saved sign-in while no other ur can. The
-// change gets the path of the file.
-func (store *Store) whileLocked(change func(path string) error) error {
+// change gets the path of the file, or of the one behind it when it is a link. The
+// end of the context ends the wait for the other ur, and then nothing is changed.
+func (store *Store) whileLocked(ctx context.Context, change func(path string) error) error {
 	path, err := store.path()
 	if err != nil {
 		return err
 	}
-	err = store.directory.WhileLocked(context.Background(), lockName, store.lockWait, func() error { return change(path) })
+	err = store.directory.WhileLocked(ctx, lockName, store.lockWait, func() error {
+		target, err := behindLinks(path)
+		if err != nil {
+			return fmt.Errorf("couldn't follow the link at %s: %w", path, err)
+		}
+		return change(target)
+	})
 	if errors.Is(err, settings.ErrBusy) {
 		return errors.New("another ur is busy with your saved sign-in. Try again in a moment")
+	}
+	return err
+}
+
+// behindLinks returns the file that a path leads to, whether or not it exists.
+// Replacing a link instead would leave an old sign-in in the file behind it.
+func behindLinks(path string) (string, error) {
+	for range mostLinks {
+		next, err := os.Readlink(path)
+		if err != nil {
+			return path, nil // it isn't a link, or there is nothing yet
+		}
+		if !filepath.IsAbs(next) {
+			// Split and "+" keep a ".." that follows a link to a folder, which
+			// filepath.Join would work out as if that were an ordinary one.
+			folder, _ := filepath.Split(path)
+			next = folder + next
+		}
+		path = next
+	}
+	return "", errors.New("it leads through too many links")
+}
+
+// removeAbandoned deletes what an ur that ended in the middle of a change left,
+// because there can be a sign-in in it. It looks beside the file, and beside the
+// link when there is one.
+func (store *Store) removeAbandoned(path string) error {
+	link, err := store.path()
+	if err != nil {
+		return err
+	}
+	err = atomicfile.RemoveAbandoned(filepath.Dir(link), abandonedAge)
+	if path != link {
+		folder, _ := filepath.Split(path)
+		err = errors.Join(err, atomicfile.RemoveAbandoned(folder, abandonedAge))
 	}
 	return err
 }
@@ -128,8 +179,8 @@ func write(path string, token Token) error {
 // Replace saves a renewed sign-in in place of the one that it came from. It
 // reports false, and saves nothing, when the user signed in or out in the
 // meantime, because their choice is the newer one.
-func (store *Store) Replace(old, renewed Token) (replaced bool, err error) {
-	err = store.whileLocked(func(path string) error {
+func (store *Store) Replace(ctx context.Context, old, renewed Token) (replaced bool, err error) {
+	err = store.whileLocked(ctx, func(path string) error {
 		current, err := store.Load()
 		switch {
 		case errors.Is(err, ErrNotSignedIn):
@@ -149,23 +200,26 @@ func (store *Store) Replace(old, renewed Token) (replaced bool, err error) {
 }
 
 // Delete forgets the saved sign-in. It reports whether there was one.
-func (store *Store) Delete() (deleted bool, err error) {
-	path, err := store.path()
+func (store *Store) Delete(ctx context.Context) (deleted bool, err error) {
+	link, err := store.path()
 	if err != nil {
 		return false, err
 	}
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(filepath.Dir(link)); errors.Is(err, fs.ErrNotExist) {
 		return false, nil // without making a folder only to lock it
 	}
-	err = store.whileLocked(func(path string) error {
+	err = store.whileLocked(ctx, func(path string) error {
 		err := os.Remove(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+		deleted = err == nil
+		if deleted && path != link {
+			err = os.Remove(link)
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("couldn't delete your saved sign-in: %w", err)
 		}
-		deleted = true
+		if err := store.removeAbandoned(path); err != nil {
+			return fmt.Errorf("couldn't delete an old copy of your sign-in: %w", err)
+		}
 		return nil
 	})
 	return deleted, err

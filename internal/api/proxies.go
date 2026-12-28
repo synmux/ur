@@ -116,13 +116,34 @@ func newConnectLocation(place *Location) connectLocation {
 	}
 }
 
+// ProxyList is the hosted proxies on the account.
+type ProxyList struct {
+	Proxies []ProxyRecord
+	// NeedsPro says that the account's plan has no hosted proxies, so those in the
+	// list don't work now.
+	NeedsPro bool
+}
+
+// hostedProxiesNeedPro is what URnetwork says about a plan without hosted proxies.
+const hostedProxiesNeedPro = "pro_required"
+
 // ListProxies returns every hosted proxy on the account.
-func (client *Client) ListProxies(ctx context.Context) ([]ProxyRecord, error) {
+func (client *Client) ListProxies(ctx context.Context) (ProxyList, error) {
 	var answer struct {
-		Proxies []ProxyRecord `json:"clients"`
+		Proxies list[ProxyRecord] `json:"clients"`
+		Plan    struct {
+			HostedProxies string `json:"hosted_proxies"`
+		} `json:"plan"`
 	}
 	err := client.do(ctx, call{method: http.MethodGet, path: "/network/proxies", repeatable: true}, &answer)
-	return answer.Proxies, err
+	if err != nil {
+		return ProxyList{}, err
+	}
+	proxies, err := answer.Proxies.all("which proxies you have")
+	if err != nil {
+		return ProxyList{}, err
+	}
+	return ProxyList{Proxies: proxies, NeedsPro: answer.Plan.HostedProxies == hostedProxiesNeedPro}, nil
 }
 
 // CreateProxy creates a hosted proxy. The record it returns has what the answer

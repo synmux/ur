@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/proxy"
@@ -19,25 +21,34 @@ import (
 
 const unknownLocation = "unknown"
 
+type proxiesOutput struct {
+	Proxies []proxyOutput `json:"proxies"`
+}
+
 // proxyOutput is a proxy as JSON. The URLs are secrets, so only the commands
 // that are asked for them fill them in.
 type proxyOutput struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Location        string     `json:"location,omitempty"`
-	ResidentialOnly bool       `json:"residential_only,omitempty"`
-	Created         *time.Time `json:"created,omitempty"`
-	HTTPURL         string     `json:"http_url,omitempty"`
-	SOCKSURL        string     `json:"socks_url,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// These two are left out when nobody knows, as for most proxies made without ur.
+	Location        string `json:"location,omitempty"`
+	ResidentialOnly *bool  `json:"residential_only,omitempty"`
+	// URnetwork doesn't say this when it has just made the proxy.
+	Created  time.Time `json:"created,omitzero"`
+	HTTPURL  string    `json:"http_url,omitempty"`
+	SOCKSURL string    `json:"socks_url,omitempty"`
 }
 
 func (app *App) proxyCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:     "proxy",
 		Aliases: []string{"proxies"},
-		Short:   "Make, list and remove your proxies",
-		Args:    cobra.NoArgs,
-		RunE:    func(command *cobra.Command, _ []string) error { return command.Help() },
+		Short:   "Make, list and remove your hosted proxies",
+		Long: "Make, list and remove your hosted proxies. They run on URnetwork's computers, " +
+			"so they keep working when yours is off, and any device can use them.\n\n" +
+			"Hosted proxies need URnetwork's Pro plan. `ur mux` runs a proxy on this computer instead, and works with every plan.",
+		Args: onlyCommands,
+		RunE: func(command *cobra.Command, _ []string) error { return command.Help() },
 	}
 	command.AddCommand(
 		app.proxyCreateCommand(), app.proxyListCommand(), app.proxyURLCommand(), app.proxyRemoveCommand(),
@@ -52,11 +63,12 @@ func (app *App) proxyCreateCommand() *cobra.Command {
 		Use:     "create [location]",
 		Aliases: []string{"new", "add"},
 		Short:   "Make a proxy and print its URLs",
-		Long: "Make a proxy in a country, region or city, and print its URLs.\n\n" +
+		Long: "Make a proxy in a country, region or city, and print its URLs. " +
+			"That needs URnetwork's Pro plan. `ur mux` runs a proxy on this computer instead, and works with every plan.\n\n" +
 			"Leave the location out to pick a country from a list, or use `best` to let URnetwork choose. " +
 			"Anyone who has a proxy's URL can use the proxy, so treat it like a password.\n\n" +
 			"With --residential, the proxy only ever comes out through home broadband and mobile connections. " +
-			"That needs a Pro plan and can't be changed later. If the location has no such connection, no proxy is made. " +
+			"That can't be changed later. If the location has no such connection, no proxy is made. " +
 			"If it runs out of them later, the proxy stops working until there is one again.\n\n" +
 			"URnetwork retires a proxy that nobody uses for 30 days.",
 		Example: "ur proxy create germany\nur proxy create new york --name work\nur proxy create \"atlanta, georgia\"\n" +
@@ -72,8 +84,15 @@ func (app *App) proxyCreateCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVarP(&name, "name", "n", "", "What to call the proxy (default: its location)")
-	command.Flags().BoolVar(&residentialOnly, "residential", false, "Only use home and mobile connections (needs a Pro plan)")
+	command.Flags().BoolVar(&residentialOnly, "residential", false, "Only use home and mobile connections")
 	addJSONFlag(command, &asJSON)
+	command.SetFlagErrorFunc(func(command *cobra.Command, err error) error {
+		var unknown *pflag.NotExistError
+		if errors.As(err, &unknown) && slices.Contains([]string{locationFlag, locationsFlag, "l"}, unknown.GetSpecifiedName()) {
+			return errors.New("give the place by itself, such as `ur proxy create germany`")
+		}
+		return command.Parent().FlagErrorFunc()(command, err)
+	})
 	return command
 }
 
@@ -90,14 +109,22 @@ func checkName(name string) error {
 }
 
 func (app *App) createProxy(ctx context.Context, query, name string, residentialOnly, asJSON bool) error {
-	client, existing, err := app.listProxies(ctx)
-	if err != nil {
+	client, existing, needsPro, err := app.listProxies(ctx)
+	switch {
+	case err != nil:
 		return err
+	case needsPro: // before anybody picks a place for nothing
+		return errNeedsPro
 	}
 	if name != "" && proxy.IsNameTaken(name, existing) {
 		return fmt.Errorf("you already have a proxy called %q. Choose another name", name)
 	}
-	place, err := app.chooseLocation(ctx, client, query)
+	var place *api.Location
+	if strings.TrimSpace(query) == "" {
+		place, err = app.pickCountry(ctx, client)
+	} else {
+		place, err = app.findLocation(ctx, client, query)
+	}
 	if err != nil {
 		return err
 	}
@@ -130,7 +157,7 @@ func (app *App) proxyListCommand() *cobra.Command {
 			"URnetwork doesn't say where a proxy is, so ur keeps a record of it. " +
 			"A proxy that was made without ur is shown as unknown, unless it has an exit of its own. " +
 			"The same goes for whether it is residential only.",
-		Args: cobra.NoArgs,
+		Args: noArguments,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return app.showProxies(command.Context(), asJSON)
 		},
@@ -140,19 +167,22 @@ func (app *App) proxyListCommand() *cobra.Command {
 }
 
 func (app *App) showProxies(ctx context.Context, asJSON bool) error {
-	_, proxies, err := app.listProxies(ctx)
+	_, proxies, needsPro, err := app.listProxies(ctx)
 	if err != nil {
 		return err
+	}
+	if len(proxies) > 0 {
+		app.noteNeedsPro(needsPro)
 	}
 	if asJSON {
 		converted := make([]proxyOutput, 0, len(proxies))
 		for _, listed := range proxies {
 			converted = append(converted, newProxyOutput(listed))
 		}
-		return writeJSON(app.Stdout, converted)
+		return writeJSON(app.Stdout, proxiesOutput{Proxies: converted})
 	}
 	if len(proxies) == 0 {
-		app.note("You have no proxies. Make one with `ur proxy create`.")
+		app.note("%s", sentence(sayNoProxies(needsPro)))
 		return nil
 	}
 	// An ID is long and rarely useful, so it is shown only when names alone
@@ -172,6 +202,22 @@ func (app *App) showProxies(ctx context.Context, asJSON bool) error {
 		rows = append(rows, row)
 	}
 	return writeTable(app.Stdout, headings, rows)
+}
+
+// sayNoProxies says that there is no proxy yet, and what to do about it.
+func sayNoProxies(needsPro bool) string {
+	if needsPro {
+		return "you have no proxies. " + sentence(errNeedsPro.Error())
+	}
+	return "you have no proxies. Make one with `ur proxy create`"
+}
+
+// noteNeedsPro says why proxies that are still there don't work.
+func (app *App) noteNeedsPro(needsPro bool) {
+	if needsPro {
+		app.note("Your proxies don't work now, because hosted proxies need URnetwork's Pro plan. " +
+			"They work again once you have it. `ur mux` works with every plan.")
+	}
 }
 
 func haveUniqueNames(proxies []proxy.Proxy) bool {
@@ -197,16 +243,22 @@ func (app *App) proxyURLCommand() *cobra.Command {
 			"If a program doesn't accept it, use the SOCKS URL. " +
 			"Anyone who has a proxy's URL can use the proxy, so treat it like a password.",
 		Example: "ur proxy url germany\ncurl --proxy \"$(ur proxy url germany --http)\" https://example.com",
-		Args:    cobra.MaximumNArgs(1),
+		Args: func(command *cobra.Command, _ []string) error {
+			return excludingFlags(command, "http", "socks", "json")
+		},
 		RunE: func(command *cobra.Command, arguments []string) error {
-			_, proxies, err := app.listProxies(command.Context())
+			_, proxies, needsPro, err := app.listProxies(command.Context())
 			if err != nil {
 				return err
 			}
-			chosen, err := app.chooseProxy(command.Context(), proxies, arguments)
+			if len(proxies) == 0 {
+				return errors.New(sayNoProxies(needsPro))
+			}
+			chosen, err := app.chooseProxy(command.Context(), proxies, strings.Join(arguments, " "))
 			if err != nil {
 				return err
 			}
+			app.noteNeedsPro(needsPro)
 			switch {
 			case onlyHTTP:
 				return app.printURL(chosen, "HTTP", chosen.HTTPURL)
@@ -224,12 +276,9 @@ func (app *App) proxyURLCommand() *cobra.Command {
 }
 
 // chooseProxy finds the proxy that the user named, or asks which one.
-func (app *App) chooseProxy(ctx context.Context, proxies []proxy.Proxy, arguments []string) (proxy.Proxy, error) {
-	if len(arguments) > 0 {
-		return proxy.Find(proxies, arguments[0])
-	}
-	if len(proxies) == 0 {
-		return proxy.Proxy{}, errors.New("you have no proxies. Make one with `ur proxy create`")
+func (app *App) chooseProxy(ctx context.Context, proxies []proxy.Proxy, reference string) (proxy.Proxy, error) {
+	if strings.TrimSpace(reference) != "" {
+		return proxy.Find(proxies, reference)
 	}
 	if !app.Interactive {
 		return proxy.Proxy{}, errors.New("say which proxy you mean. Run `ur proxy list` to see yours")
@@ -317,11 +366,9 @@ func (app *App) showURLs(chosen proxy.Proxy, asJSON bool) error {
 }
 
 func newProxyOutput(converted proxy.Proxy) proxyOutput {
-	output := proxyOutput{
-		ID: converted.ID, Name: converted.Name, Location: converted.Location, ResidentialOnly: converted.ResidentialOnly,
-	}
-	if !converted.Created.IsZero() {
-		output.Created = &converted.Created
+	output := proxyOutput{ID: converted.ID, Name: converted.Name, Location: converted.Location, Created: inUTC(converted.Created)}
+	if converted.IsRecorded {
+		output.ResidentialOnly = &converted.ResidentialOnly
 	}
 	return output
 }
@@ -350,7 +397,7 @@ func (app *App) removeProxies(ctx context.Context, references []string, skipConf
 	if !app.Interactive && !skipConfirmation {
 		return errors.New("add --yes to remove proxies from a script")
 	}
-	client, proxies, err := app.listProxies(ctx)
+	client, proxies, _, err := app.listProxies(ctx)
 	if err != nil {
 		return err
 	}
@@ -364,7 +411,7 @@ func (app *App) removeProxies(ctx context.Context, references []string, skipConf
 		}
 	}
 	var failures []error
-	for _, unwanted := range chosen {
+	for index, unwanted := range chosen {
 		name := cmp.Or(unwanted.Name, unwanted.ID)
 		err := client.RemoveProxy(ctx, unwanted.ID)
 		if err == nil {
@@ -376,11 +423,23 @@ func (app *App) removeProxies(ctx context.Context, references []string, skipConf
 		var refusal *api.RefusalError
 		var unknownOutcome *api.UnknownOutcomeError
 		if !errors.As(err, &refusal) || errors.As(err, &unknownOutcome) {
+			if untried := chosen[index+1:]; len(untried) > 0 {
+				failures = append(failures, fmt.Errorf("ur didn't try to remove %s", quotedNames(untried)))
+			}
 			break
 		}
 		// This one can't be removed, which says nothing about the others.
 	}
 	return errors.Join(failures...)
+}
+
+// quotedNames lists what some proxies are called.
+func quotedNames(proxies []proxy.Proxy) string {
+	names := make([]string, 0, len(proxies))
+	for _, named := range proxies {
+		names = append(names, strconv.Quote(cmp.Or(named.Name, named.ID)))
+	}
+	return strings.Join(names, ", ")
 }
 
 func (app *App) chooseProxiesToRemove(
@@ -403,17 +462,43 @@ func (app *App) chooseProxiesToRemove(
 	}
 	// Every name is looked up before anything is removed, so that a typing
 	// mistake doesn't leave the job half done.
-	chosen := make([]proxy.Proxy, 0, len(references))
-	for _, reference := range references {
-		found, err := proxy.Find(proxies, reference)
+	return findProxies(proxies, references)
+}
+
+// findProxies returns the proxies that some arguments name, each of them once. A name with
+// spaces is several arguments when it has no quotes.
+func findProxies(proxies []proxy.Proxy, references []string) ([]proxy.Proxy, error) {
+	// Removing is for good, so arguments that all name a proxy by themselves mean those,
+	// even if there is also one that has all of them as its name.
+	mostWords := 1
+	if slices.ContainsFunc(references, func(reference string) bool { _, err := proxy.Find(proxies, reference); return err != nil }) {
+		mostWords = len(references)
+	}
+	var chosen []proxy.Proxy
+	for len(references) > 0 {
+		found, used, err := firstProxy(proxies, references[:min(mostWords, len(references))])
 		if err != nil {
 			return nil, err
 		}
 		if !slices.ContainsFunc(chosen, func(earlier proxy.Proxy) bool { return earlier.ID == found.ID }) {
 			chosen = append(chosen, found)
 		}
+		references = references[used:]
 	}
 	return chosen, nil
+}
+
+// firstProxy finds the proxy that the first arguments name, and says how many of them
+// that took, which is as many as it can.
+func firstProxy(proxies []proxy.Proxy, references []string) (found proxy.Proxy, used int, err error) {
+	for used = len(references); used > 0; used-- {
+		found, err = proxy.Find(proxies, strings.Join(references[:used], " "))
+		var notFound *proxy.NotFoundError
+		if !errors.As(err, &notFound) {
+			return found, used, err
+		}
+	}
+	return proxy.Proxy{}, 0, err
 }
 
 func (app *App) confirmRemoval(ctx context.Context, labels []string) error {

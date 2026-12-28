@@ -26,9 +26,17 @@ type Token struct {
 	Secret string
 	// NetworkName is the account's name. It is empty for an API key.
 	NetworkName string
+	// NetworkID is the account's ID. It is empty for an API key, and for a token
+	// that doesn't say.
+	NetworkID string
 	// Expires is zero for an API key.
 	Expires time.Time
 }
+
+// Clean removes all white space from a sign-in token, an API key or an auth code,
+// none of which has any. Copying a long one out of a page can break it over several
+// lines.
+func Clean(secret string) string { return strings.Join(strings.Fields(secret), "") }
 
 // ParseToken reads what a token says about itself. It does not verify the
 // signature: only URnetwork can, and it does so on every request.
@@ -47,15 +55,18 @@ func ParseToken(secret string) (Token, error) {
 	}
 	var claims struct {
 		NetworkName string  `json:"network_name"`
+		NetworkID   any     `json:"network_id"`
 		Expires     float64 `json:"exp"`
 	}
 	// Every sign-in token expires. One that doesn't say when isn't one.
 	if err := json.Unmarshal(payload, &claims); err != nil || claims.Expires <= 0 {
 		return Token{}, ErrNotAToken
 	}
+	networkID, _ := claims.NetworkID.(string)
 	return Token{
 		Secret:      secret,
 		NetworkName: claims.NetworkName,
+		NetworkID:   networkID,
 		Expires:     time.Unix(int64(claims.Expires), 0),
 	}, nil
 }

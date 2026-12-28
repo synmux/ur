@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/location"
@@ -28,6 +29,10 @@ const (
 	freePlan = "Free"
 )
 
+type locationsOutput struct {
+	Locations []locationOutput `json:"locations"`
+}
+
 type locationOutput struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
@@ -41,11 +46,14 @@ type locationOutput struct {
 func (app *App) locationsCommand() *cobra.Command {
 	var asJSON bool
 	command := &cobra.Command{
-		Use:   "locations [search]",
-		Short: "See where your proxies can be",
-		Long: "List the countries that a proxy can be in, or search for a country, region or city.\n\n" +
-			"More providers means more connections to choose from. " +
-			"A place that isn't stable has few of them, so a proxy there can be slow or drop out.",
+		Use:     "locations [search]",
+		Aliases: []string{"location"},
+		Short:   "See which places you can use",
+		Long: "List the countries that you can use, or search for a country, region or city. " +
+			"They are the places for `ur proxy create`, `ur fetch`, `ur check` and `ur mux`.\n\n" +
+			"PROVIDERS is how many people share a connection there. " +
+			"A place that isn't stable has too few good connections at the moment, however many people there are, " +
+			"so it can be slow or drop out.",
 		Example: "ur locations\nur locations berlin",
 		RunE: func(command *cobra.Command, arguments []string) error {
 			return app.showLocations(command.Context(), strings.Join(arguments, " "), asJSON)
@@ -69,26 +77,24 @@ func (app *App) showLocations(ctx context.Context, query string, asJSON bool) er
 	if err != nil {
 		return err
 	}
+	if len(places) == 0 {
+		return errors.New("URnetwork lists no countries right now. Try again in a few minutes")
+	}
+	labels := location.Labels(places)
 	if asJSON {
 		converted := make([]locationOutput, 0, len(places))
-		for _, place := range places {
+		for index, place := range places {
 			converted = append(converted, locationOutput{
-				ID: place.ID, Name: place.Name, Type: place.Type, Label: location.Label(place),
+				ID: place.ID, Name: place.Name, Type: place.Type, Label: labels[index],
 				CountryCode: place.CountryCode, Providers: place.ProviderCount, Stable: place.Stable,
 			})
 		}
-		return writeJSON(app.Stdout, converted)
-	}
-	if len(places) == 0 && strings.TrimSpace(query) == "" {
-		return errors.New("URnetwork lists no countries right now. Try again in a few minutes")
-	}
-	if len(places) == 0 {
-		return &location.NotFoundError{Query: query}
+		return writeJSON(app.Stdout, locationsOutput{Locations: converted})
 	}
 	rows := make([][]string, 0, len(places))
-	for _, place := range places {
+	for index, place := range places {
 		rows = append(rows, []string{
-			location.Label(place), text.Printable(string(place.Type)), text.Printable(strings.ToUpper(place.CountryCode)),
+			labels[index], text.Printable(string(place.Type)), text.Printable(strings.ToUpper(place.CountryCode)),
 			strconv.Itoa(place.ProviderCount), yesOrNo(place.Stable),
 		})
 	}
@@ -110,12 +116,20 @@ func countriesByName(ctx context.Context, finder location.Finder) ([]api.Locatio
 	return countries, err
 }
 
-// chooseLocation finds the place that the user means, asking when that isn't
-// clear. A nil place means the best available.
+// chooseLocation finds the place that the user gave to an option. When it can't, it also
+// says how to write a name that has a comma or a space in it.
 func (app *App) chooseLocation(ctx context.Context, finder location.Finder, query string) (*api.Location, error) {
-	if strings.TrimSpace(query) == "" {
-		return app.pickCountry(ctx, finder)
+	place, err := app.findLocation(ctx, finder, query)
+	var ambiguous *location.AmbiguousError
+	if errors.As(err, &ambiguous) {
+		return nil, fmt.Errorf("%w. Put quotes around the whole name, such as --location \"atlanta, georgia\"", err)
 	}
+	return place, err
+}
+
+// findLocation finds the place that the user means, asking when that isn't clear. A nil
+// place means the best available.
+func (app *App) findLocation(ctx context.Context, finder location.Finder, query string) (*api.Location, error) {
 	if location.IsBestAvailable(query) {
 		return nil, nil
 	}
@@ -139,10 +153,28 @@ func (app *App) chooseLocation(ctx context.Context, finder location.Finder, quer
 	return nil, err
 }
 
+const (
+	locationFlag  = "location"
+	locationsFlag = "locations"
+)
+
+// acceptBothSpellings makes --location and --locations the same option of a command. The
+// name is the one that the command calls it by. Which one a command has depends on how
+// many places it takes, and nobody should have to remember that.
+func acceptBothSpellings(command *cobra.Command, name string) {
+	command.Flags().SetNormalizeFunc(func(_ *pflag.FlagSet, typed string) pflag.NormalizedName {
+		if typed == locationFlag || typed == locationsFlag {
+			typed = name
+		}
+		return pflag.NormalizedName(typed)
+	})
+}
+
 // addLocationsFlag gives a command the option that takes lists of places. The usage
 // says what happens there.
 func addLocationsFlag(command *cobra.Command, lists *[]string, usage string) {
-	command.Flags().StringArrayVarP(lists, "locations", "l", nil, usage+", separated by commas (default: the best available)")
+	acceptBothSpellings(command, locationsFlag)
+	command.Flags().StringArrayVarP(lists, locationsFlag, "l", nil, usage+", separated by commas (default: the best available)")
 }
 
 // splitLocationLists reads every --locations that the user gave, as one list.
@@ -194,7 +226,7 @@ func (app *App) choosePlaces(ctx context.Context, client *api.Client, names []st
 	}
 	var places []*api.Location
 	for _, name := range names {
-		place, err := app.chooseLocation(ctx, client, name)
+		place, err := app.findLocation(ctx, client, name)
 		var ambiguous *location.AmbiguousError
 		if errors.As(err, &ambiguous) {
 			return nil, fmt.Errorf(
@@ -226,7 +258,7 @@ func allowsSeveralPlaces(ctx context.Context, client *api.Client) (bool, error) 
 	return balance.Plan != freePlan, nil
 }
 
-// placeLabel names a place that chooseLocation found.
+// placeLabel names a place that findLocation found.
 func placeLabel(place *api.Location) string {
 	if place == nil {
 		return location.BestAvailable
@@ -243,6 +275,7 @@ func describePlace(place *api.Location) string {
 	return location.Label(*place)
 }
 
+// pickCountry asks where a new proxy should be.
 func (app *App) pickCountry(ctx context.Context, finder location.Finder) (*api.Location, error) {
 	if !app.Interactive {
 		return nil, errors.New(
@@ -253,12 +286,9 @@ func (app *App) pickCountry(ctx context.Context, finder location.Finder) (*api.L
 	if err != nil {
 		return nil, err
 	}
-	choices := []string{location.BestAvailable}
-	for _, country := range countries {
-		choices = append(choices, location.Label(country))
-	}
+	choices := append([]string{location.BestAvailable}, location.Labels(countries)...)
 	chosen, err := app.Prompter.ChooseOne(ctx, "Where should the proxy be?",
-		"Type to search. For a city, run: ur proxy create berlin", choices)
+		"For a city: ur proxy create berlin.", choices)
 	if err != nil || chosen == 0 {
 		return nil, err
 	}
@@ -266,11 +296,7 @@ func (app *App) pickCountry(ctx context.Context, finder location.Finder) (*api.L
 }
 
 func (app *App) pickPlace(ctx context.Context, title, description string, places []api.Location) (*api.Location, error) {
-	choices := make([]string, 0, len(places))
-	for _, place := range places {
-		choices = append(choices, location.Label(place))
-	}
-	chosen, err := app.Prompter.ChooseOne(ctx, title, description, choices)
+	chosen, err := app.Prompter.ChooseOne(ctx, title, description, location.Labels(places))
 	if err != nil {
 		return nil, err
 	}

@@ -60,13 +60,13 @@ type OpenBlock struct {
 // what has been counted since.
 func (client *Client) Epochs(ctx context.Context, limit int) (Epochs, error) {
 	var answer struct {
-		Epochs []struct {
+		Epochs list[struct {
 			Number      int64   `json:"epoch"`
 			EndMillis   int64   `json:"end_millis"`
 			ShareBPS    int64   `json:"share_bps"`
 			Amount      *string `json:"amount_rao"`
 			SharedBytes int64   `json:"served_byte_count"`
-		} `json:"epochs"`
+		}] `json:"epochs"`
 		Open *struct {
 			Number             int64 `json:"epoch"`
 			StartMillis        int64 `json:"start_millis"`
@@ -84,13 +84,12 @@ func (client *Client) Epochs(ctx context.Context, limit int) (Epochs, error) {
 	if err := client.do(ctx, call{method: http.MethodGet, path: path, repeatable: true}, &answer); err != nil {
 		return Epochs{}, err
 	}
-	// Without this check, an answer without a list would look like an account
-	// that never earned anything.
-	if answer.Epochs == nil {
-		return Epochs{}, errors.New("URnetwork's answer doesn't say what you have earned")
+	settled, err := answer.Epochs.all("what you have earned")
+	if err != nil {
+		return Epochs{}, err
 	}
 	var epochs Epochs
-	for _, sent := range answer.Epochs {
+	for _, sent := range settled {
 		epoch := Epoch{Number: sent.Number, End: time.UnixMilli(sent.EndMillis), SharedBytes: sent.SharedBytes}
 		switch {
 		case sent.Amount != nil:
@@ -99,8 +98,9 @@ func (client *Client) Epochs(ctx context.Context, limit int) (Epochs, error) {
 				return Epochs{}, err
 			}
 			epoch.Earned = &earned
-		case sent.ShareBPS == 0:
-			// The first epochs have only a share of the total, not an amount.
+		case sent.ShareBPS == 0 && sent.SharedBytes == 0:
+			// The first epochs have only a share of the total, not an amount. It is
+			// in whole hundredths of a percent, so a share of 0 can be a small one.
 			epoch.Earned = new(Alpha)
 		}
 		epochs.Settled = append(epochs.Settled, epoch)
@@ -147,10 +147,13 @@ func (wallet Wallet) PaidThrough() int64 {
 // more than once.
 func (client *Client) Wallets(ctx context.Context) ([]Wallet, error) {
 	var answer struct {
-		Wallets []Wallet `json:"wallets"`
+		Wallets list[Wallet] `json:"wallets"`
 	}
 	err := client.do(ctx, call{method: http.MethodGet, path: "/sn/wallet", repeatable: true}, &answer)
-	return answer.Wallets, err
+	if err != nil {
+		return nil, err
+	}
+	return answer.Wallets.all("which wallets you have")
 }
 
 // WalletBalance is what URnetwork owes and has paid to one wallet, or to several
@@ -176,13 +179,13 @@ func (balance WalletBalance) Add(other WalletBalance) WalletBalance {
 // WalletBalance returns the balance of the wallet with this address.
 func (client *Client) WalletBalance(ctx context.Context, address string) (WalletBalance, error) {
 	var answer struct {
-		Accounts []struct {
+		Accounts list[struct {
 			// Every amount counts from the beginning.
 			Earned  string  `json:"cumulative"`
 			Claimed string  `json:"claimed"`
 			Pending *string `json:"pending_cumulative"`
-		} `json:"accounts"`
-		Unavailable []struct{} `json:"unavailable_pools"`
+		}] `json:"accounts"`
+		Unavailable list[struct{}] `json:"unavailable_pools"`
 	}
 	// Without partial, URnetwork leaves out some of what it can't read without
 	// saying so.
@@ -190,11 +193,11 @@ func (client *Client) WalletBalance(ctx context.Context, address string) (Wallet
 	if err := client.do(ctx, call{method: http.MethodGet, path: path, repeatable: true}, &answer); err != nil {
 		return WalletBalance{}, err
 	}
-	if answer.Accounts == nil || len(answer.Unavailable) > 0 {
+	if !answer.Accounts.found || !answer.Unavailable.found || len(answer.Unavailable.items) > 0 {
 		return WalletBalance{}, errors.New("URnetwork can't read all of it right now")
 	}
 	var balance WalletBalance
-	for _, account := range answer.Accounts {
+	for _, account := range answer.Accounts.items {
 		earned, err := parseAlpha(account.Earned)
 		if err != nil {
 			return WalletBalance{}, err

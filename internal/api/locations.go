@@ -35,7 +35,11 @@ type Location struct {
 }
 
 type locationsAnswer struct {
-	Locations []Location `json:"locations"`
+	Locations list[Location] `json:"locations"`
+}
+
+func (answer locationsAnswer) all() ([]Location, error) {
+	return answer.Locations.all("which places there are")
 }
 
 // Countries lists every country that has providers now.
@@ -45,8 +49,12 @@ func (client *Client) Countries(ctx context.Context) ([]Location, error) {
 	if err != nil {
 		return nil, err
 	}
-	countries := make([]Location, 0, len(answer.Locations))
-	for _, candidate := range answer.Locations {
+	places, err := answer.all()
+	if err != nil {
+		return nil, err
+	}
+	countries := make([]Location, 0, len(places))
+	for _, candidate := range places {
 		if candidate.Type == LocationTypeCountry {
 			countries = append(countries, candidate)
 		}
@@ -64,5 +72,8 @@ func (client *Client) SearchLocations(ctx context.Context, query string) ([]Loca
 		body:       map[string]string{"query": query},
 		repeatable: true,
 	}, &answer)
-	return answer.Locations, err
+	if err != nil {
+		return nil, err
+	}
+	return answer.all()
 }
