@@ -101,7 +101,7 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - There is no live stream of statistics, and byte counts in real time exist only inside the program that shares the connection. For the last 24 hours, `/stats/providers-overview-last-n` gives new figures about once a minute. For 3, 7 and 30 days it answered with a 503 or not at all on 2026-12-27, and so did `/stats/providers-overview-last-90`. That is why `ur earnings` has no chart and no live view.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 
-`UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine. `ur mux` also needs a name that starts with `api`, because the server for devices has `connect` there.
+`UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine. `ur mux` also needs a name whose first part is `api` or ends in `-api`, such as `api.example.com`, because the server for devices has `connect` there.
 
 ## About `ur mux` and URnetwork's SDK
 

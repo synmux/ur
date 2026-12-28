@@ -576,6 +576,9 @@ func (server *Server) hasPlace(identifier string) bool {
 }
 
 func (server *Server) removeDevice(clientID string) {
+	if clientID == "" {
+		return // it is the parent of every device that isn't part of another one
+	}
 	server.devices = slices.DeleteFunc(server.devices, func(device Device) bool {
 		if device.ClientID != clientID && device.ParentID != clientID {
 			return false
