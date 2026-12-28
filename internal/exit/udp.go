@@ -121,6 +121,7 @@ func (relay *association) flowTo(address socks5.Address) (*flow, error) {
 	if _, _, err := websites.CheckAddress(address.String()); err != nil {
 		return nil, err
 	}
+	delete(relay.flows, address) // which is ending, so no other one has to make room
 	if len(relay.flows) >= mostFlows {
 		relay.forgetOldestLocked()
 	}
@@ -155,23 +156,26 @@ func (relay *association) forget(ended *flow) {
 	}
 }
 
-// remember keeps a failure for the next datagram to a server.
-func (relay *association) remember(address socks5.Address, failure error) {
+// fail ends a flow that can't reach its server, and keeps the reason for the next
+// datagram. That happens in one step, or a datagram could still join the flow.
+func (relay *association) fail(failed *flow, reason error) {
 	relay.mutex.Lock()
 	defer relay.mutex.Unlock()
+	if failed.running.Err() != nil {
+		return // nobody wants it any more, which is the reason
+	}
+	failed.end()
 	if len(relay.failures) >= mostFlows {
 		clear(relay.failures) // of servers that the program seems to have given up on
 	}
-	relay.failures[address] = failure
+	relay.failures[failed.address] = reason
 }
 
 // carry sends and receives datagrams until the flow has been silent for a while.
 func (relay *association) carry(current *flow) {
 	connection, err := relay.exit.dialUDP(current.running, current.address)
 	if err != nil {
-		if current.running.Err() == nil {
-			relay.remember(current.address, err)
-		}
+		relay.fail(current, err)
 		return
 	}
 	stop := context.AfterFunc(current.running, func() { _ = connection.Close() })
@@ -187,6 +191,7 @@ func (relay *association) carry(current *flow) {
 		select {
 		case contents := <-current.waiting:
 			if _, err := connection.Write(contents); errors.Is(err, net.ErrClosed) {
+				current.end()
 				return
 			} // any other loss is up to the program
 		case <-silence.C:

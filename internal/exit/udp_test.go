@@ -194,6 +194,7 @@ func (slow *slowClosing) Close() error {
 func TestUDPDoesNotUseAWayThatIsClosing(test *testing.T) {
 	synctest.Test(test, func(test *testing.T) {
 		canClose := make(chan struct{})
+		defer close(canClose)
 		var servers []net.Conn
 		device := &dialDevice{dial: func(context.Context, string, string) (net.Conn, error) {
 			client, server := net.Pipe()
@@ -214,7 +215,38 @@ func TestUDPDoesNotUseAWayThatIsClosing(test *testing.T) {
 			_ = servers[index].Close()
 			synctest.Wait()
 		}
-		close(canClose)
+	})
+}
+
+func TestUDPReplacesAWayThatIsClosingInItsOwnRoom(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		canClose := make(chan struct{})
+		defer close(canClose)
+		var servers []net.Conn
+		device := &dialDevice{dial: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			servers = append(servers, server)
+			return &slowClosing{Conn: client, canClose: canClose}, nil
+		}}
+		relay := associate(test, exit.New(device, time.Now))
+		exchange := func(number int) {
+			send(test, relay, socks5.Address{Host: "9.9.9.9", Port: uint16(1000 + number)}, "question")
+			synctest.Wait()
+			time.Sleep(time.Millisecond)
+		}
+		for number := range 256 {
+			exchange(number)
+		}
+		_ = servers[255].Close()
+		synctest.Wait()
+		exchange(255)
+		if len(servers) != 257 {
+			test.Errorf("ur opened %d ways, want 257", len(servers))
+		}
+		exchange(0) // which was silent for longest
+		if len(servers) != 257 {
+			test.Error("ur closed the way to another server, although there was room")
+		}
 	})
 }
 
