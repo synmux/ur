@@ -166,6 +166,58 @@ func TestUDPToANameWithOnlyIPv6(test *testing.T) {
 	}
 }
 
+func TestUDPSaysWhatIPv6Answers(test *testing.T) {
+	device := &dialDevice{dial: func(_ context.Context, network, _ string) (net.Conn, error) {
+		if network == "udp6" {
+			return nil, &net.OpError{Op: "connect", Net: network, Err: errors.New("connection was refused")}
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: "six.example", IsNotFound: true}
+	}}
+	relay := associate(test, exit.New(device, time.Now))
+	err := waitForFailure(test, relay, socks5.Address{Host: "six.example", Port: 53})
+	if err.Error() != "six.example:53 refused the connection" {
+		test.Errorf("error = %v", err)
+	}
+}
+
+// slowClosing is a connection that takes a while to close.
+type slowClosing struct {
+	net.Conn
+	canClose <-chan struct{}
+}
+
+func (slow *slowClosing) Close() error {
+	<-slow.canClose
+	return slow.Conn.Close()
+}
+
+func TestUDPDoesNotUseAWayThatIsClosing(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		canClose := make(chan struct{})
+		var servers []net.Conn
+		device := &dialDevice{dial: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			servers = append(servers, server)
+			return &slowClosing{Conn: client, canClose: canClose}, nil
+		}}
+		relay := associate(test, exit.New(device, time.Now))
+		address := socks5.Address{Host: "9.9.9.9", Port: 53}
+		for index := range 2 {
+			send(test, relay, address, "question")
+			synctest.Wait()
+			if len(servers) != index+1 {
+				test.Fatalf("ur opened %d ways, want %d", len(servers), index+1)
+			}
+			if _, err := servers[index].Read(make([]byte, 100)); err != nil {
+				test.Fatal(err)
+			}
+			_ = servers[index].Close()
+			synctest.Wait()
+		}
+		close(canClose)
+	})
+}
+
 // echoServers is a device where every server for UDP sends back what it gets. It
 // works without a real network, so that a test can turn the clock.
 type echoServers struct {

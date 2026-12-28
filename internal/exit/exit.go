@@ -32,7 +32,7 @@ const (
 	checkInterval = 100 * time.Millisecond
 
 	maximumReasonLength = 200
-	saysRefused         = "refused" // as in "connection was refused"
+	saysRefused         = "connection was refused"
 )
 
 // What can be in the way of a place. URnetwork keeps trying, so all of them can go

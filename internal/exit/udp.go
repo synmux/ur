@@ -50,6 +50,8 @@ type flow struct {
 	address socks5.Address
 	// waiting has what still has to be sent.
 	waiting chan []byte
+	// running ends together with the flow, which stays known for a moment longer.
+	running context.Context
 	end     context.CancelFunc
 	// used is when a datagram last went either way. It is under the association's
 	// mutex.
@@ -115,7 +117,7 @@ func (relay *association) flowTo(address socks5.Address) (*flow, error) {
 		return nil, failure
 	}
 	now := time.Now()
-	if known, isKnown := relay.flows[address]; isKnown {
+	if known, isKnown := relay.flows[address]; isKnown && known.running.Err() == nil {
 		known.used = now
 		return known, nil
 	}
@@ -123,11 +125,11 @@ func (relay *association) flowTo(address socks5.Address) (*flow, error) {
 		relay.forgetOldestLocked()
 	}
 	running, end := context.WithCancel(relay.running)
-	opened := &flow{address: address, waiting: make(chan []byte, flowQueueLength), end: end, used: now}
+	opened := &flow{address: address, waiting: make(chan []byte, flowQueueLength), running: running, end: end, used: now}
 	relay.flows[address] = opened
 	relay.working.Go(func() {
 		defer relay.forget(opened)
-		relay.carry(running, opened)
+		relay.carry(opened)
 	})
 	return opened, nil
 }
@@ -164,15 +166,15 @@ func (relay *association) remember(address socks5.Address, failure error) {
 }
 
 // carry sends and receives datagrams until the flow has been silent for a while.
-func (relay *association) carry(running context.Context, current *flow) {
-	connection, err := relay.exit.dialUDP(running, current.address)
+func (relay *association) carry(current *flow) {
+	connection, err := relay.exit.dialUDP(current.running, current.address)
 	if err != nil {
-		if running.Err() == nil {
+		if current.running.Err() == nil {
 			relay.remember(current.address, err)
 		}
 		return
 	}
-	stop := context.AfterFunc(running, func() { _ = connection.Close() })
+	stop := context.AfterFunc(current.running, func() { _ = connection.Close() })
 	defer stop()
 	defer func() { _ = connection.Close() }()
 	relay.working.Go(func() {
@@ -188,17 +190,27 @@ func (relay *association) carry(running context.Context, current *flow) {
 				return
 			} // any other loss is up to the program
 		case <-silence.C:
-			relay.mutex.Lock()
-			left := flowIdleTimeout - time.Since(current.used)
-			relay.mutex.Unlock()
+			left := relay.endIfSilent(current)
 			if left <= 0 {
 				return
 			}
 			silence.Reset(left)
-		case <-running.Done():
+		case <-current.running.Done():
 			return
 		}
 	}
+}
+
+// endIfSilent ends a flow that nobody has used for long enough. Otherwise, it
+// returns how much of that time is left.
+func (relay *association) endIfSilent(current *flow) time.Duration {
+	relay.mutex.Lock()
+	defer relay.mutex.Unlock()
+	left := flowIdleTimeout - time.Since(current.used)
+	if left <= 0 {
+		current.end() // now, or a datagram could still join it
+	}
+	return left
 }
 
 // receive passes on what comes back from a server.
@@ -245,9 +257,7 @@ func (exit *Exit) dialUDP(ctx context.Context, server socks5.Address) (net.Conn,
 	// of a flow whose first datagram got lost.
 	connection, err := exit.DialContext(ctx, "udp4", server.String())
 	if isMissing(err) && ctx.Err() == nil {
-		if overIPv6, errIPv6 := exit.DialContext(ctx, "udp6", server.String()); errIPv6 == nil {
-			return overIPv6, nil
-		}
+		return exit.DialContext(ctx, "udp6", server.String())
 	}
 	return connection, err
 }

@@ -204,6 +204,16 @@ func TestDialExplainsFailures(test *testing.T) {
 	})
 }
 
+func TestDialDoesNotTakeANameForAReason(test *testing.T) {
+	device := &dialDevice{dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.DNSError{Err: "server misbehaving", Name: "refused.example"}
+	}}
+	_, err := exit.New(device, time.Now).DialContext(test.Context(), "tcp", "refused.example:443")
+	if want := "URnetwork couldn't connect to refused.example: lookup refused.example: server misbehaving"; err == nil || err.Error() != want {
+		test.Errorf("error = %v, want %q", err, want)
+	}
+}
+
 func TestDialShowsStrangeErrorsInOneShortLine(test *testing.T) {
 	device := &dialDevice{dial: func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("evil\x1b[2J\nerror. " + strings.Repeat("x", 1000))
