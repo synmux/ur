@@ -72,7 +72,7 @@ func devicesURL(apiURL string) (string, error) {
 	if start, isAPI := strings.CutSuffix(label, apiLabel); isAPI && hasDomain && (start == "" || strings.HasSuffix(start, "-")) {
 		return "wss://" + start + deviceLabel + "." + domain, nil
 	}
-	return "", fmt.Errorf("ur doesn't know where devices connect for %s. The address has to start with %s, as in %s", parsedURL.Host, apiLabel, api.DefaultBaseURL)
+	return "", fmt.Errorf("ur doesn't know where devices connect for %[1]s. The first part of the name has to be %[2]s or end in -%[2]s, as in %[3]s", parsedURL.Host, apiLabel, api.DefaultBaseURL)
 }
 
 // silenceLogs keeps the SDK and what it uses from writing to the terminal, which

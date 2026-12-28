@@ -80,7 +80,7 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - The SOCKS proxy takes the token as the user name, over a connection that isn't encrypted, and only for plans that include it. `ur` only prints its URL.
 - An account can make 5 proxies a minute, or 20 with Pro. After that, the refusal has `retry_after_seconds`.
 - Websites see `fetch/1.0` as the `User-Agent` of `ur fetch`. Wikipedia refuses Go's default, and naming `ur` would mark every visitor as a URnetwork user.
-- An older `ur fetch` and an older `ur mux` made hosted proxies with `ur fetch: <place>` or `ur mux: <place>` as the `principal`. Nothing looks for those any more, so URnetwork retires them after 30 days.
+- An older `ur fetch` and an older `ur mux` made hosted proxies with `ur fetch: <place>`, `ur fetch residential: <place>` or `ur mux: <place>` as the `principal`. Nothing looks for those any more, so URnetwork retires them after 30 days.
 - `/network/auth-client` without a `proxy_config` adds a device instead of a proxy. With `source_client_id`, it adds a part of that device: the part connects by itself, but it isn't in the list of devices, and `/network/remove-client` for the device removes it too. URnetwork can refuse a new device when the account already has as many connected ones as its plan allows, which is 2 on the Free plan. That is in the server's source, and nobody has seen it.
 - `plan_label` is the plan's name for people: `Free`, `Pro` or `Pro (Founder)`. The `plan` fields say `supporter` for both kinds of Pro. The account's proxy limit isn't in the answer.
 - URnetwork retires a proxy that nobody uses for 30 days, although the specification says that a URL works until the proxy is removed.
@@ -98,7 +98,7 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - There is no live stream of statistics, and byte counts in real time exist only inside the program that shares the connection. For the last 24 hours, `/stats/providers-overview-last-n` gives new figures about once a minute. For 3, 7 and 30 days it answered with a 503 or not at all on 2026-12-27, and so did `/stats/providers-overview-last-90`. That is why `ur earnings` has no chart and no live view.
 - Sign-in tokens last 30 days and can be renewed. API keys start with `urn_`, don't expire and can't be renewed.
 
-`UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine. `ur mux` also needs a name whose first part is `api` or ends in `-api`, such as `api.example.com`, because the server for devices has `connect` there.
+`UR_API_URL` points `ur` at another server. It must use HTTPS unless it is on this machine. `ur mux` and `ur fetch` also need a name whose first part is `api` or ends in `-api`, such as `api.example.com`, because the server for devices has `connect` there.
 
 ## About URnetwork's SDK, `ur mux` and `ur fetch`
 
@@ -123,7 +123,7 @@ A running `ur mux` or `ur fetch` has one device on the account, called `ur mux` 
 - The list of places and the websites can disagree about where an address is. Cloudflare took most of Iceland's for German ones, and 2 of 4 from France.
 - With `ResidentialOnly` in its performance profile, a part only uses home and mobile connections, and never falls back. It needs Pro. `GetExitFilterStatus` says why nobody comes. It can say that a place has no such connection while the SDK still tries the people whom it knows, so `Exit` waits for 10 seconds before it believes that.
 - One place on the Free plan is `ur`'s own rule. The plan is for 2 devices at a time, and URnetwork doesn't count the parts, because they don't share a connection.
-- Two files in the settings folder belong to a running `ur mux`. The lock `mux-<number>.lock` says that the number is taken, and `mux-<number>.device` has the ID of its device. Those of `ur fetch` start with `fetch`. The next one with that name and number removes a device that a crash left behind. Only ever remove a device whose ID is in there, because names say nothing about who made a device.
+- Two files in the settings folder belong to a running `ur mux`. The lock `mux-<number>.lock` says that the number is taken, and `mux-<number>.device` has the ID of its device, and of any that couldn't be removed yet. Those of `ur fetch` start with `fetch`. The next one with that name and number removes the devices that a crash left behind. Only ever remove a device whose ID is in there, because names say nothing about who made a device.
 
 ## Dependencies
 
