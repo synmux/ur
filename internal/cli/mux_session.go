@@ -133,9 +133,15 @@ func (session *muxSession) destinations() []exit.Destination {
 	return destinations
 }
 
-// end takes the device off the account.
+// end takes the device off the account. Without one, it says whether there may be one
+// all the same, such as when the user stopped while ur was connecting again. No other
+// ur knows about that device.
 func (session *muxSession) end(ctx context.Context) error {
 	if session.link == nil {
+		var unconfirmed *unconfirmedChangeError
+		if errors.As(session.news.problem, &unconfirmed) {
+			return unconfirmed
+		}
 		return nil
 	}
 	return session.keeper.disconnect(ctx, session.link)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -133,11 +135,11 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 	err = app.showMux(running, session)
 	stop()
 	session.background.Wait()
-	err = errors.Join(err, <-served)
+	err = errors.Join(err, <-served, session.end(ctx))
 	traffic := session.monitor.Status()
 	app.note("Stopped after %s, with %s received and %s sent.",
 		countOf(traffic.Total, "connection"), formatBytes(traffic.Received), formatBytes(traffic.Sent))
-	return errors.Join(err, session.end(ctx))
+	return err
 }
 
 // countOf says how many there are of something.
@@ -150,12 +152,13 @@ func countOf(count int, thing string) string {
 
 // showMux shows what goes on until the user has had enough.
 func (app *App) showMux(ctx context.Context, session *muxSession) error {
-	if !app.Interactive || !app.StdoutIsTerminal {
+	hasScreen := app.Interactive && canDrawScreens()
+	if !hasScreen || !app.StdoutIsTerminal {
 		if _, err := fmt.Fprintln(app.Stdout, session.localURL()); err != nil {
 			return fmt.Errorf("couldn't print the URL: %w", err)
 		}
 	}
-	if app.Interactive {
+	if hasScreen {
 		return app.showMuxScreen(ctx, session)
 	}
 	app.note("%s", session.describePort())
@@ -246,4 +249,12 @@ func describeMuxFailure(failure mux.Failure) string {
 		line += fmt.Sprintf(" (%d times)", failure.Count)
 	}
 	return line
+}
+
+// canDrawScreens reports whether the terminal understands what a display or a
+// prompt is drawn with. Some don't, such as those inside an editor, and would show
+// the codes as text. Windows never says what kind of terminal there is.
+func canDrawScreens() bool {
+	kind := os.Getenv("TERM")
+	return kind != "dumb" && (kind != "" || runtime.GOOS == "windows")
 }

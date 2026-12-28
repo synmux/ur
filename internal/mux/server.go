@@ -2,6 +2,7 @@ package mux
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http/httputil"
 	"sync"
@@ -13,11 +14,14 @@ import (
 const (
 	// handshakeTimeout is how long a program can take to say what it wants.
 	handshakeTimeout = 30 * time.Second
-	// The waits after a connection that couldn't be accepted, such as because
-	// too many files are open.
+	// The waits after a connection that couldn't be accepted.
 	firstAcceptDelay   = 10 * time.Millisecond
 	longestAcceptDelay = time.Second
 )
+
+// errNoRoom is for every reason not to accept a connection. All of them are that this
+// computer, or this program, has too much open.
+var errNoRoom = errors.New("too many connections are open on this computer for ur to take another one. Close some programs")
 
 // Server is a proxy for the programs on this computer. Its zero value is not
 // usable; call NewSOCKS or NewHTTP.
@@ -95,6 +99,24 @@ func (server *Server) dial(ctx context.Context, address string) (*trackedConnect
 	})
 }
 
+// accept returns the next connection. While this computer has no room for it, that
+// waits, because there can be some again at any time. An error means that the listener
+// or the context has ended.
+func (server *Server) accept(ctx context.Context, listener net.Listener) (net.Conn, error) {
+	for delay := firstAcceptDelay; ; delay = min(delay*2, longestAcceptDelay) {
+		connection, err := listener.Accept()
+		if err == nil || ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+			return connection, err
+		}
+		server.monitor.fail("", errNoRoom)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // acceptAll serves each connection in a goroutine of its own, and returns after
 // the last one.
 func (server *Server) acceptAll(ctx context.Context, listeners []net.Listener, serve func(context.Context, net.Conn)) error {
@@ -102,25 +124,11 @@ func (server *Server) acceptAll(ctx context.Context, listeners []net.Listener, s
 	defer working.Wait()
 	for _, listener := range listeners {
 		working.Go(func() {
-			delay := firstAcceptDelay
 			for {
-				connection, err := listener.Accept()
-				switch {
-				case ctx.Err() != nil:
-					if err == nil {
-						_ = connection.Close()
-					}
+				connection, err := server.accept(ctx, listener)
+				if err != nil {
 					return
-				case err != nil:
-					server.monitor.fail("", err)
-					select {
-					case <-time.After(delay):
-					case <-ctx.Done():
-					}
-					delay = min(delay*2, longestAcceptDelay)
-					continue
 				}
-				delay = firstAcceptDelay
 				working.Go(func() {
 					defer func() { _ = connection.Close() }()
 					stop := context.AfterFunc(ctx, func() { _ = connection.Close() })

@@ -7,11 +7,18 @@ import (
 	"time"
 )
 
-const relayBufferBytes = 32 << 10
+// relayBufferBytes is for each direction of a connection. Many connections do nothing
+// for most of the time, and still have both.
+const relayBufferBytes = 16 << 10
 
 // longestGoodbye is how long a program can still send after the website has
 // finished. It is a variable so that a test doesn't have to wait.
 var longestGoodbye = 30 * time.Second
+
+// longestSilence is how long a website can say nothing to a program that has finished
+// sending. Most such programs have gone, which looks the same from here. It is a
+// variable for the same reason.
+var longestSilence = 5 * time.Minute
 
 // clientConnection is a program's connection to this proxy. Some of what the
 // program sent can be in the reader already.

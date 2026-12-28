@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 
 	"github.com/synmux/ur/internal/websites"
@@ -74,6 +75,8 @@ type Rotation struct {
 	places []*place
 	// round holds the places that still get a turn before the next shuffle.
 	round []int
+	// latest is the place that had the latest turn, or -1 before the first one.
+	latest int
 	// changed is closed, and replaced, whenever a place changes its state.
 	changed chan struct{}
 }
@@ -81,7 +84,7 @@ type Rotation struct {
 // NewRotation returns places that nobody can use yet. The end of the context ends
 // every connection.
 func NewRotation(ctx context.Context, names []string) *Rotation {
-	rotation := &Rotation{running: ctx, changed: make(chan struct{})}
+	rotation := &Rotation{running: ctx, latest: -1, changed: make(chan struct{})}
 	for _, name := range names {
 		rotation.places = append(rotation.places, &place{name: name, endReady: func() {}})
 	}
@@ -197,12 +200,26 @@ func (rotation *Rotation) choose() (chosen turn, changed <-chan struct{}, err er
 	}
 	for {
 		if len(rotation.round) == 0 {
-			rotation.round = rand.Perm(len(rotation.places))
+			rotation.round = rotation.shuffleLocked(ready > 1)
 		}
-		candidate := rotation.places[rotation.round[0]]
+		index := rotation.round[0]
 		rotation.round = rotation.round[1:]
-		if candidate.state == Ready {
+		if candidate := rotation.places[index]; candidate.state == Ready {
+			rotation.latest = index
 			return turn{route: candidate.route, ready: candidate.ready}, nil, nil
+		}
+	}
+}
+
+// shuffleLocked returns the places in a random order, for a new round. At least one
+// has to be ready. If others are too, the one that had the latest turn isn't the first
+// again, or two connections in a row would come out of the same place.
+func (rotation *Rotation) shuffleLocked(hasOthers bool) []int {
+	for {
+		round := rand.Perm(len(rotation.places))
+		first := slices.IndexFunc(round, func(index int) bool { return rotation.places[index].state == Ready })
+		if !hasOthers || round[first] != rotation.latest {
+			return round
 		}
 	}
 }

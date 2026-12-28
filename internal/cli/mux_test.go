@@ -318,14 +318,14 @@ func TestMuxExplainsWhatIsWrong(test *testing.T) {
 		want      string
 		arguments []string
 	}{
-		{"Ur doesn't know what to do with \"japan\". Give the places as one list, such as `ur mux --locations \"germany, new york\"`.",
+		{"ur doesn't know what to do with \"japan\". Give the places as one list, such as `ur mux --locations \"germany, new york\"`.",
 			[]string{"--locations", "germany,", "japan"}},
 		{"--locations is empty.", []string{"--locations", " , "}},
 		{"A quote in --locations has no end.", []string{"--locations", `germany,"new york`}},
 		{"--port must be a number from 1 to 65535.", []string{"--port", "0"}},
 		{"--port must be a number from 1 to 65535.", []string{"--port", "65536"}},
 		{"URnetwork has nowhere called \"atlantis\" right now.", []string{"--locations", "germany,atlantis"}},
-		{"\"georgia\" is more than one place. Choose one of \"Georgia\" or \"Georgia, United States\". " +
+		{"\"georgia\" is more than one place. Choose one of \"Georgia, GE\" or \"Georgia, United States\". " +
 			"Put double quotes around a name that has a comma in it, such as --locations 'japan,\"atlanta, georgia\"'.",
 			[]string{"--locations", "atlanta,georgia"}},
 	} {
@@ -399,6 +399,21 @@ func TestMuxRemovesWhatTheLastOneLeft(test *testing.T) {
 	fixture.expectDevices()
 	if left, err := filepath.Glob(filepath.Join(fixture.settingsPath(), "*.device")); err != nil || len(left) != 0 {
 		test.Errorf("ur left %q, %v", left, err)
+	}
+}
+
+func TestMuxSaysThatItStoppedOnceItHas(test *testing.T) {
+	fixture := newLinkedFixture(test)
+	running := startMux(fixture, "--port", freePort(test))
+	const farewell = "Stopped after 0 connections, with 0 B received and 0 B sent.\n"
+	var isEarly atomic.Bool
+	fixture.server.Before(apitest.PathRemoveDevice, func() { isEarly.Store(strings.Contains(running.stderr.String(), farewell)) })
+	running.expectEnd(0)
+	if isEarly.Load() {
+		test.Error("ur said that it had stopped, and then removed its device")
+	}
+	if stderr := running.stderr.String(); !strings.HasSuffix(stderr, farewell) {
+		test.Errorf("stderr = %q, want %q at the end", stderr, farewell)
 	}
 }
 
@@ -576,10 +591,25 @@ func TestMuxStaysWithItsAccount(test *testing.T) {
 // startMuxScreen runs `ur mux` with its display.
 func startMuxScreen(fixture *linkedFixture, arguments ...string) *runningMux {
 	fixture.test.Helper()
+	fixture.test.Setenv("TERM", "xterm-256color")
 	fixture.app.Interactive = true
 	running := startMux(fixture, append([]string{"--port", freePort(fixture.test)}, arguments...)...)
 	running.waitForScreen(" proxy listening on port ")
 	return running
+}
+
+func TestMuxOnATerminalThatCannotDraw(test *testing.T) {
+	fixture := newLinkedFixture(test)
+	test.Setenv("TERM", "dumb")
+	fixture.app.Interactive, fixture.app.StdoutIsTerminal = true, true
+	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
+	running.expectOutput("Press Ctrl-C to stop.\n")
+	running.expectOutput("Germany is ready.\n")
+	running.mustGet("https://site.example") // from the URL, which is nowhere else
+	running.expectEnd(0)
+	if drawn := running.stdout.String() + running.stderr.String(); strings.Contains(drawn, "\x1b") {
+		test.Errorf("ur sent codes that this terminal doesn't know: %q", drawn)
+	}
 }
 
 func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
@@ -708,12 +738,35 @@ func TestMuxScreenConnectsAgain(test *testing.T) {
 	}
 	// After a crash, the next one has to find the new device and not the old one.
 	recordPath := filepath.Join(fixture.settingsPath(), "mux-1.device")
-	if recorded, err := os.ReadFile(recordPath); err != nil || strings.TrimSpace(string(recorded)) != fixture.server.Devices()[0].ClientID {
+	recorded, err := os.ReadFile(recordPath)
+	if deviceID, _, _ := strings.Cut(string(recorded), " "); err != nil || deviceID != fixture.server.Devices()[0].ClientID || strings.Count(string(recorded), "\n") != 1 {
 		test.Errorf("the record holds %q, %v, want the ID of the new device", recorded, err)
 	}
 	running.expectEnd(0)
 	fixture.expectDevices()
 	if _, err := os.Stat(recordPath); !errors.Is(err, os.ErrNotExist) {
 		test.Errorf("the record is still there: %v", err)
+	}
+}
+
+func TestQuittingWhileMuxConnectsAgain(test *testing.T) {
+	fixture := newLinkedFixture(test)
+	fixture.app.SetLateAnswerWait(10 * time.Millisecond)
+	running := startMuxScreen(fixture, "--locations", "germany")
+	fixture.server.RemoveDevice(fixture.server.Devices()[0].ClientID)
+	running.failOnce()
+	running.waitForScreen("Press n to connect again.")
+	arrived := make(chan struct{})
+	fixture.server.After(apitest.PathCreateDevice, sync.OnceFunc(func() {
+		close(arrived)
+		time.Sleep(200 * time.Millisecond) // so that nobody waits for the answer any more
+	}))
+	running.press("n")
+	<-arrived
+	running.expectEnd(130)
+	fixture.expectDevices("ur mux")
+	want := "It isn't clear whether `ur mux` was added to your devices: you cancelled before URnetwork answered. Check with `ur devices`.\n"
+	if stderr := running.stderr.String(); !strings.HasSuffix(stderr, want) {
+		test.Errorf("stderr = %q, want %q at the end", stderr, want)
 	}
 }

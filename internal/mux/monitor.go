@@ -155,6 +155,9 @@ type trackedConnection struct {
 }
 
 func (tracked *trackedConnection) Read(buffer []byte) (int, error) {
+	if tracked.hasFinished.Load() {
+		tracked.limitSilence()
+	}
 	count, err := tracked.Conn.Read(buffer)
 	tracked.live.received.Add(int64(count))
 	tracked.live.monitor.received.Add(int64(count))
@@ -186,11 +189,17 @@ func (tracked *trackedConnection) Write(contents []byte) (int, error) {
 
 // CloseWrite tells the website that nothing more comes. Most programs have gone by
 // then, and many websites hang up on them without a proper end. That isn't a
-// failure.
+// failure. A website that says nothing at all doesn't keep the connection forever.
 func (tracked *trackedConnection) CloseWrite() error {
 	tracked.hasFinished.Store(true)
 	closeWrite(tracked.Conn)
+	tracked.limitSilence() // for a Read that is waiting already
 	return nil
+}
+
+// limitSilence gives the website some time for what it sends next.
+func (tracked *trackedConnection) limitSilence() {
+	_ = tracked.SetReadDeadline(time.Now().Add(longestSilence))
 }
 
 // NetConn returns the connection inside, as tls.Conn does.
