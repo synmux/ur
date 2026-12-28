@@ -38,6 +38,30 @@ func TestCheckAddress(test *testing.T) {
 	}
 }
 
+func TestLocalAddresses(test *testing.T) {
+	var local *websites.LocalHostError
+	for _, address := range []string{
+		"0.0.0.0", "10.1.2.3", "100.64.0.1", "100.100.100.100", "127.0.0.1", "169.254.169.254", "172.16.0.1", "172.31.255.255",
+		"192.0.0.8", "192.88.99.2", "192.168.1.1", "198.18.0.1", "198.19.255.255", "224.0.0.1", "240.0.0.1", "255.255.255.255",
+		"::", "::1", "::127.0.0.1", "::ffff:192.168.1.1", "::ffff:0:127.0.0.1", "64:ff9b::a00:1", "64:ff9b:1::1", "100::1", "100:0:0:1::1",
+		"2001::1", "2001:2::1", "2001:10::1", "2001:db8::1", "2002:a00:1::1", "3ffe::1", "3fff::1", "5f00::1", "fc00::1", "fd12:3456::1",
+		"fe80::1", "fe80::1%en0", "fec0::1", "ff02::1",
+	} {
+		if err := websites.CheckHost(address); !errors.As(err, &local) {
+			test.Errorf("%s = %v, want LocalHostError", address, err)
+		}
+	}
+	for _, address := range []string{
+		"1.1.1.1", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "172.15.255.255", "172.32.0.0", "192.167.255.255",
+		"223.255.255.255", "::ffff:1.1.1.1", "2606:4700:4700::1111", "2620:fe::fe", "2a00:1450:4001::1",
+		"192.0.0.9", // URnetwork doesn't connect to it either, but doesn't hold it against anybody
+	} {
+		if err := websites.CheckHost(address); err != nil {
+			test.Errorf("%s = %v, want no error", address, err)
+		}
+	}
+}
+
 func TestOutOfTimeKnowsTheBlockedPorts(test *testing.T) {
 	for port, want := range map[uint16]string{
 		443: "URnetwork couldn't reach late.example in time. Try again in a minute, or choose another place",

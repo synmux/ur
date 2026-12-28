@@ -21,7 +21,7 @@ import (
 const (
 	// deviceDescription and deviceSpec are what the app and the system would be for
 	// one of URnetwork's apps.
-	deviceDescription = "ur mux"
+	deviceDescription = "ur"
 	deviceSpec        = "ur"
 	// unreleasedVersion is what a ur that nobody released says that it is.
 	unreleasedVersion = "0.0.0"

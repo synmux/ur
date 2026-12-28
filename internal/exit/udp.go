@@ -91,9 +91,6 @@ func (relay *association) Write(datagram []byte) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("couldn't read a UDP datagram: %w", err)
 	}
-	if _, _, err := websites.CheckAddress(address.String()); err != nil {
-		return 0, err
-	}
 	towards, err := relay.flowTo(address)
 	if err != nil {
 		return 0, err
@@ -120,6 +117,9 @@ func (relay *association) flowTo(address socks5.Address) (*flow, error) {
 	if known, isKnown := relay.flows[address]; isKnown && known.running.Err() == nil {
 		known.used = now
 		return known, nil
+	}
+	if _, _, err := websites.CheckAddress(address.String()); err != nil {
+		return nil, err
 	}
 	if len(relay.flows) >= mostFlows {
 		relay.forgetOldestLocked()
