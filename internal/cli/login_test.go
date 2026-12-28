@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -118,12 +119,10 @@ func TestRenewalThatCannotBeSaved(test *testing.T) {
 			if err != nil {
 				test.Fatal(err)
 			}
-			// Nobody can lock a folder.
+			// Nobody can open a link to itself, and so nobody can lock it. A folder
+			// wouldn't do, because macOS lets programs lock one.
 			lock := filepath.Join(path, "credentials.lock")
-			if err := os.Remove(lock); err != nil {
-				test.Fatal(err)
-			}
-			if err := os.Mkdir(lock, 0o700); err != nil {
+			if err := errors.Join(os.Remove(lock), os.Symlink(lock, lock)); err != nil {
 				test.Fatal(err)
 			}
 			_, stderr := fixture.mustRun("proxy", "list")
