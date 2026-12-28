@@ -149,7 +149,7 @@ ur check --ping example.com --locations "united kingdom, japan"
 - Only some of the people who share their connection can pass on pings, and in some countries nobody does. `ur` looks for one for 40 seconds. If there is none, it says that it didn't check, and not that the target is down. Pings work for names and IPv4 addresses.
 - Without `--locations`, the check comes from the best available place. That is usually your own country, and `ur` shows which one it is.
 - If something stops the check, such as Ctrl-C, `ur` still shows the places that it got to.
-- `--json` has each try too, with times in milliseconds. The `result` for a place is `ok`, `unsteady` (it lost one try), `http_error`, `no_answer` or `not_checked`.
+- `--json` has each try too, with times in milliseconds. The `result` for a place is `ok`, `unsteady` (it lost two tries or more, but not all of them), `http_error`, `no_answer` or `not_checked`.
 - While it runs, it is one of the [devices](#devices) on your account, called `ur check`. It takes itself off the list when it is done.
 - Port 25 is refused, for the same reason as with [`ur mux`](#take-turns-between-places), and so are addresses on your computer or your own network.
 
@@ -241,7 +241,7 @@ Shed    limited by URnetwork  256.00 MiB     12.5 h            1 time
 - Offered is how often URnetwork suggested the device to somebody who was looking for a connection. Not everybody who gets the suggestion uses it.
 - A device that has both IPv4 and IPv6 has two connections to URnetwork, which counts the time of both. So for such a device, the connected time is the most that it can have been, up to 24 hours.
 - A device that is limited by URnetwork didn't pass one of its checks. It never says which one. If the device is still offered to people, the usual reason is that URnetwork doesn't recognise its internet address, or one of them, as a home connection. It can still share and earn, but URnetwork prefers other devices for people who ask for the best connections.
-- `--weeks` shows more than the last 8 settled weeks, up to 104. The list has your 20 busiest devices, and `--json` has them all. In the JSON, amounts of data are in bytes, and earnings are SN25α as text, so that no program rounds them. The devices look as they do in `ur devices --json`.
+- `--weeks` shows more than the last 8 settled weeks, up to 104. The list has your 20 busiest devices, and `--json` has them all. In the JSON, amounts of data are in bytes, and earnings are SN25α as text, so that no program rounds them. The devices look as they do in `ur devices --json`, but with less about each.
 
 ### Devices
 

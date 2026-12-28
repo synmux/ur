@@ -91,7 +91,8 @@ func TestPlanWithoutHostedProxies(test *testing.T) {
 		}
 		_, err := client.CreateProxy(context.Background(), api.NewProxy{Name: "two"})
 		var refusal *api.RefusalError
-		if isRefused := errors.As(err, &refusal) && refusal.HostedProxiesNeedPro(); isRefused != needsPro {
+		isRefused := errors.As(err, &refusal) && refusal.HostedProxiesNeedPro()
+		if isRefused != needsPro || !needsPro && err != nil {
 			test.Errorf("%s: a new proxy gives %v", status, err)
 		}
 	}
