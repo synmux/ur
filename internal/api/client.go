@@ -220,6 +220,7 @@ func refusalIn(answer []byte) error {
 	var refused struct {
 		Error *struct {
 			Message           string          `json:"message"`
+			Reason            string          `json:"reason"`
 			RetryAfterSeconds json.RawMessage `json:"retry_after_seconds"`
 		} `json:"error"`
 	}
@@ -228,6 +229,7 @@ func refusalIn(answer []byte) error {
 	}
 	return &RefusalError{
 		Message:    cmp.Or(tidyMessage(refused.Error.Message), "URnetwork refused the request without saying why"),
+		Reason:     refused.Error.Reason,
 		RetryAfter: retryDelay(refused.Error.RetryAfterSeconds),
 	}
 }

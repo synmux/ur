@@ -29,6 +29,7 @@ const (
 	saysEnded      = "Signed token is no longer active" // soon after the proxy was removed
 	saysNoExit     = "Proxy device has no exit"
 	saysNoRoute    = "Proxy device has no route"
+	saysNeedsPro   = "Hosted proxies need a plan"
 )
 
 // HTTPS opens connections to websites through an HTTP proxy, over an encrypted
@@ -183,6 +184,8 @@ func (proxy *HTTPS) explain(host string, port uint16, answer *refusal) error {
 		return &Error{Failure: ProxyGone, message: "the proxy doesn't exist any more"}
 	case strings.Contains(answer.message, saysNoExit), strings.Contains(answer.message, saysNoRoute):
 		return noExit()
+	case strings.Contains(answer.message, saysNeedsPro):
+		return &Error{Failure: NeedsPro, message: "hosted proxies are part of URnetwork's Pro plan"}
 	case answer.statusCode == http.StatusGatewayTimeout && (message == "" || strings.Contains(answer.message, saysOutOfTime)):
 		return outOfTime(host, port)
 	}

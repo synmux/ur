@@ -119,6 +119,7 @@ func TestFailures(test *testing.T) {
 	network.HangUp("late.example:23")
 	network.Refuse("exitless.example:443", http.StatusServiceUnavailable, "Proxy device has no exit: network is unreachable")
 	network.Refuse("other.example:443", http.StatusForbidden, "Not authorized")
+	network.Refuse("free.example:443", http.StatusForbidden, "Hosted proxies need a plan that this network doesn't have.")
 	network.RefuseOverSOCKS("refused.example:80", socks5.ConnectionRefused)
 	network.RefuseOverSOCKS("exitless.example:80", socks5.NetworkUnreachable)
 	network.RefuseOverSOCKS("other.example:80", socks5.GeneralFailure)
@@ -133,6 +134,7 @@ func TestFailures(test *testing.T) {
 		{hostProxy, "late.example:22", "URnetwork couldn't reach late.example:22 in time. It blocks most ports below 1024, so port 22 may never work", tunnel.Unreachable},
 		{hostProxy, "exitless.example:443", "URnetwork has no connection to use there", tunnel.NoExit},
 		{hostProxy, "other.example:443", "URnetwork couldn't connect to other.example (HTTP 403)", tunnel.OtherFailure},
+		{hostProxy, "free.example:443", "hosted proxies are part of URnetwork's Pro plan", tunnel.NeedsPro},
 		{socksProxy, "missing.example:80", "URnetwork couldn't reach missing.example:80", tunnel.Unreachable},
 		{socksProxy, "refused.example:80", "refused.example:80 refused the connection", tunnel.Refused},
 		{socksProxy, "late.example:80", "URnetwork couldn't reach late.example in time. Try again in a minute", tunnel.Unreachable},

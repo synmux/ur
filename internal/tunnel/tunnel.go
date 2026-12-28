@@ -78,6 +78,9 @@ const (
 	// ProxyGone means that the proxy was removed, so it never works again. The
 	// SOCKS proxy doesn't always say so.
 	ProxyGone
+	// NeedsPro means that the account's plan has no hosted proxies. The proxy
+	// works again when it does.
+	NeedsPro
 )
 
 // Error is a connection that the proxy didn't make. Its text is written for

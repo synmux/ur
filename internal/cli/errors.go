@@ -15,6 +15,7 @@ import (
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/credentials"
 	"github.com/synmux/ur/internal/text"
+	"github.com/synmux/ur/internal/tunnel"
 )
 
 // errCancelled means that the user backed out of a prompt.
@@ -49,8 +50,23 @@ func (app *App) explain(err error) string {
 		return "URnetwork didn't accept the token in " + tokenVariable + ". Replace it, or unset it to use your saved sign-in."
 	case errors.Is(err, api.ErrSignInRejected):
 		return "Your sign-in no longer works. Run `ur login` to sign in again."
+	case needsPro(err):
+		return needsProExplanation
 	}
 	return sentences(err.Error())
+}
+
+// needsProExplanation is for an account whose plan has no hosted proxies.
+const needsProExplanation = "Hosted proxies are part of URnetwork's Pro plan, which your account doesn't have. " +
+	"Use `ur mux` instead, which runs a proxy on this computer and works with every plan."
+
+// needsPro reports whether something failed only because hosted proxies aren't
+// part of the account's plan.
+func needsPro(err error) bool {
+	var refusal *api.RefusalError
+	var failed *tunnel.Error
+	return errors.As(err, &refusal) && refusal.HostedProxiesNeedPro() ||
+		errors.As(err, &failed) && failed.Failure == tunnel.NeedsPro
 }
 
 // sentences treats every line of a message as a sentence. An error that joins
