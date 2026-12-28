@@ -57,16 +57,26 @@ func TestPings(test *testing.T) {
 	}
 }
 
-// TestPingsGiveUpEarly is about more pings than anybody has to wait for.
-func TestPingsGiveUpEarly(test *testing.T) {
-	synctest.Test(test, func(test *testing.T) {
-		device := exittest.NewPingDevice(exittest.Pings{PeopleWithout: 2, Delay: time.Millisecond})
-		times, err := exit.NewPinger(device, exit.UsualPingPace).Ping(test.Context(), pinged, 10)
-		// The first group gets the pings of three seconds, and the second one all of them.
-		if sent := len(device.Sent()); err != nil || slices.Contains(times, 0) || sent != 3*3+10*3 {
-			test.Errorf("%v, %v after %d pings", times, err, sent)
-		}
-	})
+func TestSlowPings(test *testing.T) {
+	const slow = 2200 * time.Millisecond
+	for name, wanted := range map[string]struct {
+		rules exittest.Pings
+		times []time.Duration
+	}{
+		// There is still nothing after 3 seconds, but these people do carry pings.
+		"the first one is lost": {exittest.Pings{Delay: slow, Lost: []uint16{0}}, []time.Duration{0, slow, slow, slow}},
+		// The first ones come while it waits for the last one, and are too late all the same.
+		"all are too late": {exittest.Pings{Delay: 3500 * time.Millisecond}, []time.Duration{0, 0, 0, 0}},
+	} {
+		synctest.Test(test, func(test *testing.T) {
+			device := exittest.NewPingDevice(wanted.rules)
+			times, err := exit.NewPinger(device, exit.UsualPingPace).Ping(test.Context(), pinged, 4)
+			if sent := len(device.Sent()); err != nil || !slices.Equal(times, wanted.times) || sent != 4*3 {
+				test.Errorf("%s: the times are %v, %v after %d pings, want %v", name, times, err, sent, wanted.times)
+			}
+			synctest.Wait()
+		})
+	}
 }
 
 func TestPingsThatCannotBeSent(test *testing.T) {

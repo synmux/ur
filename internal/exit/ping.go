@@ -144,7 +144,7 @@ func (pinger *Pinger) waitForPeople(ctx context.Context) ([]Person, error) {
 }
 
 // series sends pings to an address, and as many to the references. If nobody answered
-// any of them, they weren't carried. It doesn't always send all of them to find that out.
+// any of them, they weren't carried.
 func (pinger *Pinger) series(ctx context.Context, address netip.Addr, count int) (times []time.Duration, isCarried bool, err error) {
 	pinger.mutex.Lock()
 	pinger.flow++
@@ -161,9 +161,6 @@ func (pinger *Pinger) series(ctx context.Context, address netip.Addr, count int)
 			if err := pause(ctx, time.Until(sent[index-1].Add(pinger.pace.Interval))); err != nil {
 				return nil, false, err
 			}
-			if time.Since(sent[0]) >= pinger.pace.LongestAnswer && pinger.countAnswers(targets...) == 0 {
-				return nil, false, nil
-			}
 		}
 		sent[index] = time.Now()
 		for _, target := range targets {
@@ -175,14 +172,16 @@ func (pinger *Pinger) series(ctx context.Context, address netip.Addr, count int)
 			return nil, false, err
 		}
 	}
+	// One that comes too late counts here, because somebody did carry it.
 	isCarried = pinger.countAnswers(targets...) > 0
 
 	pinger.mutex.Lock()
 	defer pinger.mutex.Unlock()
 	times = make([]time.Duration, count)
 	for index := range times {
-		if came, hasCome := pinger.answers[Ping{Address: address, Flow: flow, Sequence: uint16(index)}]; hasCome {
-			times[index] = came.Sub(sent[index])
+		came, hasCome := pinger.answers[Ping{Address: address, Flow: flow, Sequence: uint16(index)}]
+		if took := came.Sub(sent[index]); hasCome && took <= pinger.pace.LongestAnswer {
+			times[index] = took
 		}
 	}
 	return times, isCarried, nil
