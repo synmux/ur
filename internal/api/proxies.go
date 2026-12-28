@@ -163,9 +163,14 @@ func (client *Client) CreateProxy(ctx context.Context, wanted NewProxy) (ProxyRe
 	}, nil
 }
 
-// RemoveProxy removes a hosted proxy for good. URnetwork accepts a second
-// removal for about two days, so a try whose answer was lost can be repeated.
+// RemoveProxy removes a hosted proxy for good.
 func (client *Client) RemoveProxy(ctx context.Context, clientID string) error {
+	return client.removeClient(ctx, clientID)
+}
+
+// removeClient removes a hosted proxy or a device. URnetwork accepts a second
+// removal for about two days, so a try whose answer was lost can be repeated.
+func (client *Client) removeClient(ctx context.Context, clientID string) error {
 	var answer struct{}
 	return client.do(ctx, call{
 		method:     http.MethodPost,
