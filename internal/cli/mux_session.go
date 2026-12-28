@@ -331,8 +331,9 @@ func (session *muxSession) checkDevice(ctx context.Context) error {
 	session.link = nil
 	session.rotation.Suspend()
 	session.failLocked(errDeviceRemoved)
-	session.mutex.Unlock()
+	// From here on, the user can connect again, which makes another record.
 	session.claim.record.clear()
+	session.mutex.Unlock()
 	link.network.Close()
 	return nil
 }

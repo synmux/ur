@@ -759,6 +759,14 @@ func TestMuxScreenConnectsAgain(test *testing.T) {
 	if opened := len(fixture.network(2).Devices()); opened != 2 {
 		test.Errorf("ur connected to %d places, want 2", opened)
 	}
+	// After a crash, the next one has to find the new device and not the old one.
+	recordPath := filepath.Join(fixture.settingsPath(), "mux-1.device")
+	if recorded, err := os.ReadFile(recordPath); err != nil || strings.TrimSpace(string(recorded)) != fixture.server.Devices()[0].ClientID {
+		test.Errorf("the record holds %q, %v, want the ID of the new device", recorded, err)
+	}
 	running.expectEnd(0)
 	fixture.expectDevices()
+	if _, err := os.Stat(recordPath); !errors.Is(err, os.ErrNotExist) {
+		test.Errorf("the record is still there: %v", err)
+	}
 }
