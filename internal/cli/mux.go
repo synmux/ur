@@ -169,7 +169,8 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 }
 
 // checkPlanForPlaces refuses several places on the Free plan. That is ur's own rule,
-// to stay within what the plan is meant for. URnetwork wouldn't notice.
+// to stay within what the plan is meant for. URnetwork wouldn't notice. So a plan
+// whose name ur doesn't get isn't refused, because that could hit somebody who pays.
 func checkPlanForPlaces(ctx context.Context, client *api.Client, count int) error {
 	if count == 1 {
 		return nil

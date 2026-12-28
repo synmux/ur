@@ -416,6 +416,10 @@ func TestMuxOnTheFreePlan(test *testing.T) {
 
 	fixture.server.Fail(apitest.PathBalance, apitest.Fault{Refusal: "Not today."})
 	fixture.mustFail("Couldn't check your plan: Not today.", "mux", "--locations", "germany,berlin")
+
+	// A server that doesn't say which plan it is can't tell whether somebody pays.
+	fixture.server.SetBalance("", 0, 0, 0)
+	startMux(fixture, "--port", freePort(test), "--locations", "germany,berlin").expectEnd(0)
 }
 
 func TestMuxWaitsUntilSomebodyIsThere(test *testing.T) {
