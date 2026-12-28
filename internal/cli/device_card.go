@@ -81,6 +81,8 @@ func describeSharingOf(device fleet.Device) string {
 	switch {
 	case device.Status == nil && device.Details.SharesWithEveryone():
 		return "switched on" // but whether it goes well isn't known
+	case device.StatusIsUnknown:
+		return "not with everyone" // but perhaps with the account's own devices
 	case device.Status == nil, device.Status.State == api.SharingTurnedOff:
 		return "no"
 	case device.Status.State == api.SharingFine:

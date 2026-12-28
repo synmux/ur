@@ -24,9 +24,12 @@ type Device struct {
 	// Day is nil when the device doesn't share its connection, and when it started
 	// to after URnetwork put the figures of the last 24 hours together.
 	Day *api.SharingDay
-	// Status is nil when the device doesn't share its connection, and when
-	// URnetwork left the device out, because it only looks at 32 of them.
+	// Status is nil when the device doesn't share its connection, not even with
+	// the account's own devices, and when StatusIsUnknown.
 	Status *api.SharingStatus
+	// StatusIsUnknown says that the device may have a status that couldn't be read,
+	// or that URnetwork left out, because it only looks at 32 devices at once.
+	StatusIsUnknown bool
 }
 
 // Devices is what is known about an account's devices.
@@ -48,7 +51,15 @@ type Devices struct {
 
 // Read returns the devices of the account. It fails only when it can't tell which
 // devices there are.
-func Read(ctx context.Context, client *api.Client) (Devices, error) {
+func Read(ctx context.Context, client *api.Client) (Devices, error) { return read(ctx, client, true) }
+
+// ReadWithoutDays is Read without what the devices shared in the last 24 hours,
+// which can take URnetwork several seconds to say.
+func ReadWithoutDays(ctx context.Context, client *api.Client) (Devices, error) {
+	return read(ctx, client, false)
+}
+
+func read(ctx context.Context, client *api.Client, withDays bool) (Devices, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var (
@@ -64,7 +75,9 @@ func Read(ctx context.Context, client *api.Client) (Devices, error) {
 			stop() // the rest is of no use then
 		}
 	})
-	reading.Go(func() { days, read.MadeAt, read.DaysErr = client.SharingDays(ctx) })
+	if withDays {
+		reading.Go(func() { days, read.MadeAt, read.DaysErr = client.SharingDays(ctx) })
+	}
 	reading.Go(func() { statuses, read.StatusesErr = client.SharingStatuses(ctx) })
 	reading.Wait()
 	if listedErr != nil {
@@ -72,6 +85,10 @@ func Read(ctx context.Context, client *api.Client) (Devices, error) {
 	}
 	read.List = join(listed, days, statuses.Devices)
 	read.IsPartial, read.UnpaidBytes = statuses.IsPartial, statuses.UnpaidBytes
+	for index := range read.List {
+		device := &read.List[index]
+		device.StatusIsUnknown = device.Status == nil && (read.IsPartial || read.StatusesErr != nil)
+	}
 	return read, nil
 }
 
@@ -103,14 +120,18 @@ func join(listed []api.Device, days []api.SharingDay, statuses []api.SharingStat
 	return joined
 }
 
-// ReadStatus asks for the status of the device, if it shares its connection and has
-// none. It is for a few devices of an account that has more than URnetwork gives
-// in one answer.
-func (device *Device) ReadStatus(ctx context.Context, client *api.Client) (err error) {
-	if device.Status == nil && device.Shares() {
-		device.Status, err = client.SharingStatusOf(ctx, device.ClientID)
+// ReadStatus asks for the status of the device, if it is unknown. It is for a few
+// devices of an account that has more than URnetwork gives in one answer.
+func (device *Device) ReadStatus(ctx context.Context, client *api.Client) error {
+	if !device.StatusIsUnknown {
+		return nil
 	}
-	return err
+	status, err := client.SharingStatusOf(ctx, device.ClientID)
+	if err != nil {
+		return err
+	}
+	device.Status, device.StatusIsUnknown = status, false
+	return nil
 }
 
 // Shares reports whether the device shares its connection, or did in the last 24

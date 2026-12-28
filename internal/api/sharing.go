@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -199,11 +200,18 @@ func (client *Client) SharingStatuses(ctx context.Context) (SharingStatuses, err
 	return client.sharingStatuses(ctx, "")
 }
 
+// notSharing is how URnetwork refuses to give the status of a device that doesn't
+// share its connection at all. The specification has these words.
+const notSharing = "Provider client not found in this network."
+
 // SharingStatusOf returns how one device that shares its connection is doing, or
-// nil when URnetwork doesn't say. It is for the devices that SharingStatuses
-// leaves out.
+// nil when it doesn't share. It is for the devices that SharingStatuses leaves out.
 func (client *Client) SharingStatusOf(ctx context.Context, clientID string) (*SharingStatus, error) {
 	statuses, err := client.sharingStatuses(ctx, "?client_id="+url.QueryEscape(clientID))
+	var refusal *RefusalError
+	if errors.As(err, &refusal) && refusal.Message == notSharing {
+		return nil, nil
+	}
 	for _, status := range statuses.Devices {
 		if status.ClientID == clientID {
 			return &status, nil

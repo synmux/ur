@@ -165,9 +165,6 @@ func TestDevices(test *testing.T) {
 
 func TestDevicesShort(test *testing.T) {
 	fixture := newDevicesFixture(test)
-	// The table has nothing about the last 24 hours, so it can do without.
-	unavailable := apitest.Fault{Status: http.StatusServiceUnavailable, Body: "Try again."}
-	fixture.server.Fail(apitest.PathSharingDays, unavailable, unavailable, unavailable)
 	stdout, stderr := fixture.mustRun("devices", "--short")
 	want := [][]string{
 		{"DEVICE", "STATUS", "SYSTEM", "SHARING"},
@@ -182,6 +179,10 @@ func TestDevicesShort(test *testing.T) {
 	if !reflect.DeepEqual(got, want) || stderr != "" {
 		test.Errorf("got:\n%s\nwant %q\nstderr: %s", stdout, want, stderr)
 	}
+	// The table has nothing about the last 24 hours, and that answer is slow.
+	if asked := len(fixture.server.Requests(apitest.PathSharingDays)); asked != 0 {
+		test.Errorf("ur asked %d times for figures that it doesn't show", asked)
+	}
 	fixture.mustFail("none of the others can be", "devices", "--short", "--json")
 }
 
@@ -191,7 +192,7 @@ func TestDevicesByName(test *testing.T) {
 		"Attic":           {{"attic"}, {"0a1b"}, {atticID}, {"attic", "ATTIC"}},
 		"My phone":        {{"my phone"}, {"My", "phone"}},
 		"Shed[2J":         {{"shed[2j"}},
-		"Attic, My phone": {{"0c1b2c3d", "attic"}},
+		"Attic, My phone": {{"0c1b2c3d", "attic"}, {"my", "phone", "attic"}, {"attic", "my", "phone"}},
 	} {
 		for _, reference := range references {
 			stdout, _ := fixture.mustRun(append([]string{"devices", "--short"}, reference...)...)
@@ -343,6 +344,20 @@ func TestDevicesThatURnetworkLeavesOut(test *testing.T) {
 	stdout, stderr := fixture.mustRun("devices")
 	if !strings.HasPrefix(stdout, atticCard()) || strings.Count(stdout, "switched on") != 1 || stderr != note {
 		test.Errorf("got:\n%s\nstderr: %s", stdout, stderr)
+	}
+
+	// The phone may share with the account's own devices, which only its status says.
+	if !strings.Contains(stdout, "  Sharing       not with everyone\n") {
+		test.Errorf("a device that may share in some way is shown as:\n%s", stdout)
+	}
+	for answer, sharing := range map[string]string{
+		`{"providers": [], "error": {"message": "Provider client not found in this network."}}`:   "no",
+		fmt.Sprintf(`{"providers": [{"client_id": %q, "reason_code": "network_only"}]}`, phoneID): "only for your devices",
+	} {
+		fixture.server.SetAnswer(apitest.PathSharingStatuses+"?client_id="+phoneID, answer)
+		if stdout, stderr = fixture.mustRun("devices", "my phone"); !strings.Contains(stdout, "  Sharing      "+sharing+"\n") || stderr != "" {
+			test.Errorf("got:\n%s\nwant %q\nstderr: %s", stdout, sharing, stderr)
+		}
 	}
 	if stdout, stderr = fixture.mustRun("devices", "shed[2J"); stdout != shedCard() || stderr != "" {
 		test.Errorf("got:\n%s\nstderr: %s", stdout, stderr)

@@ -50,7 +50,11 @@ func (app *App) showDevices(ctx context.Context, references []string, short, asJ
 	if app.StdoutIsTerminal && !asJSON {
 		app.note("Checking your devices…")
 	}
-	known, err := fleet.Read(ctx, client)
+	read := fleet.Read
+	if short {
+		read = fleet.ReadWithoutDays // since a line has no room for that anyway
+	}
+	known, err := read(ctx, client)
 	if err != nil {
 		return err
 	}
@@ -72,9 +76,6 @@ func (app *App) showDevices(ctx context.Context, references []string, short, asJ
 		}
 	}
 
-	if short {
-		known.DaysErr = nil // a line for each device leaves that out anyway
-	}
 	missing := missingDetails(known)
 	switch {
 	case asJSON:
@@ -90,7 +91,7 @@ func (app *App) showDevices(ctx context.Context, references []string, short, asJ
 	if err != nil {
 		return err
 	}
-	app.noteLimits(shown, known, short)
+	app.noteLimits(shown, known)
 	return missing
 }
 
@@ -108,21 +109,30 @@ func missingDetails(known fleet.Devices) error {
 
 // findDevices returns the devices that a person named, in the order of the list.
 func findDevices(devices []namedDevice, references []string) ([]namedDevice, error) {
-	// A name with spaces is several arguments when it has no quotes.
-	if matches := devicesCalled(devices, strings.Join(references, " ")); len(matches) > 0 {
-		return matches, nil
-	}
 	isWanted := map[string]bool{}
-	for _, reference := range references {
-		matches := devicesCalled(devices, reference)
+	for len(references) > 0 {
+		matches, used := firstDevices(devices, references)
 		if len(matches) == 0 {
-			return nil, fmt.Errorf("you have no device called %q. Run `ur devices --short` to see yours", strings.TrimSpace(reference))
+			return nil, fmt.Errorf("you have no device called %q. Run `ur devices --short` to see yours", strings.TrimSpace(references[0]))
 		}
 		for _, match := range matches {
 			isWanted[match.ClientID] = true
 		}
+		references = references[used:]
 	}
 	return slices.DeleteFunc(devices, func(device namedDevice) bool { return !isWanted[device.ClientID] }), nil
+}
+
+// firstDevices finds the devices that the first arguments name, and says how many
+// of them that took. A name with spaces is several arguments when it has no quotes,
+// so it takes as many as it can.
+func firstDevices(devices []namedDevice, references []string) (matches []namedDevice, used int) {
+	for used = len(references); used > 0; used-- {
+		if matches = devicesCalled(devices, strings.Join(references[:used], " ")); len(matches) > 0 {
+			break
+		}
+	}
+	return matches, used
 }
 
 // devicesCalled finds devices by ID and name, or by the label that ur shows.
@@ -152,12 +162,12 @@ func (app *App) printDeviceCards(devices []namedDevice) error {
 }
 
 // noteLimits says what URnetwork left out, and how old its figures are.
-func (app *App) noteLimits(shown []namedDevice, known fleet.Devices, short bool) {
-	if known.IsPartial && slices.ContainsFunc(shown, func(device namedDevice) bool { return device.Shares() && device.Status == nil }) {
+func (app *App) noteLimits(shown []namedDevice, known fleet.Devices) {
+	if known.IsPartial && slices.ContainsFunc(shown, func(device namedDevice) bool { return device.StatusIsUnknown }) {
 		app.note("You share from more devices than URnetwork describes at once. Add the name of a device to see how its sharing is going.")
 	}
 	hasFigures := slices.ContainsFunc(shown, func(device namedDevice) bool { return device.Day != nil })
-	if !short && hasFigures && app.areOld(known.MadeAt) {
+	if hasFigures && app.areOld(known.MadeAt) {
 		app.note("What was shared in 24 hours is as it was at %s.", formatTime(known.MadeAt, app.Now()))
 	}
 }

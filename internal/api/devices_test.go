@@ -112,13 +112,17 @@ func TestSharingStatuses(test *testing.T) {
 func TestSharingStatusOf(test *testing.T) {
 	server, client := newServerAndClient(test)
 	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=a%26b", `{"providers": [{"client_id": "a&b", "reason_code": "slow"}]}`)
-	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=gone", `{"providers": [], "error": {"message": "Provider client not found."}}`)
+	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=gone", `{"providers": [], "error": {"message": "Provider client not found in this network."}}`)
+	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=busy", `{"providers": [], "error": {"message": "Not now."}}`)
 	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=silent", `{"providers": [{"client_id": "another"}]}`)
 	if status, err := client.SharingStatusOf(context.Background(), "a&b"); err != nil || status == nil || status.State != api.SharingSlow {
 		test.Errorf("got %+v and %v", status, err)
 	}
-	if status, err := client.SharingStatusOf(context.Background(), "gone"); err == nil || status != nil {
-		test.Errorf("a refusal gives %+v and %v", status, err)
+	if status, err := client.SharingStatusOf(context.Background(), "gone"); err != nil || status != nil {
+		test.Errorf("a device that doesn't share gives %+v and %v", status, err)
+	}
+	if status, err := client.SharingStatusOf(context.Background(), "busy"); err == nil || status != nil {
+		test.Errorf("another refusal gives %+v and %v", status, err)
 	}
 	if status, err := client.SharingStatusOf(context.Background(), "silent"); err != nil || status != nil {
 		test.Errorf("an answer without the device gives %+v and %v", status, err)

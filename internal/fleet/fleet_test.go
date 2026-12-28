@@ -61,17 +61,32 @@ func TestRead(test *testing.T) {
 		test.Fatalf("the devices that are signed in are %q, want %q", got, want)
 	}
 	attic, shed, phone, removed := signedIn[0], signedIn[1], signedIn[2], read.List[4]
-	if attic.Day != nil || attic.Status == nil || attic.Status.State != api.SharingOwnDevicesOnly || !attic.Shares() || !attic.IsOnline() {
+	if attic.Day != nil || attic.Status == nil || attic.Status.State != api.SharingOwnDevicesOnly || attic.StatusIsUnknown || !attic.Shares() || !attic.IsOnline() {
 		test.Errorf("got the first device as %+v", attic)
 	}
-	if shed.Day == nil || shed.Day.SharedBytes != 2<<30 || shed.Status != nil || !shed.Shares() || !shed.IsOnline() {
+	if shed.Day == nil || shed.Day.SharedBytes != 2<<30 || shed.Status != nil || !shed.StatusIsUnknown || !shed.Shares() || !shed.IsOnline() {
 		test.Errorf("got the second device as %+v", shed)
 	}
-	if phone.Day != nil || phone.Status != nil || phone.Shares() || phone.IsOnline() {
+	if phone.Day != nil || phone.Status != nil || !phone.StatusIsUnknown || phone.Shares() || phone.IsOnline() {
 		test.Errorf("got the third device as %+v", phone)
 	}
 	if removed.Details != nil || removed.Day == nil || !removed.Shares() || removed.IsOnline() {
 		test.Errorf("got the device that is gone as %+v", removed)
+	}
+}
+
+// A device without a status doesn't share when URnetwork's answer is complete.
+func TestReadTellsWhichStatusesAreUnknown(test *testing.T) {
+	server, client := newClient(test)
+	server.SetAnswer(apitest.PathSharingStatuses, `{"providers": [{"client_id": "attic", "reason_code": "network_only"}]}`)
+	read, err := fleet.Read(context.Background(), client)
+	if err != nil || slices.ContainsFunc(read.List, func(device fleet.Device) bool { return device.StatusIsUnknown }) {
+		test.Errorf("a complete answer gives %+v and the error %v", read, err)
+	}
+	server.Fail(apitest.PathSharingStatuses, apitest.Fault{Status: http.StatusTeapot, Body: "No."})
+	read, err = fleet.Read(context.Background(), client)
+	if err != nil || slices.ContainsFunc(read.List, func(device fleet.Device) bool { return !device.StatusIsUnknown }) {
+		test.Errorf("without an answer, got %+v and the error %v", read, err)
 	}
 }
 
@@ -99,23 +114,46 @@ func TestReadWithFailures(test *testing.T) {
 	}
 }
 
+func TestReadWithoutDays(test *testing.T) {
+	server, client := newClient(test)
+	read, err := fleet.ReadWithoutDays(context.Background(), client)
+	if err != nil || read.DaysErr != nil || !read.MadeAt.IsZero() || len(read.List) != 4 || read.List[1].Day != nil {
+		test.Errorf("got %+v and the error %v", read, err)
+	}
+	if asked := len(server.Requests(apitest.PathSharingDays)); asked != 0 {
+		test.Errorf("ur asked %d times for what it doesn't need", asked)
+	}
+}
+
 func TestReadStatus(test *testing.T) {
 	server, client := newClient(test)
 	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=shed", `{"providers": [{"client_id": "shed", "reason_code": "slow"}]}`)
-	for clientID, device := range map[string]fleet.Device{
-		"shed":  {ClientID: "shed", Day: &api.SharingDay{}},
-		"phone": {ClientID: "phone", Details: &api.Device{}},
-		"attic": {ClientID: "attic", Status: &api.SharingStatus{State: api.SharingFine}},
+	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=stopped",
+		`{"providers": [], "error": {"message": "Provider client not found in this network."}}`)
+	server.SetAnswer(apitest.PathSharingStatuses+"?client_id=busy", `{"error": {"message": "Not now."}}`)
+	for _, wanted := range []struct {
+		device           fleet.Device
+		state            api.SharingState
+		fails, isUnknown bool
+		requests         int
+	}{
+		{device: fleet.Device{ClientID: "shed", StatusIsUnknown: true}, state: api.SharingSlow, requests: 1},
+		{device: fleet.Device{ClientID: "stopped", StatusIsUnknown: true, Day: &api.SharingDay{}}, requests: 1},
+		{device: fleet.Device{ClientID: "busy", StatusIsUnknown: true}, fails: true, isUnknown: true, requests: 1},
+		{device: fleet.Device{ClientID: "phone"}},
+		{device: fleet.Device{ClientID: "attic", Status: &api.SharingStatus{State: api.SharingFine}}, state: api.SharingFine},
 	} {
-		if err := device.ReadStatus(context.Background(), client); err != nil {
-			test.Fatal(err)
+		device, before := wanted.device, len(server.Requests(apitest.PathSharingStatuses))
+		err := device.ReadStatus(context.Background(), client)
+		var state api.SharingState
+		if device.Status != nil {
+			state = device.Status.State
 		}
-		isMissing := device.Status == nil
-		if isMissing != (clientID == "phone") || !isMissing && (device.Status.State == api.SharingSlow) != (clientID == "shed") {
-			test.Errorf("the status of %s is %+v", clientID, device.Status)
+		if (err != nil) != wanted.fails || state != wanted.state || device.StatusIsUnknown != wanted.isUnknown {
+			test.Errorf("%s has the state %q (unknown: %t) and the error %v", device.ClientID, state, device.StatusIsUnknown, err)
 		}
-	}
-	if asked := len(server.Requests(apitest.PathSharingStatuses)); asked != 1 {
-		test.Errorf("ur asked for %d devices, want only the one that shares and has no status", asked)
+		if asked := len(server.Requests(apitest.PathSharingStatuses)) - before; asked != wanted.requests {
+			test.Errorf("ur asked %d times about %s, want %d", asked, device.ClientID, wanted.requests)
+		}
 	}
 }
