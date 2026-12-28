@@ -60,6 +60,22 @@ func TestOnlyOneActionRunsUnderALock(test *testing.T) {
 	}
 }
 
+func TestACancelledActionMakesNoFolder(test *testing.T) {
+	path := filepath.Join(test.TempDir(), "ur")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := settings.NewDirectory(path).WhileLocked(cancelled, "one.lock", time.Second, func() error {
+		test.Error("the action ran")
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		test.Errorf("WhileLocked = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		test.Errorf("Stat = %v, want no folder", err)
+	}
+}
+
 func TestAClaimLastsUntilItIsReleased(test *testing.T) {
 	directory := settings.NewDirectory(filepath.Join(test.TempDir(), "ur"))
 	release, err := directory.Claim("one.lock")

@@ -25,7 +25,7 @@ func (app *App) mumCommand() *cobra.Command {
 }
 
 func (app *App) showMum(ctx context.Context) error {
-	if !app.Interactive || !app.StdoutIsTerminal {
+	if !app.Interactive || !app.StdoutIsTerminal || !canDrawScreens() {
 		if _, err := fmt.Fprint(app.Stdout, mum.Plain()); err != nil {
 			return fmt.Errorf("couldn't print the answer: %w", err)
 		}

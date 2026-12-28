@@ -131,7 +131,7 @@ func TestCheckWithPings(test *testing.T) {
 		{exittest.Pings{Silent: []netip.Addr{reached}}, "-  no answer within 3 seconds", note + "Error: The check of site.example failed from 2 of 2 places.\n", 1},
 		{
 			exittest.Pings{PeopleWithout: 1000}, "-  not checked: nobody there carries pings at the moment",
-			note + "Error: Ur couldn't check site.example from 2 of 2 places.\n", 1,
+			note + "Error: ur couldn't check site.example from 2 of 2 places.\n", 1,
 		},
 	} {
 		fixture.pings = wanted.rules
@@ -169,7 +169,7 @@ func TestCheckWhenNobodyIsThere(test *testing.T) {
 	stdout, stderr, exitCode := fixture.run("check", "site.example", "--locations", "germany")
 	const want = "LOCATION  CONNECT  ANSWER  RESULT\n" +
 		"Germany  -  -  not checked: your account has no data left. Run `ur account` to see how much it has\n"
-	if exitCode != 1 || withoutTimes(stdout) != want || !strings.HasSuffix(stderr, "Error: Ur couldn't check https://site.example.\n") {
+	if exitCode != 1 || withoutTimes(stdout) != want || !strings.HasSuffix(stderr, "Error: ur couldn't check https://site.example.\n") {
 		test.Errorf("exit %d, stdout = %q, stderr = %q", exitCode, stdout, stderr)
 	}
 	fixture.expectDevices()
@@ -262,15 +262,15 @@ func TestCheckExplainsWhatIsWrong(test *testing.T) {
 
 	fixture, _ := newFetchFixture(test)
 	fixture.mustFail("Say what to check, such as `ur check example.com`.", "check")
-	fixture.mustFail("Ur can only check one address at a time, and doesn't know what to do with \"brazil\". "+
+	fixture.mustFail("ur can only check one address at a time, and doesn't know what to do with \"brazil\". "+
 		"Give the places as one list, such as `ur check example.com --locations \"germany, new york\"`.",
 		"check", "site.example", "--locations", "germany,", "brazil")
 	fixture.mustFail("--locations is empty.", "check", "site.example", "--locations", " , ")
 	fixture.mustFail("--tcp needs a host and a port, such as `ur check --tcp example.com:5432`.", "check", "site.example", "--tcp")
-	fixture.mustFail("Ur can't use --tcp and --ping at the same time.", "check", "site.example:443", "--tcp", "--ping")
+	fixture.mustFail("ur can't use --tcp and --ping at the same time.", "check", "site.example:443", "--tcp", "--ping")
 	fixture.mustFail("--ping needs only a name or an IP address, such as `ur check --ping example.com`.", "check", "--ping", "https://site.example")
-	fixture.mustFail("Ur can't check ftp: addresses", "check", "ftp://site.example")
-	fixture.mustFail("Ur doesn't connect to port 25, because URnetwork suspends accounts", "check", "--tcp", "site.example:25")
+	fixture.mustFail("ur can't check ftp: addresses", "check", "ftp://site.example")
+	fixture.mustFail("ur doesn't connect to port 25, because URnetwork suspends accounts", "check", "--tcp", "site.example:25")
 	fixture.mustFail(`"192.168.1.1" is on this computer or your own network, which URnetwork can't reach.`, "check", "--tcp", "192.168.1.1:80")
 	fixture.mustFail(`URnetwork has nowhere called "atlantis" right now.`, "check", "site.example", "--locations", "germany,atlantis")
 	if added := len(fixture.server.Requests(apitest.PathCreateDevice)); added != 0 {

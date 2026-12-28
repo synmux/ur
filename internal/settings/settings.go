@@ -81,6 +81,9 @@ func (directory Directory) Path() (string, error) { return directory.path, direc
 func (directory Directory) WhileLocked(
 	ctx context.Context, lockName string, longestWait time.Duration, action func() error,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err // before there is a folder
+	}
 	lock, err := directory.newLock(lockName)
 	if err != nil {
 		return err

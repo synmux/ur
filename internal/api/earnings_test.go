@@ -44,7 +44,8 @@ func TestEpochs(test *testing.T) {
 		"epochs": [
 			{"epoch": 7, "start_millis": 1000, "end_millis": 2000, "points": 1.5, "share_bps": 0, "amount_rao": "1500", "served_byte_count": 70},
 			{"epoch": 6, "start_millis": 0, "end_millis": 1000, "points": 1, "share_bps": 12, "served_byte_count": 60},
-			{"epoch": 5, "start_millis": 0, "end_millis": 0, "points": 0, "share_bps": 0, "served_byte_count": 0}
+			{"epoch": 5, "start_millis": 0, "end_millis": 0, "points": 0, "share_bps": 0, "served_byte_count": 0},
+			{"epoch": 4, "start_millis": 0, "end_millis": 0, "points": 0.1, "share_bps": 0, "served_byte_count": 1}
 		],
 		"current_epoch": {"epoch": 8, "start_millis": 2000, "end_millis": 3000, "served_byte_count": 80, "as_of_millis": 2500},
 		"current_block": {"block_number": 9, "start_millis": 2100, "end_millis": 3100, "served_byte_count": 90, "as_of_millis": 2600, "epoch": 9}
@@ -53,8 +54,8 @@ func TestEpochs(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if len(epochs.Settled) != 3 {
-		test.Fatalf("got %d settled epochs, want 3", len(epochs.Settled))
+	if len(epochs.Settled) != 4 {
+		test.Fatalf("got %d settled epochs, want 4", len(epochs.Settled))
 	}
 	paid, unclear, nothing := epochs.Settled[0], epochs.Settled[1], epochs.Settled[2]
 	if paid.Number != 7 || !paid.End.Equal(time.UnixMilli(2000)) || paid.SharedBytes != 70 || paid.Earned == nil || *paid.Earned != 1500 {
@@ -65,6 +66,9 @@ func TestEpochs(test *testing.T) {
 	}
 	if nothing.Earned == nil || *nothing.Earned != 0 {
 		test.Errorf("an epoch without a share earned %v, want 0", nothing.Earned)
+	}
+	if small := epochs.Settled[3]; small.Earned != nil {
+		test.Errorf("an epoch with data and a share that rounds to 0 earned %v, want nil", *small.Earned)
 	}
 	wantOpen := api.OpenEpoch{
 		Number: 8, Start: time.UnixMilli(2000), End: time.UnixMilli(3000), SharedBytes: 80, CountedUntil: time.UnixMilli(2500),
@@ -118,10 +122,11 @@ func TestWalletBalance(test *testing.T) {
 func TestWalletBalanceProblems(test *testing.T) {
 	for body, want := range map[string]string{
 		`{}`: "URnetwork can't read all of it right now",
-		`{"accounts":[],"unavailable_pools":[{"no_id":1,"label":"Pool 1"}]}`:             "URnetwork can't read all of it right now",
-		`{"accounts":[{"cumulative":"","claimed":"0"}]}`:                                 "that ur can't read",
-		`{"accounts":[{"cumulative":"1","claimed":"x"}]}`:                                "that ur can't read",
-		`{"accounts":[{"cumulative":"1","claimed":"1","pending_cumulative":"nothing"}]}`: "that ur can't read",
+		`{"accounts":[],"unavailable_pools":[{"no_id":1,"label":"Pool 1"}]}`: "URnetwork can't read all of it right now",
+		`{"accounts":[]}`: "URnetwork can't read all of it right now",
+		`{"accounts":[{"cumulative":"","claimed":"0"}],"unavailable_pools":[]}`:                                 "that ur can't read",
+		`{"accounts":[{"cumulative":"1","claimed":"x"}],"unavailable_pools":[]}`:                                "that ur can't read",
+		`{"accounts":[{"cumulative":"1","claimed":"1","pending_cumulative":"nothing"}],"unavailable_pools":[]}`: "that ur can't read",
 	} {
 		server, client := newServerAndClient(test)
 		server.SetAnswer(apitest.PathLedger, body)
@@ -160,10 +165,10 @@ func TestSharingDays(test *testing.T) {
 	}
 	want := []api.SharingDay{
 		{
-			ClientID: "one", Connected: true, ConnectedTime: time.Hour + 468*time.Second, SharedBytes: 3 << 29,
+			ClientID: "one", ConnectedTime: time.Hour + 468*time.Second, SharedBytes: 3 << 29,
 			Users: 7, Contracts: 40, Offers: 300,
 		},
-		{ClientID: "two-connections", Connected: true, ConnectedTime: 24 * time.Hour},
+		{ClientID: "two-connections", ConnectedTime: 24 * time.Hour},
 	}
 	if !slices.Equal(days, want) || !madeAt.Equal(time.Date(2026, 12, 27, 12, 0, 0, 5e8, time.UTC)) {
 		test.Errorf("got %+v at %v, want %+v", days, madeAt, want)

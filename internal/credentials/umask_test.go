@@ -3,6 +3,7 @@
 package credentials_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -18,11 +19,11 @@ func TestSavedSignInCanBeReadWhateverTheUmask(test *testing.T) {
 	folder := test.TempDir()
 	store := credentials.NewStore(settings.NewDirectory(folder))
 	token := parse(test, apitest.Token(time.Now().Add(time.Hour)))
-	if err := store.Save(token); err != nil { // which makes the lock too
+	if err := store.Save(context.Background(), token); err != nil { // which makes the lock too
 		test.Fatal(err)
 	}
 	usual := syscall.Umask(0o477) // no test here runs at the same time as another
-	err := store.Save(token)
+	err := store.Save(context.Background(), token)
 	syscall.Umask(usual)
 	if err != nil {
 		test.Fatal(err)

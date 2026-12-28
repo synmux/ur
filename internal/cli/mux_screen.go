@@ -128,24 +128,17 @@ func (screen *muxScreen) draw() string {
 	if screen.width <= 0 || screen.height <= 0 {
 		return "" // the size isn't known yet
 	}
-	top := []string{headingStyle.Render(screen.heading), quietStyle.Render(screen.wrap(screen.introduction, 0))}
+	top := []string{headingStyle.Render(screen.wrap(screen.heading, 0)), quietStyle.Render(screen.wrap(screen.introduction, 0))}
 	bottom := []string{""}
 	if news := screen.describeNews(); news != "" {
 		bottom = append(bottom, news)
 	}
 	bottom = append(bottom, screen.describeKeys())
-	sections := []screenSection{screen.places(), screen.connections(), screen.failures()}
-
-	available := screen.height - lineCount(top) - lineCount(bottom)
-	wanted := make([]int, len(sections))
-	for index, section := range sections {
-		available -= 1 + lineCount([]string{section.heading}) // with an empty line above
-		wanted[index] = lineCount(section.items)
-	}
 	body := top
-	for index, share := range shareLines(available, wanted) {
-		body = append(body, "", sections[index].heading)
-		body = append(body, fitItems(sections[index].items, share)...)
+	available := screen.height - lineCount(top) - lineCount(bottom)
+	for _, section := range fitSections([]screenSection{screen.places(), screen.connections(), screen.failures()}, available) {
+		body = append(body, "", section.heading)
+		body = append(body, section.items...)
 	}
 
 	lines := strings.Split(strings.Join(body, "\n"), "\n")
@@ -168,37 +161,46 @@ func (screen *muxScreen) wrap(long string, indent int) string {
 }
 
 func (screen *muxScreen) places() screenSection {
-	widest := 0
+	states := make([]string, 0, len(screen.shown.places))
+	widestName, widestState := 0, 0
 	for _, place := range screen.shown.places {
-		widest = max(widest, lipgloss.Width(place.Name))
+		state := screen.describeState(place)
+		states = append(states, state)
+		widestName = max(widestName, lipgloss.Width(place.Name))
+		widestState = max(widestState, lipgloss.Width(state))
 	}
+	// A long name loses its end before a state does, down to half of the width.
+	available := screen.width - len(screenIndent) - len(columnGap)
+	widestName = min(widestName, max(available-min(widestState, available/2), narrowestColumn))
 	section := screenSection{heading: headingStyle.Render("LOCATIONS")}
-	for _, place := range screen.shown.places {
-		name := screenIndent + place.Name + strings.Repeat(" ", widest-lipgloss.Width(place.Name)) + columnGap
-		var state string
-		switch {
-		case place.State == mux.Changing:
-			state = changingStyle.Render("connecting")
-		case place.State == mux.Failed:
-			state = failedStyle.Render("out of use: ") + screen.explain(place.Problem)
-		case place.Problem != nil:
-			state = changingStyle.Render("ready, but connections may fail: ") + screen.explain(place.Problem)
-		case place.where != "":
-			state = readyStyle.Render("ready") + ", in " + place.where
-		default:
-			state = readyStyle.Render("ready")
-		}
-		section.items = append(section.items, name+screen.wrap(state, lipgloss.Width(name)))
+	for index, place := range screen.shown.places {
+		name := ansi.Truncate(place.Name, widestName, "…")
+		name = screenIndent + name + strings.Repeat(" ", widestName-lipgloss.Width(name)) + columnGap
+		section.items = append(section.items, name+screen.wrap(states[index], lipgloss.Width(name)))
 	}
 	return section
 }
 
+func (screen *muxScreen) describeState(place muxPlace) string {
+	switch {
+	case place.State == mux.Changing:
+		return changingStyle.Render("connecting")
+	case place.State == mux.Failed:
+		return failedStyle.Render("out of use: ") + screen.explain(place.Problem)
+	case place.Problem != nil:
+		return changingStyle.Render("ready, but connections may fail: ") + screen.explain(place.Problem)
+	case place.where != "":
+		return readyStyle.Render("ready") + ", in " + place.where
+	}
+	return readyStyle.Render("ready")
+}
+
 func (screen *muxScreen) connections() screenSection {
 	traffic := screen.shown.traffic
-	section := screenSection{heading: headingStyle.Render("CONNECTIONS") + screenIndent + fmt.Sprintf(
+	section := screenSection{heading: screen.wrap(headingStyle.Render("CONNECTIONS")+screenIndent+fmt.Sprintf(
 		"%d live, %d in total, %s received, %s sent",
 		len(traffic.Connections), traffic.Total, formatBytes(traffic.Received), formatBytes(traffic.Sent),
-	)}
+	), len(screenIndent))}
 	if len(traffic.Connections) == 0 {
 		return section
 	}
@@ -296,8 +298,43 @@ func shareLines(available int, wanted []int) []int {
 	return shares
 }
 
+// fewestLines is what a section needs for an item and for how many others there are.
+const fewestLines = 2
+
+// fitSections cuts the items of sections to some lines. It leaves out a section that
+// would have a heading without any of its items, except for the first one.
+func fitSections(sections []screenSection, available int) []screenSection {
+	fitting := sections[:1]
+	shares, _ := shareSections(fitting, available)
+	for _, section := range sections[1:] {
+		more := append(slices.Clone(fitting), section)
+		if moreShares, isEnough := shareSections(more, available); isEnough {
+			fitting, shares = more, moreShares
+		}
+	}
+	for index, share := range shares {
+		fitting[index].items = fitItems(fitting[index].items, share)
+	}
+	return fitting
+}
+
+// shareSections divides lines between the items of sections, and reports whether each
+// section gets enough.
+func shareSections(sections []screenSection, available int) (shares []int, isEnough bool) {
+	wanted := make([]int, len(sections))
+	for index, section := range sections {
+		available -= 1 + lineCount([]string{section.heading}) // with an empty line above
+		wanted[index] = lineCount(section.items)
+	}
+	shares, isEnough = shareLines(available, wanted), available >= 0
+	for index, share := range shares {
+		isEnough = isEnough && share >= min(wanted[index], fewestLines)
+	}
+	return shares, isEnough
+}
+
 // fitItems returns the first items, as many as fit into some lines, and says how
-// many are left out.
+// many are left out. The last one that it returns can lose its end.
 func fitItems(items []string, available int) []string {
 	if lineCount(items) <= available {
 		return items
@@ -307,14 +344,24 @@ func fitItems(items []string, available int) []string {
 	}
 	var fitting []string
 	room := available - 1 // for the last line
-	for _, item := range items {
-		room -= lineCount([]string{item})
-		if room < 0 {
+	for index, item := range items {
+		if index == len(items)-1 {
+			room++ // because there are no others to count
+		}
+		lines := strings.Split(item, "\n")
+		if len(lines) > room {
+			if room > 0 {
+				fitting = append(fitting, strings.Join(lines[:room], "\n")+"…"+ansi.ResetStyle)
+			}
 			break
 		}
 		fitting = append(fitting, item)
+		room -= len(lines)
 	}
-	return append(fitting, quietStyle.Render(fmt.Sprintf("%s… and %d more", screenIndent, len(items)-len(fitting))))
+	if left := len(items) - len(fitting); left > 0 {
+		fitting = append(fitting, quietStyle.Render(fmt.Sprintf("%s… and %d more", screenIndent, left)))
+	}
+	return fitting
 }
 
 // fitColumns makes the widest columns narrower until a row fits.

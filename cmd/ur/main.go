@@ -1,4 +1,4 @@
-// Command ur makes and manages URnetwork proxies.
+// Command ur is a URnetwork command line for everyday people.
 package main
 
 import (
@@ -8,7 +8,8 @@ import (
 	"github.com/synmux/ur/internal/cli"
 )
 
-// version is set when a release is built. Other builds show what Go recorded.
+// version is set when a release is built. For any other build, ur shows what Go
+// recorded, if anything.
 var version string
 
 func main() {

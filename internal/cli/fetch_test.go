@@ -552,7 +552,7 @@ func TestFetchProblems(test *testing.T) {
 	fixture.mustFail("Say what to fetch, such as `ur fetch example.com`.", "fetch")
 	fixture.mustFail(`doesn't know what to do with "york". Put quotes around a place`, "fetch", "site.example", "--location", "new", "york")
 	fixture.mustFail("--location is empty.", "fetch", "site.example", "--location", " ")
-	fixture.mustFail("Ur can't fetch ftp: addresses, only https:// and http:// ones.", "fetch", "ftp://site.example")
+	fixture.mustFail("ur can't fetch ftp: addresses, only https:// and http:// ones.", "fetch", "ftp://site.example")
 	fixture.mustFail(`"192.168.1.1" is on this computer or your own network, which URnetwork can't reach.`, "fetch", "192.168.1.1/admin")
 	fixture.mustFail(`"georgia" is more than one place.`, "fetch", "site.example", "--location", "georgia")
 	if added := len(fixture.server.Requests(apitest.PathCreateDevice)); added != 0 {

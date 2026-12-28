@@ -13,11 +13,27 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Fold reduces a name to the form that ur compares: no capitals, no accents and
-// single spaces, so that "sao paulo" finds "São Paulo" and "giessen" finds
-// "Gießen".
+// plainLetters are what people type for the Latin letters that have no accent to
+// remove, such as those with a stroke.
+var plainLetters = strings.NewReplacer(
+	"ł", "l", "ø", "o", "đ", "d", "ħ", "h", "ŧ", "t", "ı", "i", "æ", "ae", "œ", "oe", "þ", "th", "ð", "d",
+)
+
+// Fold reduces a name to the form that ur compares: no capitals, only plain Latin
+// letters and single spaces, so that "sao paulo" finds "São Paulo", "giessen" finds
+// "Gießen" and "wroclaw" finds "Wrocław".
 func Fold(name string) string {
-	return strings.Join(strings.Fields(cases.Fold().String(withoutAccents(name))), " ")
+	folded := plainLetters.Replace(cases.Fold().String(withoutAccents(name)))
+	return strings.Join(strings.Fields(folded), " ")
+}
+
+// IsVisible reports whether there is something to see in a name. Some characters
+// take no room, and others are as good as a space.
+func IsVisible(name string) bool {
+	return strings.ContainsFunc(name, func(character rune) bool {
+		return !unicode.IsSpace(character) && !unicode.IsControl(character) &&
+			!unicode.In(character, unicode.Cf, unicode.Mn, unicode.Other_Default_Ignorable_Code_Point)
+	})
 }
 
 // minimumIDFragment is how much of an ID is enough to name something by it.

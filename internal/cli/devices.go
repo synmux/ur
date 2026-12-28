@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -26,6 +27,9 @@ func (app *App) devicesCommand() *cobra.Command {
 			"Your proxies are in `ur proxy list` instead, because they run on URnetwork's computers.\n\n" +
 			"URnetwork forgets a device that hasn't connected for about 30 days. It comes back when you sign in on it again.",
 		Example: "ur devices\nur devices attic\nur devices --short",
+		Args: func(command *cobra.Command, _ []string) error {
+			return excludingFlags(command, "short", "json")
+		},
 		RunE: func(command *cobra.Command, arguments []string) error {
 			return app.showDevices(command.Context(), arguments, short, asJSON)
 		},
@@ -40,6 +44,8 @@ func (app *App) devicesCommand() *cobra.Command {
 type namedDevice struct {
 	fleet.Device
 	label string
+	// shortLabel is the label in a table, which has less room for a long name.
+	shortLabel string
 }
 
 func (app *App) showDevices(ctx context.Context, references []string, short, asJSON bool) error {
@@ -60,26 +66,33 @@ func (app *App) showDevices(ctx context.Context, references []string, short, asJ
 	}
 	signedIn := known.SignedIn()
 	shown := make([]namedDevice, 0, len(signedIn))
-	for position, label := range deviceNames(signedIn) {
-		shown = append(shown, namedDevice{Device: signedIn[position], label: label})
+	labels, shortLabels := deviceNames(signedIn, math.MaxInt), deviceNames(signedIn, longestNameInTable)
+	for position, device := range signedIn {
+		shown = append(shown, namedDevice{Device: device, label: labels[position], shortLabel: shortLabels[position]})
 	}
 	if len(references) > 0 {
 		if shown, err = findDevices(shown, references); err != nil {
 			return err
 		}
-		if known.IsPartial {
+		if known.StatusesErr == nil {
+			wanted := make([]*fleet.Device, 0, len(shown))
 			for index := range shown {
-				// One failure doesn't say anything about the next device.
-				known.StatusesErr = cmp.Or(known.StatusesErr, shown[index].ReadStatus(ctx, client))
+				wanted = append(wanted, &shown[index].Device)
 			}
+			known.StatusesErr = fleet.ReadStatuses(ctx, client, wanted)
 			known.IsPartial = false // since URnetwork was asked about each of these
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err // because what is there by now would look like all of it
 	}
 
 	missing := missingDetails(known)
 	switch {
 	case asJSON:
-		return errors.Join(writeJSON(app.Stdout, describeDevices(shown, known.MadeAt)), missing)
+		err = writeJSON(app.Stdout, describeDevices(shown, known.MadeAt))
+		app.noteLeftOut(known)
+		return errors.Join(err, missing)
 	case len(shown) == 0:
 		app.note("No device is signed in to your account. Sign in to URnetwork's app on one, and it shows up here.")
 		return missing
@@ -135,20 +148,26 @@ func firstDevices(devices []namedDevice, references []string) (matches []namedDe
 	return matches, used
 }
 
-// devicesCalled finds devices by ID and name, or by the label that ur shows.
+// devicesCalled finds devices by ID and name, or by one of the labels that ur shows.
 func devicesCalled(devices []namedDevice, reference string) []namedDevice {
-	matches := text.FindNamed(devices, reference, func(device namedDevice) (string, string) { return device.ClientID, device.Name })
-	if len(matches) > 0 {
-		return matches
+	for _, nameOf := range []func(namedDevice) string{
+		func(device namedDevice) string { return device.Name },
+		func(device namedDevice) string { return device.label },
+		func(device namedDevice) string { return device.shortLabel },
+	} {
+		matches := text.FindNamed(devices, reference, func(device namedDevice) (string, string) { return device.ClientID, nameOf(device) })
+		if len(matches) > 0 {
+			return matches
+		}
 	}
-	return text.FindNamed(devices, reference, func(device namedDevice) (string, string) { return device.ClientID, device.label })
+	return nil
 }
 
 func (app *App) printDeviceTable(devices []namedDevice) error {
 	rows := make([][]string, 0, len(devices))
 	for _, device := range devices {
 		system := cmp.Or(text.Printable(device.Details.System), unknownSystem)
-		rows = append(rows, []string{device.label, app.describePresence(device.Device), system, describeSharingOf(device.Device)})
+		rows = append(rows, []string{device.shortLabel, app.describePresence(device.Device), system, describeSharing(device.Device)})
 	}
 	return writeTable(app.Stdout, []string{"DEVICE", "STATUS", "SYSTEM", "SHARING"}, rows)
 }
@@ -163,11 +182,18 @@ func (app *App) printDeviceCards(devices []namedDevice) error {
 
 // noteLimits says what URnetwork left out, and how old its figures are.
 func (app *App) noteLimits(shown []namedDevice, known fleet.Devices) {
-	if known.IsPartial && slices.ContainsFunc(shown, func(device namedDevice) bool { return device.StatusIsUnknown }) {
-		app.note("You share from more devices than URnetwork describes at once. Add the name of a device to see how its sharing is going.")
-	}
+	app.noteLeftOut(known)
 	hasFigures := slices.ContainsFunc(shown, func(device namedDevice) bool { return device.Day != nil })
 	if hasFigures && app.areOld(known.MadeAt) {
 		app.note("What was shared in 24 hours is as it was at %s.", formatTime(known.MadeAt, app.Now()))
+	}
+}
+
+// noteLeftOut says that URnetwork left out how the sharing of some devices is going. It
+// leaves out those that are signed out, because `ur devices` can't show them.
+func (app *App) noteLeftOut(known fleet.Devices) {
+	if known.IsPartial && slices.ContainsFunc(known.SignedIn(), func(device fleet.Device) bool { return device.StatusIsUnknown }) {
+		app.note("You share from more devices than URnetwork describes at once. " +
+			"Run `ur devices` with the name of one to see how its sharing is going.")
 	}
 }

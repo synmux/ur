@@ -33,7 +33,8 @@ type Target struct {
 	// address is a host and port for TCP, and only a host for Ping.
 	address string
 	host    string
-	port    uint16 // only for TCP
+	// port is 0 for Ping, and for a page at the usual port.
+	port uint16
 }
 
 // ParsePage reads the address of a web page, the way that people type it.
@@ -50,7 +51,13 @@ func ParsePage(typed string) (Target, error) {
 	if err != nil {
 		return Target{}, err
 	}
-	return Target{kind: Web, page: page, host: page.Hostname()}, nil
+	target := Target{kind: Web, page: page, host: page.Hostname()}
+	if port := page.Port(); port != "" {
+		if target.port, err = websites.CheckPort(port); err != nil {
+			return Target{}, err
+		}
+	}
+	return target, nil
 }
 
 // ParseTCP reads a host and a port, such as "example.com:5432".
@@ -69,10 +76,13 @@ func ParseTCP(typed string) (Target, error) {
 // ParsePing reads a name or an IPv4 address, such as "example.com".
 func ParsePing(typed string) (Target, error) {
 	typed = strings.TrimSpace(typed)
-	if address, err := netip.ParseAddr(typed); err == nil && !address.Unmap().Is4() {
-		return Target{}, errors.New("ur can only ping IPv4 addresses")
+	if address, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(typed, "["), "]")); err == nil {
+		if address = address.Unmap(); !address.Is4() {
+			return Target{}, errors.New("ur can only ping IPv4 addresses")
+		}
+		typed = address.String() // without what makes it an IPv6 one, as in "::ffff:1.1.1.1"
 	}
-	if typed == "" || strings.ContainsAny(typed, ":/") {
+	if typed == "" || strings.ContainsAny(typed, ":/[]") {
 		return Target{}, errors.New("--ping needs only a name or an IP address, such as `ur check --ping example.com`")
 	}
 	if err := websites.CheckHost(typed); err != nil {
@@ -84,10 +94,11 @@ func ParsePing(typed string) (Target, error) {
 // Kind returns what counts as an answer.
 func (target Target) Kind() Kind { return target.kind }
 
-// String returns the whole address, without a password that is in it.
+// String returns the whole address the way that people write it, without a password that is
+// in it.
 func (target Target) String() string {
 	if target.kind == Web {
-		return target.page.Redacted()
+		return fetch.Readable(target.page)
 	}
 	return target.address
 }

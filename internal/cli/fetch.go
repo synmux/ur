@@ -51,7 +51,7 @@ func (app *App) fetchCommand() *cobra.Command {
 			)
 		},
 		RunE: func(command *cobra.Command, arguments []string) error {
-			for flag, value := range map[string]string{"location": choices.location, "out": choices.outputPath} {
+			for flag, value := range map[string]string{locationFlag: choices.location, "out": choices.outputPath} {
 				if command.Flags().Changed(flag) && strings.TrimSpace(value) == "" {
 					return fmt.Errorf("--%s is empty", flag)
 				}
@@ -59,7 +59,8 @@ func (app *App) fetchCommand() *cobra.Command {
 			return app.fetchPage(command.Context(), arguments[0], choices)
 		},
 	}
-	command.Flags().StringVarP(&choices.location, "location", "l", "", "Where to fetch from (default: the best available)")
+	acceptBothSpellings(command, locationFlag)
+	command.Flags().StringVarP(&choices.location, locationFlag, "l", "", "Where to fetch from (default: the best available)")
 	command.Flags().BoolVar(&choices.residentialOnly, "residential", false, "Only use home and mobile connections (needs a Pro plan)")
 	command.Flags().StringVarP(&choices.outputPath, "out", "o", "", "Save the page to a file instead of printing it")
 	completeFiles := func(*cobra.Command, []string, string) ([]cobra.Completion, cobra.ShellCompDirective) {
@@ -77,7 +78,7 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 		return err
 	}
 	// A file that can't be written should be known before anything is fetched.
-	output, err := app.openPageOutput(choices.outputPath)
+	output, err := app.openPageOutput(ctx, choices.outputPath)
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func (app *App) fetchPage(ctx context.Context, typedAddress string, choices fetc
 	fetchError := app.fetchThrough(ctx, link.exits[0], place, address, output)
 	// The page is what counts, so this doesn't make the command fail.
 	if err := keeper.disconnect(ctx, link); err != nil {
-		app.note("Warning: %v", err)
+		app.warn(err)
 	}
 	return fetchError
 }
@@ -146,6 +147,9 @@ func (app *App) savePage(ctx context.Context, fetcher *fetch.Client, address *ur
 		return err
 	}
 	defer func() { _ = page.Body.Close() }()
+	if page.LostEncryption {
+		app.warn(errors.New("the website led to an address that starts with http://, so others could read the page on its way"))
+	}
 	if !page.Succeeded() && output.isFile() {
 		return fmt.Errorf("%s, so nothing was saved to %s", describeAnswer(page), output.path)
 	}

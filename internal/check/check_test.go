@@ -3,6 +3,7 @@ package check_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -71,6 +72,13 @@ func TestTargets(test *testing.T) {
 		{check.ParseTCP, check.TCP, " [2606:4700::1111]:443 ", "[2606:4700::1111]:443"},
 		{check.ParsePing, check.Ping, " example.com ", "example.com"},
 		{check.ParsePing, check.Ping, "1.1.1.1", "1.1.1.1"},
+		{check.ParsePing, check.Ping, "::ffff:1.1.1.1", "1.1.1.1"},
+		{check.ParsePing, check.Ping, "[::ffff:1.1.1.1]", "1.1.1.1"},
+		// Names in other scripts look the way that somebody typed them.
+		{check.ParsePage, check.Web, "münchen.de", "https://münchen.de"},
+		{check.ParsePage, check.Web, "https://somebody:secret@münchen.de:8080/ä", "https://somebody:xxxxx@münchen.de:8080/%C3%A4"},
+		{check.ParsePage, check.Web, "xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de"},
+		{check.ParsePage, check.Web, "https://m%C3%BCnchen.de", "https://xn--mnchen-3ya.de"},
 	} {
 		if target := parse(test, wanted.read, wanted.typed); target.String() != wanted.want || target.Kind() != wanted.kind {
 			test.Errorf("%q is %s, a %s, want %+v", wanted.typed, target, target.Kind(), wanted)
@@ -104,8 +112,11 @@ func TestWrongTargets(test *testing.T) {
 	const needsName = "--ping needs only a name or an IP address, such as `ur check --ping example.com`"
 	for typed, want := range map[string]string{
 		"": needsName, "https://site.com": needsName, "site.com:443": needsName, "site.com/page": needsName,
-		"2606:4700::1111": "ur can only ping IPv4 addresses",
-		"127.0.0.1":       `"127.0.0.1" is on this computer or your own network`,
+		"[2606:4700::1111]:443": needsName, "[site.com]": needsName,
+		"2606:4700::1111":    "ur can only ping IPv4 addresses",
+		"[2606:4700::1111]":  "ur can only ping IPv4 addresses",
+		"::ffff:192.168.1.1": `"192.168.1.1" is on this computer or your own network`,
+		"127.0.0.1":          `"127.0.0.1" is on this computer or your own network`,
 	} {
 		if _, err := check.ParsePing(typed); err == nil || !strings.HasPrefix(err.Error(), want) {
 			test.Errorf("the name %q gave %v, want %q", typed, err, want)
@@ -141,15 +152,22 @@ func TestASingleFailureProvesNothing(test *testing.T) {
 }
 
 func TestATargetThatDoesNotAnswer(test *testing.T) {
-	const blocked = "no answer within 20 seconds, but URnetwork blocks most ports below 1024"
+	const (
+		silent  = "no answer within 20 seconds"
+		blocked = "no answer within 20 seconds, but URnetwork blocks most ports below 1024"
+	)
 	for address, want := range map[string]string{
-		"site.example:5432": "no answer within 20 seconds",
-		"site.example:443":  "no answer within 20 seconds",
-		"site.example:22":   blocked,
+		"site.example:5432": silent, "site.example:443": silent, "site.example:22": blocked,
+		"https://site.example": silent, "http://site.example": silent, "http://site.example:8080": silent, "http://site.example:443": silent,
+		"http://site.example:81": blocked, "https://site.example:22/page": blocked,
 	} {
+		read := check.ParseTCP
+		if strings.Contains(address, "://") {
+			read = check.ParsePage
+		}
 		synctest.Test(test, func(test *testing.T) {
 			started := time.Now()
-			report, err := check.Run(test.Context(), parse(test, check.ParseTCP, address), waits)
+			report, err := check.Run(test.Context(), parse(test, read, address), waits)
 			if err != nil || report.Outcome() != check.Unreachable || len(report.Tries) != 2 || time.Since(started) != 40*time.Second {
 				test.Fatalf("%s: report = %+v, %v, after %s", address, report, err, time.Since(started))
 			}
@@ -158,6 +176,25 @@ func TestATargetThatDoesNotAnswer(test *testing.T) {
 			}
 		})
 	}
+}
+
+// Then, somebody did let the port through, and it is the website that is slow.
+func TestAWebsiteThatConnectsAndDoesNotAnswer(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		connects := dialerFunc(func(context.Context, string, string) (net.Conn, error) {
+			time.Sleep(time.Second)
+			near, far := net.Pipe()
+			go func() { _, _ = io.Copy(io.Discard, far) }()
+			return near, nil
+		})
+		report, err := check.Run(test.Context(), parse(test, check.ParsePage, "http://site.example:81"), connects)
+		if problem := report.Problem(); err != nil || problem == nil || problem.Error() != "no answer within 20 seconds" {
+			test.Errorf("the problem is %v, %v", problem, err)
+		}
+		if typical := report.Typical(); typical.Connect != time.Second {
+			test.Errorf("connecting usually took %s", typical.Connect)
+		}
+	})
 }
 
 func TestACancelledCheck(test *testing.T) {
@@ -189,6 +226,16 @@ func TestWebsites(test *testing.T) {
 	network.AddSite("old.example", func(response http.ResponseWriter, request *http.Request) {
 		http.Redirect(response, request, "https://good.example/", http.StatusMovedPermanently)
 	})
+	network.AddSite("xn--mnchen-3ya.example", site(http.StatusOK))
+	network.AddSite("shy.example", func(response http.ResponseWriter, request *http.Request) {
+		if _, err := request.Cookie("visited"); err != nil {
+			http.SetCookie(response, &http.Cookie{Name: "visited", Value: "yes"})
+			http.Redirect(response, request, "/", http.StatusFound)
+		}
+	})
+	network.AddSite("lookalike.example", func(response http.ResponseWriter, request *http.Request) {
+		http.Redirect(response, request, "https://münchen.example/", http.StatusFound)
+	})
 	network.Refuse("shut.example:443")
 	dialer := dialerFunc(func(ctx context.Context, kind, address string) (net.Conn, error) {
 		return network.Dial(ctx, "somebody", kind, address)
@@ -206,6 +253,12 @@ func TestWebsites(test *testing.T) {
 		"moody.example":   {check.WrongAnswer, http.StatusBadGateway, 1, "", 4},
 		"old.example":     {check.Works, http.StatusOK, 0, "https://good.example/", 8},
 		"shut.example":    {check.Unreachable, 0, 0, "", 2},
+		// The address has changed in none of these but the last one.
+		"münchen.example":      {check.Works, http.StatusOK, 0, "", 4},
+		"MÜNCHEN.example":      {check.Works, http.StatusOK, 0, "", 4},
+		"good.example:":        {check.Works, http.StatusOK, 0, "", 4},
+		"https://shy.example/": {check.Works, http.StatusOK, 0, "", 4}, // which wants its cookie back
+		"lookalike.example":    {check.Works, http.StatusOK, 0, "https://xn--mnchen-3ya.example/", 8},
 	} {
 		before := len(network.Connections())
 		report, err := check.Run(test.Context(), parse(test, check.ParsePage, name), dialer, fetch.WithRootCAs(network.RootCAs()))
@@ -241,7 +294,14 @@ func TestReports(test *testing.T) {
 		"two wrong and two lost":    {check.Report{Tries: []check.Try{bad, {Problem: broken}, bad, {Problem: broken}}}, check.WrongAnswer, nil, 1},
 		"connected each time":       {check.Report{Tries: []check.Try{{Connect: 3, Problem: broken}, {Connect: 5, Problem: broken}}}, check.Unreachable, broken, 0},
 		"two in the middle":         {check.Report{HasLookup: true, Tries: []check.Try{good(9), good(4), {Problem: broken}, good(2)}}, check.Works, nil, 3},
-		"without a lookup":          {check.Report{Tries: []check.Try{good(1), good(4), good(2), good(6)}}, check.Works, nil, 3},
+		"the first and last were lost": {
+			check.Report{HasLookup: true, Tries: []check.Try{{Problem: broken}, good(9), good(4), {Problem: broken}}}, check.Unsteady, nil, 4,
+		},
+		"nobody was there after a while": {
+			check.Report{HasLookup: true, Obstacle: check.ErrNoAnswer, Tries: []check.Try{good(9), good(4), {Problem: broken}, {Problem: broken}}},
+			check.Unchecked, check.ErrNoAnswer, 4,
+		},
+		"without a lookup": {check.Report{Tries: []check.Try{good(1), good(4), good(2), good(6)}}, check.Works, nil, 3},
 	} {
 		if got := wanted.report; got.Outcome() != wanted.outcome || !errors.Is(got.Problem(), wanted.problem) || got.Typical().Answer != wanted.answer {
 			test.Errorf("%s: %s, %v, %d, want %s, %v, %d", name, got.Outcome(), got.Problem(), got.Typical().Answer, wanted.outcome, wanted.problem, wanted.answer)
@@ -256,6 +316,11 @@ func TestReports(test *testing.T) {
 	silent = check.Report{HasLookup: true, Tries: []check.Try{{Connect: 30, Problem: broken}, {Connect: 5, Problem: broken}}}
 	if typical := silent.Typical(); typical.Connect != 5 {
 		test.Errorf("connecting usually took %d", typical.Connect)
+	}
+	// So does the first one that worked.
+	silent = check.Report{HasLookup: true, Tries: []check.Try{{Problem: broken}, {Connect: 30, Problem: broken}, {Connect: 5, Problem: broken}}}
+	if typical := silent.Typical(); typical.Connect != 5 {
+		test.Errorf("connecting usually took %d after a lost one", typical.Connect)
 	}
 }
 
@@ -274,7 +339,7 @@ func TestRunPings(test *testing.T) {
 		"loses two":    {"site.example", exittest.Pings{Lost: []uint16{0, 2}}, check.Unsteady, 2, ""},
 		"is silent":    {"site.example", exittest.Pings{Silent: []netip.Addr{reached}}, check.Unreachable, 4, "no answer within 3 seconds"},
 		"has no way":   {"site.example", exittest.Pings{PeopleWithout: 1000}, check.Unchecked, 0, "nobody there carries pings at the moment"},
-		"has no name":  {"nobody.example", exittest.Pings{}, check.Unreachable, 1, "there's nothing called \"nobody.example\" on the Internet. Check the address"},
+		"has no name":  {"nobody.example", exittest.Pings{}, check.Unreachable, 1, "there's nothing called \"nobody.example\" on the Internet, or it has no IPv4 address, which pings need. Check the address"},
 		"is a machine": {"93.184.215.14", exittest.Pings{}, check.Works, 0, ""},
 	} {
 		network := websitetest.New(test)

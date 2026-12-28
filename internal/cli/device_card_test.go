@@ -84,20 +84,68 @@ func TestDescribeCountry(test *testing.T) {
 }
 
 func TestDescribeSharing(test *testing.T) {
-	for state, want := range map[api.SharingState]struct{ sharing, reason string }{
-		api.SharingFine:         {"yes", ""},
-		api.SharingTurnedOff:    {"no", ""},
-		api.SharingNotConnected: {"not connected", ""},
-		api.SharingWarmingUp:    {"warming up", "URnetwork's words."},
-		api.SharingLimited:      {"limited by URnetwork", limitedReason},
-		"brand_new":             {"unknown", "URnetwork's words."},
+	const theirWords = "URnetwork's words."
+	for state, want := range map[api.SharingState]struct{ answer, reason, inJSON string }{
+		"none":             {"yes", "", "sharing"},
+		"not_providing":    {"no", "", "off"},
+		"not_connected":    {"not connected", "", "not_connected"},
+		"location_invalid": {"location unclear", theirWords, "location_unclear"},
+		"network_only":     {"only for your devices", theirWords, "own_devices_only"},
+		"warming_up":       {"warming up", theirWords, "warming_up"},
+		"reliability_low":  {"drops out too often", theirWords, "unreliable"},
+		"egress_failing":   {"websites don't load", theirWords, "websites_fail"},
+		"not_modern":       {"needs an update", theirWords, "needs_update"},
+		"slow":             {"slow", theirWords, "slow"},
+		"withheld":         {"limited by URnetwork", limitedReason, "limited"},
+		"brand_new":        {"unknown", theirWords, "brand_new"},
 	} {
-		status := api.SharingStatus{State: state, Explanation: "URnetwork's words."}
-		if got := describeSharingOf(fleet.Device{Details: &api.Device{}, Status: &status}); got != want.sharing {
-			test.Errorf("%s is shown as %q, want %q", state, got, want.sharing)
+		status := api.SharingStatus{State: state, Explanation: theirWords}
+		if got := describeSharing(fleet.Device{Details: &api.Device{}, Status: &status}); got != want.answer {
+			test.Errorf("%s is shown as %q, want %q", state, got, want.answer)
 		}
 		if got := describeReason(status); got != want.reason {
 			test.Errorf("the reason of %s is %q, want %q", state, got, want.reason)
+		}
+		if got := describeStatus(status).State; got != want.inJSON {
+			test.Errorf("%s is %q in the JSON, want %q", state, got, want.inJSON)
+		}
+	}
+}
+
+// URnetwork ends the connection of a device when the account has too many of them,
+// which isn't the same as a device that is off.
+func TestDescribeReasonOfADeviceOverTheLimit(test *testing.T) {
+	status := api.SharingStatus{State: api.SharingNotConnected, Explanation: "Your account has too many devices."}
+	for reason, want := range map[string]string{"not_connected": "", "client_limit": status.Explanation} {
+		status.Reason = reason
+		if got := describeReason(status); got != want {
+			test.Errorf("%s is explained as %q, want %q", reason, got, want)
+		}
+	}
+}
+
+func TestDescribeSharingWithoutAStatus(test *testing.T) {
+	isOn, isOff := &api.Device{ProvideMode: 3}, &api.Device{}
+	for want, device := range map[string]fleet.Device{
+		"no":                {Details: isOff},
+		"not with everyone": {Details: isOff, StatusIsUnknown: true},
+		"switched on":       {Details: isOn, StatusIsUnknown: true},
+		"signed out":        {Day: &api.SharingDay{}, StatusIsUnknown: true},
+	} {
+		if got := describeSharing(device); got != want {
+			test.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestFormatHour(test *testing.T) {
+	now := time.Date(2026, 12, 27, 22, 0, 0, 0, time.Local)
+	for want, moment := range map[string]time.Time{
+		"about 13:00":         now.Add(-9 * time.Hour),
+		"26 Dec, about 22:00": now.Add(-24 * time.Hour),
+	} {
+		if got := formatHour(moment.UTC(), now); got != want {
+			test.Errorf("got %q, want %q", got, want)
 		}
 	}
 }
@@ -108,7 +156,7 @@ func TestDeviceCardOfARareDevice(test *testing.T) {
 	described := app.deviceCard(namedDevice{label: "Lab", Device: fleet.Device{
 		ClientID: "lab-id", Name: "Lab",
 		Details: &api.Device{
-			Name: "Lab", Description: "Lab", Label: "rack 4\n", Roles: []string{"reader", "writer"},
+			Name: "Lab", Description: "\u200b", Label: "rack 4\n", Roles: []string{"reader", "writer"},
 			Exit: &api.ProxyExit{City: "Berlin", CountryCode: "de"},
 		},
 		Status: &api.SharingStatus{State: api.SharingTurnedOff, Country: &api.SharingCountry{}},

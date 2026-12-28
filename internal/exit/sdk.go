@@ -96,12 +96,8 @@ var silenceLogs = sync.OnceFunc(func() {
 	log.SetOutput(io.Discard)
 })
 
-// Open starts to connect.
-func (network *sdkNetwork) Open(secret string, destination Destination) (Device, error) {
-	place, err := connectLocationFor(destination.Place)
-	if err != nil {
-		return nil, err
-	}
+// deviceSettings are what a device starts with.
+func deviceSettings() *sdk.DeviceLocalSettings {
 	settings := sdk.DefaultDeviceLocalSettings()
 	// ur only uses other people's connections. It never offers this one.
 	settings.AllowProvider = false
@@ -110,7 +106,16 @@ func (network *sdkNetwork) Open(secret string, destination Destination) (Device,
 	settings.EnableRpc = false
 	settings.DefaultRouteLocal, settings.DefaultOffline = false, false
 	settings.DefaultTunnelStarted = true
-	device, err := sdk.NewDeviceLocal(network.space, secret, deviceDescription, deviceSpec, network.version, sdk.NewId(), settings)
+	return settings
+}
+
+// Open starts to connect.
+func (network *sdkNetwork) Open(secret string, destination Destination) (Device, error) {
+	place, err := connectLocationFor(destination.Place)
+	if err != nil {
+		return nil, err
+	}
+	device, err := sdk.NewDeviceLocal(network.space, secret, deviceDescription, deviceSpec, network.version, sdk.NewId(), deviceSettings())
 	if err != nil {
 		return nil, fmt.Errorf("couldn't prepare a connection to URnetwork: %w", err)
 	}
@@ -131,15 +136,32 @@ func (network *sdkNetwork) Open(secret string, destination Destination) (Device,
 func (network *sdkNetwork) Close() {
 	network.mutex.Lock()
 	defer network.mutex.Unlock()
+	endAll(network.closers, network.stop, network.space.Close)
+}
+
+// endAll closes everything, and then what goes around it. After longestGoodbye it leaves
+// the rest to itself, because the SDK waits for the space without a limit. That is
+// safe: the SDK gives up every connection first and only waits for its workers then, and
+// this kind of space keeps no files.
+func endAll(open []closer, stop context.CancelFunc, closeSpace func()) {
 	ctx, cancel := context.WithTimeout(context.Background(), longestGoodbye)
 	defer cancel()
-	var closing sync.WaitGroup
-	for _, open := range network.closers {
-		closing.Go(func() { _ = open.CloseAndWait(ctx) }) // the program ends soon anyway
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		var closing sync.WaitGroup
+		for _, device := range open {
+			closing.Go(func() { _ = device.CloseAndWait(ctx) }) // nobody could do anything about it
+		}
+		closing.Wait()
+		stop()
+		closeSpace()
+	}()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		stop()
 	}
-	closing.Wait()
-	network.stop()
-	network.space.Close()
 }
 
 // connectLocationFor describes a place the way that the SDK wants it.

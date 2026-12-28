@@ -30,13 +30,13 @@ const (
 type earningsOutput struct {
 	// The amounts are in SN25α, as text, so that no program rounds them. They
 	// are left out when URnetwork didn't say.
-	Claimable       string         `json:"claimable,omitempty"`
-	Confirming      string         `json:"confirming,omitempty"`
-	Claimed         string         `json:"claimed,omitempty"`
-	WalletConnected *bool          `json:"wallet_connected,omitempty"`
-	Weeks           []weekOutput   `json:"weeks"`
-	Devices         []deviceOutput `json:"devices,omitzero"`
-	DevicesAsOf     time.Time      `json:"devices_as_of,omitzero"`
+	Claimable    string                `json:"claimable,omitempty"`
+	Confirming   string                `json:"confirming,omitempty"`
+	Claimed      string                `json:"claimed,omitempty"`
+	WalletIsPaid *bool                 `json:"wallet_is_paid,omitempty"`
+	Weeks        []weekOutput          `json:"weeks"`
+	Devices      []sharingDeviceOutput `json:"devices,omitzero"`
+	DayAsOf      time.Time             `json:"last_24h_as_of,omitzero"`
 }
 
 type weekOutput struct {
@@ -47,15 +47,13 @@ type weekOutput struct {
 	Earned       string         `json:"earned,omitempty"`
 }
 
-type deviceOutput struct {
+// sharingDeviceOutput is a device as in the JSON of `ur devices`, with less about it.
+type sharingDeviceOutput struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// These three are left out for a device that has only just begun to share.
-	Connected      *bool            `json:"connected,omitempty"`
-	SharedBytes    *int64           `json:"shared_bytes_24h,omitempty"`
-	ConnectedHours *float64         `json:"connected_hours_24h,omitempty"`
-	State          api.SharingState `json:"state,omitempty"`
-	Offers         *int64           `json:"offers_1h,omitempty"`
+	// Online is left out for a device that isn't signed in any more.
+	Online *bool `json:"online,omitempty"`
+	howItSharesOutput
 }
 
 func (app *App) earningsCommand() *cobra.Command {
@@ -70,7 +68,7 @@ func (app *App) earningsCommand() *cobra.Command {
 			"What you can claim is collected in URnetwork's own app. ur only shows it.\n\n" +
 			"The data of this week is a few hours behind, and that of each device an hour or two.",
 		Example: "ur earnings\nur earnings --weeks 26",
-		Args:    cobra.NoArgs,
+		Args:    noArguments,
 		RunE: func(command *cobra.Command, _ []string) error {
 			if weeks < 1 || weeks > api.MaximumEpochs {
 				return fmt.Errorf("--weeks must be between 1 and %d", api.MaximumEpochs)
@@ -108,7 +106,11 @@ func (app *App) showEarnings(ctx context.Context, limit int, asJSON bool) error 
 	defer stop()
 	// The devices take several seconds and the rest doesn't, so everything is
 	// asked for at the same time, but the devices are shown last.
-	waitForDevices := inBackground(func() (fleet.Devices, error) { return earnings.ReadDevices(ctx, client) })
+	readDevices := readBusiestDevices
+	if asJSON {
+		readDevices = earnings.ReadDevices // since it has them all, which can be too many to ask about each
+	}
+	waitForDevices := inBackground(func() (fleet.Devices, error) { return readDevices(ctx, client) })
 	waitForWallets := inBackground(func() (earnings.Wallets, error) { return earnings.ReadWallets(ctx, client) })
 	epochs, err := client.Epochs(ctx, limit)
 	if err != nil {
@@ -118,11 +120,17 @@ func (app *App) showEarnings(ctx context.Context, limit int, asJSON bool) error 
 	arePaid := wallets.answer.ArePaidIn(earnings.CurrentEpoch(epochs))
 	if asJSON {
 		devices := waitForDevices()
-		return errors.Join(
-			writeJSON(app.Stdout, describeEarnings(weeks, wallets, arePaid, devices)), missingEarnings(wallets.err, devices.err),
-		)
+		if err := ctx.Err(); err != nil {
+			return err // because what is there by now would look like all of it
+		}
+		err := writeJSON(app.Stdout, describeEarnings(weeks, wallets, arePaid, devices))
+		app.noteLeftOut(devices.answer)
+		return errors.Join(err, missingEarnings(wallets.err, devices))
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := app.printWeeks(weeks, wallets, arePaid); err != nil {
 		return err
 	}
@@ -130,25 +138,49 @@ func (app *App) showEarnings(ctx context.Context, limit int, asJSON bool) error 
 		app.note("Checking your devices…")
 	}
 	devices := waitForDevices()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if devices.err == nil {
 		if err := app.printDevices(devices.answer); err != nil {
 			return err
 		}
 	}
-	app.noteUnpaid(weeks, wallets.err == nil && !arePaid, devices.answer)
-	return missingEarnings(wallets.err, devices.err)
+	app.noteUnpaid(weeks, wallets, arePaid, devices.answer)
+	return missingEarnings(wallets.err, devices)
+}
+
+// readBusiestDevices is earnings.ReadDevices with the status of every device that the
+// table shows. URnetwork describes only some devices at once, and not those that
+// shared the most.
+func readBusiestDevices(ctx context.Context, client *api.Client) (fleet.Devices, error) {
+	devices, err := earnings.ReadDevices(ctx, client)
+	if err != nil || devices.StatusesErr != nil {
+		return devices, err
+	}
+	var shown []*fleet.Device
+	for index := range busiest(devices) {
+		shown = append(shown, &devices.List[index])
+	}
+	devices.StatusesErr = fleet.ReadStatuses(ctx, client, shown)
+	return devices, nil
+}
+
+// busiest returns the devices that the table has room for.
+func busiest(devices fleet.Devices) []fleet.Device {
+	return devices.List[:min(len(devices.List), mostDevicesShown)]
 }
 
 // missingEarnings says what couldn't be shown.
-func missingEarnings(walletsErr, devicesErr error) error {
+func missingEarnings(walletsErr error, devices found[fleet.Devices]) error {
 	var missing []error
 	if walletsErr != nil {
 		missing = append(missing, fmt.Errorf("couldn't read what you can claim: %w", walletsErr))
 	}
-	if devicesErr != nil {
-		missing = append(missing, fmt.Errorf("couldn't read how your devices are doing: %w", devicesErr))
+	if devices.err != nil {
+		missing = append(missing, fmt.Errorf("couldn't read how your devices are doing: %w", devices.err))
 	}
-	return errors.Join(missing...)
+	return errors.Join(append(missing, missingDetails(devices.answer))...)
 }
 
 // describeEarnings puts everything together for other programs.
@@ -160,7 +192,7 @@ func describeEarnings(
 		output.Claimable = wallets.answer.Claimable.Decimal()
 		output.Confirming = wallets.answer.Confirming.Decimal()
 		output.Claimed = wallets.answer.Claimed.Decimal()
-		output.WalletConnected = &arePaid
+		output.WalletIsPaid = &arePaid
 	}
 	for _, week := range weeks {
 		described := weekOutput{
@@ -174,16 +206,13 @@ func describeEarnings(
 	if devices.err != nil {
 		return output
 	}
-	output.DevicesAsOf = inUTC(devices.answer.MadeAt)
-	output.Devices = []deviceOutput{}
+	output.DayAsOf = inUTC(devices.answer.MadeAt)
+	output.Devices = []sharingDeviceOutput{}
 	for _, device := range devices.answer.List {
-		described := deviceOutput{ID: device.ClientID, Name: device.Name}
-		if day := device.Day; day != nil {
-			hours := day.ConnectedTime.Hours()
-			described.Connected, described.SharedBytes, described.ConnectedHours = &day.Connected, &day.SharedBytes, &hours
-		}
-		if device.Status != nil {
-			described.State, described.Offers = device.Status.State, &device.Status.Offers
+		described := sharingDeviceOutput{ID: device.ClientID, Name: device.Name, howItSharesOutput: describeHowItShares(device)}
+		if device.Details != nil {
+			isOnline := device.IsOnline()
+			described.Online = &isOnline
 		}
 		output.Devices = append(output.Devices, described)
 	}
@@ -223,7 +252,10 @@ func (app *App) printWeeks(weeks []earnings.Week, wallets found[earnings.Wallets
 		}
 		fmt.Fprintf(&lines, "Claimed before  %s\n\n", balance.Claimed)
 	}
-	if !mayHaveShared(weeks) {
+	switch {
+	case len(weeks) == 0:
+		return app.printEarningsText(lines.String() + "URnetwork has no weeks to show yet.\n")
+	case !mayHaveShared(weeks):
 		return app.printEarningsText(lines.String() + "You haven't shared any data in these weeks.\n")
 	}
 	if err := app.printEarningsText(lines.String()); err != nil {
@@ -263,25 +295,27 @@ func (app *App) describeEarned(week earnings.Week) string {
 
 func (app *App) printDevices(devices fleet.Devices) error {
 	if len(devices.List) == 0 {
+		if missingDetails(devices) != nil {
+			return nil // because one of them may share
+		}
 		return app.printEarningsText("\nNone of your devices shares its connection.\n")
 	}
 	if err := app.printEarningsText("\n"); err != nil {
 		return err
 	}
-	names := deviceNames(devices.List)
-	shown := devices.List[:min(len(devices.List), mostDevicesShown)]
+	names, shown := deviceNames(devices.List, longestNameInTable), busiest(devices)
 	rows := make([][]string, 0, len(shown))
 	for position, device := range shown {
 		shared, connected, offers := unknownAmount, unknownAmount, unknownAmount
 		if device.Day != nil {
-			shared, connected = formatBytes(device.Day.SharedBytes), fmt.Sprintf("%.1f h", device.Day.ConnectedTime.Hours())
+			shared, connected = formatBytes(device.Day.SharedBytes), formatHours(device.Day.ConnectedTime)
 		}
 		if device.Status != nil {
 			offers = countOf(int(device.Status.Offers), "time")
 		}
 		rows = append(rows, []string{names[position], describeSharing(device), shared, connected, offers})
 	}
-	headings := []string{"DEVICE", "STATUS", "SHARED (24 H)", "CONNECTED (24 H)", "OFFERED (1 H)"}
+	headings := []string{"DEVICE", "SHARING", "SHARED (24 H)", "CONNECTED (24 H)", "OFFERED (1 H)"}
 	if err := writeTable(app.Stdout, headings, rows); err != nil {
 		return err
 	}
@@ -294,43 +328,16 @@ func (app *App) printDevices(devices fleet.Devices) error {
 	return nil
 }
 
-// sharingStates says how a device is doing in a few words.
-var sharingStates = map[api.SharingState]string{
-	api.SharingFine:            "sharing",
-	api.SharingTurnedOff:       "sharing is off",
-	api.SharingNotConnected:    "not connected",
-	api.SharingUnclearLocation: "location unclear",
-	api.SharingOwnDevicesOnly:  "only for your devices",
-	api.SharingWarmingUp:       "warming up",
-	api.SharingUnreliable:      "drops out too often",
-	api.SharingWebsitesFail:    "websites don't load",
-	api.SharingNeedsUpdate:     "needs an update",
-	api.SharingSlow:            "slow",
-	api.SharingLimited:         "limited by URnetwork",
-}
-
-func describeSharing(device fleet.Device) string {
-	if device.Status != nil {
-		if state, isKnown := sharingStates[device.Status.State]; isKnown {
-			return state
-		}
-	}
-	switch {
-	case device.Day == nil:
-		return unknownAmount
-	case device.Day.Connected:
-		return "connected"
-	}
-	return "not connected"
-}
-
 // noteUnpaid says when sharing earns nothing because there is nowhere to pay it.
-func (app *App) noteUnpaid(weeks []earnings.Week, isUnpaid bool, devices fleet.Devices) {
+func (app *App) noteUnpaid(weeks []earnings.Week, wallets found[earnings.Wallets], arePaid bool, devices fleet.Devices) {
+	isUnpaid := wallets.err == nil && !arePaid
 	switch {
+	case isUnpaid && !mayHaveShared(weeks) && len(devices.List) == 0:
+		// There is nothing to pay.
+	case isUnpaid && wallets.answer.AnyConnected:
+		app.note("The wallet on your account isn't set up to be paid now, so sharing earns nothing. Connect it again in URnetwork's app.")
 	case isUnpaid:
-		if mayHaveShared(weeks) || len(devices.List) > 0 {
-			app.note("Your account has no wallet to pay, so sharing earns nothing. Connect one in URnetwork's app.")
-		}
+		app.note("Your account has no wallet to pay, so sharing earns nothing. Connect one in URnetwork's app.")
 	case devices.UnpaidBytes > 0:
 		app.note("%s of the data in the last settled week earned nothing, because no wallet was connected for it.",
 			formatBytes(devices.UnpaidBytes))

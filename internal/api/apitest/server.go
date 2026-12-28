@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +51,18 @@ const (
 	httpsPort  = 8443
 	socksPort  = 1080
 	networkFor = "example-network"
+
+	// How long an idempotency key may be.
+	shortestKey = 16
+	longestKey  = 255
+)
+
+// What URnetwork says about the hosted proxies in an account's plan. It can add
+// others.
+const (
+	HostedProxiesIncluded = "included"
+	HostedProxiesNeedPro  = "pro_required"
+	HostedProxiesGrace    = "grace"
 )
 
 // Fault makes the server fail a request on purpose.
@@ -59,11 +73,12 @@ type Fault struct {
 	Header http.Header
 	// Drop closes the connection instead of answering.
 	Drop bool
-	// Refusal answers with a refusal instead, with how many seconds to wait and
-	// with the name of the rule behind it.
-	Refusal    string
+	// Refusal answers with a refusal instead, with the name of the rule behind it.
+	Refusal string
+	Reason  string
+	// RetryAfter is how many seconds the answer says to wait: in the refusal, or
+	// in the header Retry-After of any other answer.
 	RetryAfter float64
-	Reason     string
 	// AfterActing handles the request before failing, as when an answer is lost
 	// on its way back.
 	AfterActing bool
@@ -88,6 +103,12 @@ type Device struct {
 	Added  time.Time
 }
 
+// keptAnswer is the answer to the first request with an idempotency key.
+type keptAnswer struct {
+	request string
+	answer  json.RawMessage
+}
+
 // Server is a running stand-in.
 type Server struct {
 	URL string
@@ -101,13 +122,14 @@ type Server struct {
 	proxies   []api.ProxyRecord
 	devices   []Device
 	removed   map[string]bool
-	answers   map[string]json.RawMessage
+	kept      map[string]keptAnswer
 	refusals  map[string]string
 	faults    map[string][]Fault
 	before    map[string]func()
 	after     map[string]func()
 	requests  []Request
 	noSOCKS   bool
+	hosted    string
 	balance   map[string]any
 	fixed     map[string]string
 }
@@ -123,12 +145,13 @@ func NewServer(test testing.TB) *Server {
 		renewals:  map[string]string{},
 		places:    Places(),
 		removed:   map[string]bool{},
-		answers:   map[string]json.RawMessage{},
+		kept:      map[string]keptAnswer{},
 		refusals:  map[string]string{},
 		faults:    map[string][]Fault{},
 		before:    map[string]func(){},
 		after:     map[string]func(){},
 		fixed:     map[string]string{},
+		hosted:    HostedProxiesIncluded,
 	}
 	listener := httptest.NewServer(http.HandlerFunc(server.serve))
 	test.Cleanup(listener.Close)
@@ -150,8 +173,16 @@ func TokenFor(networkName string, expires time.Time) string {
 		return base64.RawURLEncoding.EncodeToString(contents)
 	}
 	header := encode(map[string]string{"alg": "RS256", "typ": "JWT"})
-	claims := encode(map[string]any{"network_name": networkName, "exp": expires.Unix(), "jti": uuid.NewString()})
+	claims := encode(map[string]any{
+		"network_name": networkName, "network_id": NetworkID(networkName), "exp": expires.Unix(), "jti": uuid.NewString(),
+	})
 	return header + "." + claims + "." + base64.RawURLEncoding.EncodeToString([]byte("signature"))
+}
+
+// NetworkID is the ID of the account with the given name.
+func NetworkID(networkName string) string {
+	const customVersion = 8 // for IDs that are made in a way of one's own
+	return uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte(networkName), customVersion).String()
 }
 
 // Accept makes the server accept a token or API key.
@@ -183,6 +214,14 @@ func (server *Server) WithoutSOCKS() {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
 	server.noSOCKS = true
+}
+
+// SetHostedProxies changes what the account's plan says about hosted proxies. With
+// HostedProxiesNeedPro, it can't make any, but keeps those that it has.
+func (server *Server) SetHostedProxies(status string) {
+	server.mutex.Lock()
+	defer server.mutex.Unlock()
+	server.hosted = status
 }
 
 // SetBalance gives the account a plan and data, in bytes.
@@ -219,6 +258,16 @@ func (server *Server) Fail(path string, faults ...Fault) {
 	server.mutex.Lock()
 	defer server.mutex.Unlock()
 	server.faults[path] = append(server.faults[path], faults...)
+}
+
+// StillRunning makes the next requests to a path answer that an earlier one with
+// the same idempotency key is still running. The answer says how many seconds to
+// wait, unless that is 0.
+func (server *Server) StillRunning(path string, times int, retryAfter float64) {
+	server.Fail(path, slices.Repeat([]Fault{{
+		Status: http.StatusConflict, RetryAfter: retryAfter,
+		Body: `{"error":"A request with this idempotency key is still running.","code":"idempotency_in_progress"}`,
+	}}, times)...)
 }
 
 // Before runs a function whenever a request to a path arrives.
@@ -362,6 +411,9 @@ func fail(response http.ResponseWriter, fault Fault) {
 		answer(response, map[string]any{"error": refusal})
 		return
 	}
+	if fault.RetryAfter > 0 {
+		response.Header().Set("Retry-After", strconv.FormatFloat(fault.RetryAfter, 'f', -1, 64))
+	}
 	for name, values := range fault.Header {
 		response.Header()[name] = values
 	}
@@ -397,7 +449,9 @@ func (server *Server) route(response http.ResponseWriter, request *http.Request,
 	case "POST " + PathSearch:
 		server.search(response, body)
 	case "GET " + PathListProxies:
-		answer(response, map[string]any{"clients": server.proxies, "plan": map[string]bool{"pro": !server.noSOCKS}})
+		answer(response, map[string]any{"clients": server.proxies, "plan": map[string]any{
+			"pro": !server.noSOCKS, "pro_features_enforced": server.noSOCKS, "hosted_proxies": server.hosted,
+		}})
 	case "GET " + PathBalance:
 		answer(response, server.balance)
 	case "POST " + PathCreateProxy:
@@ -463,11 +517,21 @@ func (server *Server) search(response http.ResponseWriter, body json.RawMessage)
 }
 
 // create makes a proxy or a device. A request with the same key as an earlier one
-// gets its answer.
+// gets its answer. As in the real API, a request without a key just runs, and then
+// so does every repeat of it.
 func (server *Server) create(response http.ResponseWriter, request *http.Request, body json.RawMessage) {
 	key := request.Header.Get("Idempotency-Key")
-	if kept, found := server.answers[key]; found && key != "" {
-		answer(response, kept)
+	kept, isRepeat := server.kept[key]
+	switch {
+	case request.Header.Values("Idempotency-Key") != nil && !isIdempotencyKey(key):
+		refuseKey(response, http.StatusBadRequest, "idempotency_key_invalid", "The idempotency key is malformed.")
+		return
+	case isRepeat && kept.request != string(body):
+		refuseKey(response, http.StatusUnprocessableEntity, "idempotency_key_reused",
+			"The idempotency key was sent before with a different request.")
+		return
+	case isRepeat:
+		answer(response, kept.answer)
 		return
 	}
 	var arguments struct {
@@ -479,6 +543,28 @@ func (server *Server) create(response http.ResponseWriter, request *http.Request
 		return
 	}
 	server.createProxy(response, key, body)
+}
+
+// isIdempotencyKey reports whether the real API takes a key: 16 to 255 printable
+// ASCII characters.
+func isIdempotencyKey(key string) bool {
+	return len(key) >= shortestKey && len(key) <= longestKey &&
+		!strings.ContainsFunc(key, func(character rune) bool { return character < '!' || character > '~' })
+}
+
+// refuseKey answers as the real API does when something is wrong with a key, which
+// is unlike any other refusal.
+func refuseKey(response http.ResponseWriter, status int, code, message string) {
+	response.Header().Set("Content-Type", "application/json")
+	response.WriteHeader(status)
+	_, _ = response.Write(encode(map[string]string{"error": message, "code": code}))
+}
+
+// keep remembers the answer to a request that has a key.
+func (server *Server) keep(key string, body, created json.RawMessage) {
+	if key != "" {
+		server.kept[key] = keptAnswer{request: string(body), answer: created}
+	}
 }
 
 func (server *Server) createDevice(response http.ResponseWriter, key string, body json.RawMessage) {
@@ -501,7 +587,7 @@ func (server *Server) createDevice(response http.ResponseWriter, key string, bod
 	}
 	server.devices = append(server.devices, device)
 	created := encode(map[string]string{"client_id": device.ClientID, "by_client_jwt": device.Secret})
-	server.answers[key] = created
+	server.keep(key, body, created)
 	answer(response, created)
 }
 
@@ -537,6 +623,13 @@ func (server *Server) createProxy(response http.ResponseWriter, key string, body
 		} `json:"proxy_config"`
 	}
 	decode(body, &arguments)
+	if server.hosted == HostedProxiesNeedPro {
+		answer(response, map[string]any{"error": map[string]any{
+			"message": "Hosted proxies, including the browser extension, are part of Pro. Get Pro at ur.io.",
+			"reason":  "proxy_pro_required", "upgrade_required": true, "client_limit_exceeded": false,
+		}})
+		return
+	}
 	wanted := arguments.ProxyConfig.InitialDeviceState.Location.ConnectLocationID
 	if !wanted.BestAvailable && !server.hasPlace(wanted.LocationID) {
 		refuse(response, "Invalid location")
@@ -562,7 +655,7 @@ func (server *Server) createProxy(response http.ResponseWriter, key string, body
 		"by_client_jwt":       "unused",
 		"proxy_config_result": record.Access,
 	})
-	server.answers[key] = created
+	server.keep(key, body, created)
 	answer(response, created)
 }
 

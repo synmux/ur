@@ -65,7 +65,7 @@ func TestMumRunsUntilTheUserGivesUp(test *testing.T) {
 		"signal": func(_ io.Writer, stop func()) { stop() },
 	} {
 		test.Run(name, func(test *testing.T) {
-			test.Parallel()
+			test.Setenv("TERM", "xterm-256color")
 			fixture := newFixture(test)
 			keys, typed := io.Pipe()
 			defer func() { _ = keys.Close() }()

@@ -133,12 +133,21 @@ func (session *muxSession) destinations() []exit.Destination {
 	return destinations
 }
 
-// end takes the device off the account.
+// end takes the device off the account. Without one, it says whether the last attempt to
+// connect again left one there, or may have, such as when the user stopped it.
 func (session *muxSession) end(ctx context.Context) error {
-	if session.link == nil {
-		return nil
+	if session.link != nil {
+		return session.keeper.disconnect(ctx, session.link)
 	}
-	return session.keeper.disconnect(ctx, session.link)
+	var unconfirmed *unconfirmedChangeError
+	var looseEnd *looseEndError
+	switch {
+	case errors.As(session.news.problem, &unconfirmed):
+		return unconfirmed
+	case errors.As(session.news.problem, &looseEnd):
+		return looseEnd
+	}
+	return nil
 }
 
 // watchPlaces keeps new connections away from places where nobody is.

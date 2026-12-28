@@ -1,0 +1,88 @@
+{
+  "locations": [
+    {
+      "location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "location_type": "country",
+      "name": "United States",
+      "country": "United States",
+      "country_location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "country_code": "us",
+      "provider_count": 35371,
+      "match_distance": 3,
+      "stable": true,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "01949121-1d2f-871c-de32-5edc1da7d22d",
+      "location_type": "city",
+      "name": "Beringen",
+      "city": "Beringen",
+      "region": "Flanders",
+      "country": "Belgium",
+      "city_location_id": "01949121-1d2f-871c-de32-5edc1da7d22d",
+      "region_location_id": "018cdcb8-2285-4c82-7452-e93538e12705",
+      "country_location_id": "018bab1d-7754-5656-3316-7100d2a0636b",
+      "country_code": "be",
+      "provider_count": 1,
+      "match_distance": 1,
+      "stable": false,
+      "strong_privacy": true
+    },
+    {
+      "location_id": "018e56b7-dd45-6627-caa4-501eea11266d",
+      "location_type": "city",
+      "name": "New Bern",
+      "city": "New Bern",
+      "region": "North Carolina",
+      "country": "United States",
+      "city_location_id": "018e56b7-dd45-6627-caa4-501eea11266d",
+      "region_location_id": "018bcf2d-b0e8-259d-1950-3af98aa4678c",
+      "country_location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "country_code": "us",
+      "provider_count": 1,
+      "match_distance": 1,
+      "stable": false,
+      "strong_privacy": false
+    },
+    {
+      "location_id": "018cdcb8-2285-4c82-7452-e93538e12705",
+      "location_type": "region",
+      "name": "Flanders",
+      "region": "Flanders",
+      "country": "Belgium",
+      "region_location_id": "018cdcb8-2285-4c82-7452-e93538e12705",
+      "country_location_id": "018bab1d-7754-5656-3316-7100d2a0636b",
+      "country_code": "be",
+      "provider_count": 6,
+      "match_distance": 3,
+      "stable": true,
+      "strong_privacy": true
+    },
+    {
+      "location_id": "018bab1d-7754-5656-3316-7100d2a0636b",
+      "location_type": "country",
+      "name": "Belgium",
+      "country": "Belgium",
+      "country_location_id": "018bab1d-7754-5656-3316-7100d2a0636b",
+      "country_code": "be",
+      "provider_count": 46,
+      "match_distance": 3,
+      "stable": true,
+      "strong_privacy": true
+    },
+    {
+      "location_id": "018bcf2d-b0e8-259d-1950-3af98aa4678c",
+      "location_type": "region",
+      "name": "North Carolina",
+      "region": "North Carolina",
+      "country": "United States",
+      "region_location_id": "018bcf2d-b0e8-259d-1950-3af98aa4678c",
+      "country_location_id": "018bab1d-60e8-27a7-3757-6b11fd7e747c",
+      "country_code": "us",
+      "provider_count": 8,
+      "match_distance": 3,
+      "stable": true,
+      "strong_privacy": false
+    }
+  ]
+}

@@ -35,6 +35,7 @@ var (
 	errNotSOCKS    = errors.New("a program sent something that isn't SOCKS 5")
 	errNoSignIn    = errors.New("a program wants to sign in to this proxy in a way that ur doesn't know. It needs no sign-in")
 	errBind        = errors.New("a program asked to receive connections from the Internet, which URnetwork doesn't offer")
+	errOtherWish   = errors.New("a program asked for something that this proxy doesn't do")
 	errRelayEnded  = errors.New("URnetwork stopped carrying UDP for a program")
 	errOnlyTCP     = errors.New("this proxy only carries TCP")
 	errNoLocalUDP  = errors.New("couldn't open a port for UDP on this computer")
@@ -84,8 +85,11 @@ func (server *Server) serveSOCKS(ctx context.Context, connection net.Conn) {
 		server.connectSOCKS(ctx, client, address)
 	case socks5.Associate:
 		server.carryUDP(ctx, client, address)
-	default:
+	case socks5.Bind:
 		server.monitor.fail("", errBind)
+		client.reply(socks5.CommandNotSupported, socks5.Address{})
+	default:
+		server.monitor.fail("", errOtherWish)
 		client.reply(socks5.CommandNotSupported, socks5.Address{})
 	}
 }
@@ -293,7 +297,7 @@ type datagramRelay struct {
 	// port is where the program said that it sends from, or 0.
 	port uint16
 	// program is where the program sends from. It is nil before its first
-	// datagram.
+	// proper datagram.
 	program atomic.Pointer[netip.AddrPort]
 }
 
@@ -312,13 +316,14 @@ func (relayed *datagramRelay) send() {
 		if relayed.port != 0 && source.Port() != relayed.port {
 			continue
 		}
-		// The first sender is the program. Nothing else has a say.
-		if !relayed.program.CompareAndSwap(nil, &source) && *relayed.program.Load() != source {
-			continue
-		}
 		address, _, err := socks5.ParseDatagram(buffer[:length])
 		if err != nil {
 			continue // as RFC 1928 has it for parts of a datagram
+		}
+		// The first sender is the program, unless it sent rubbish, which can come from
+		// anything on this computer. Nothing else has a say.
+		if !relayed.program.CompareAndSwap(nil, &source) && *relayed.program.Load() != source {
+			continue
 		}
 		if address != latest {
 			latest = address

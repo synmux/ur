@@ -75,13 +75,15 @@ func TestRecordedChoices(test *testing.T) {
 		record          api.ProxyRecord
 		want            string
 		residentialOnly bool
+		isUnknown       bool
 	}{
 		"made with ur": {record: api.ProxyRecord{Note: "ur: Munich, Germany"}, want: "Munich, Germany"},
 		"residential": {
 			record: api.ProxyRecord{Note: "ur residential: Munich, Germany"},
 			want:   "Munich, Germany", residentialOnly: true,
 		},
-		"made elsewhere": {record: api.ProxyRecord{Note: "someone"}},
+		"made elsewhere":    {record: api.ProxyRecord{Note: "someone"}, isUnknown: true},
+		"made without note": {isUnknown: true},
 		"exit of its own": {
 			record: api.ProxyRecord{Note: "someone", Exit: &api.ProxyExit{City: "Munich", CountryCode: "de"}},
 			want:   "Munich, DE",
@@ -91,6 +93,14 @@ func TestRecordedChoices(test *testing.T) {
 			want:   "DE", residentialOnly: true,
 		},
 		"escape codes": {record: api.ProxyRecord{Note: "ur: \x1b[2JMunich"}, want: "[2JMunich"},
+		"number in the name": {
+			record: api.ProxyRecord{Note: "ur: San Jose (geoname 5392171), California, United States"},
+			want:   "San Jose, California, United States",
+		},
+		"number in the name of its own exit": {
+			record: api.ProxyRecord{Exit: &api.ProxyExit{City: "San Jose (geoname 5392171)", CountryCode: "us"}},
+			want:   "San Jose, US",
+		},
 	}
 	for name, testCase := range cases {
 		test.Run(name, func(test *testing.T) {
@@ -100,6 +110,9 @@ func TestRecordedChoices(test *testing.T) {
 			}
 			if converted.ResidentialOnly != testCase.residentialOnly {
 				test.Errorf("residential only = %v, want %v", converted.ResidentialOnly, testCase.residentialOnly)
+			}
+			if converted.IsRecorded == testCase.isUnknown {
+				test.Errorf("is recorded = %v, want %v", converted.IsRecorded, !testCase.isUnknown)
 			}
 		})
 	}
@@ -123,6 +136,16 @@ func TestNotesFitAndSurvive(test *testing.T) {
 				test.Errorf("note %q gave %+v, %v, want %q and residential only = %v", note, converted, err, want, residentialOnly)
 			}
 		}
+	}
+}
+
+func TestNumbersOfPlacesStayInTheNoteOnly(test *testing.T) {
+	place := &api.Location{ID: "1", Type: api.LocationTypeCity, Name: "San Jose (geoname 5392171)", Region: "California", Country: "United States"}
+	if got, want := proxy.NoteFor(place, false), "ur: San Jose (geoname 5392171), California, United States"; got != want {
+		test.Errorf("note = %q, want %q", got, want)
+	}
+	if got, want := proxy.DefaultName(place, nil), "san-jose"; got != want {
+		test.Errorf("DefaultName = %q, want %q", got, want)
 	}
 }
 
@@ -204,5 +227,37 @@ func TestFind(test *testing.T) {
 		if _, err := proxy.Find(proxies, reference); !errors.As(err, &notFound) {
 			test.Errorf("Find(%q) = %v, want NotFoundError", reference, err)
 		}
+	}
+}
+
+func TestFindByWhatANameLooksLike(test *testing.T) {
+	proxies := []proxy.Proxy{
+		{ID: "aaaa0000-0000", Name: "new-york"},
+		{ID: "bbbb0000-0000", Name: "são paulo"},
+		{ID: "cccc0000-0000", Name: "São-Paulo"},
+		{ID: "dddd0000-0000", Name: "cccc!"},
+		{ID: "eeee0000-0000", Name: "ffff!"},
+		{ID: "eeee1111-0000", Name: "ffff?"},
+		{ID: "ffff0000-0000", Name: "..."},
+		{ID: "abab0000-0000", Name: "AAAA0000 0000"},
+	}
+	for reference, want := range map[string]string{
+		"AAAA0000-0000": "aaaa0000-0000", // a whole ID wins over a name that looks like it
+		"new york":      "aaaa0000-0000", " New_York ": "aaaa0000-0000",
+		"sao paulo": "bbbb0000-0000", "sao-paulo": "cccc0000-0000", // the exact name wins
+		"cccc": "dddd0000-0000", // before the start of an ID
+		"ffff": "ffff0000-0000", // but never two instead of the one with that ID
+	} {
+		if found, err := proxy.Find(proxies, reference); err != nil || found.ID != want {
+			test.Errorf("Find(%q) = %q, %v, want %q", reference, found.ID, err, want)
+		}
+	}
+	var ambiguous *proxy.AmbiguousError
+	if _, err := proxy.Find(proxies, "são/paulo"); !errors.As(err, &ambiguous) || len(ambiguous.Matches) != 2 {
+		test.Errorf("error = %v, want 2 matches", err)
+	}
+	var notFound *proxy.NotFoundError
+	if _, err := proxy.Find(proxies, "!!!"); !errors.As(err, &notFound) {
+		test.Errorf("error = %v, want NotFoundError, because nothing is left of the name", err)
 	}
 }

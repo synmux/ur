@@ -8,11 +8,11 @@ import (
 	"github.com/synmux/ur/internal/text"
 )
 
-func check(test *testing.T, name string, convert func(string) string, cases map[string]string) {
+func check[Result comparable](test *testing.T, name string, convert func(string) Result, cases map[string]Result) {
 	test.Helper()
 	for input, want := range cases {
 		if got := convert(input); got != want {
-			test.Errorf("%s(%q) = %q, want %q", name, input, got, want)
+			test.Errorf("%s(%q) = %#v, want %#v", name, input, got, want)
 		}
 	}
 }
@@ -22,10 +22,15 @@ func TestConversions(test *testing.T) {
 		"  São   Paulo ": "sao paulo", "TÜRKIYE": "turkiye", "": "", "東京": "東京",
 		"Peißenberg": "peissenberg", "PEISSENBERG": "peissenberg", "Πάτρας": "πατρασ", "ΠΑΤΡΑΣ": "πατρασ",
 		"がか": "がか", "हिन्दी": "हिन्दी", "Е\u0301й": "е\u0301й",
+		"Wrocław": "wroclaw", "TROMSØ": "tromso", "Đà Nẵng": "da nang", "Ħamrun": "hamrun", "Ŧ": "t", "DIYARBAKIR Diyarbakır": "diyarbakir diyarbakir",
+		"Ærø": "aero", "Œuilly": "oeuilly", "Þórshöfn": "thorshofn", "Seyðisfjörður": "seydisfjordur", "Ǿ": "o",
 	})
 	check(test, "Slug", text.Slug, map[string]string{
 		"New York": "new-york", "São Paulo": "sao-paulo", "Bosnia & Herzegovina": "bosnia-herzegovina",
-		"-- Best available!": "best-available", "...": "", "東京": "東京",
+		"-- Best available!": "best-available", "...": "", "東京": "東京", "Łódź": "lodz",
+	})
+	check(test, "IsVisible", text.IsVisible, map[string]bool{
+		"Attic": true, " é ": true, "東京": true, "": false, " \t\u00a0": false, "\u200b\u2060": false, "\u3164": false, "\x1b": false,
 	})
 	check(test, "Printable", text.Printable, map[string]string{
 		"plain": "plain", "\x1b[31mred\x07": "[31mred", "two\nlines": "two lines", "a\u202eb": "ab", " café ": "café",

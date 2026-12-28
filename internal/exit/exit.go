@@ -274,5 +274,7 @@ func explain(host string, port uint16, err error) error {
 		return websites.RefusedBy(host, port, err)
 	}
 	reason := text.Truncate(strings.Join(strings.Fields(text.Printable(err.Error())), " "), maximumReasonLength)
-	return websites.NewError(websites.OtherFailure, fmt.Sprintf("URnetwork couldn't connect to %s: %s", host, strings.TrimRight(reason, ".")), err)
+	return websites.NewError(
+		websites.OtherFailure, fmt.Sprintf("URnetwork couldn't connect to %s: %s", websites.ShortHost(host), strings.TrimRight(reason, ".")), err,
+	)
 }

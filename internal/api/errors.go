@@ -40,6 +40,8 @@ type StatusError struct {
 	StatusCode int
 	Code       string
 	Message    string
+	// RetryAfter is how long URnetwork asks to wait before trying again. It is zero
+	// when it doesn't say.
 	RetryAfter time.Duration
 }
 

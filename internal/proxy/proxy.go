@@ -45,7 +45,10 @@ type Proxy struct {
 	// ResidentialOnly is false when ur can't tell, as for most proxies that
 	// were made without it.
 	ResidentialOnly bool
-	Created         time.Time
+	// IsRecorded says that Location and ResidentialOnly are known, from ur's own
+	// note or because the proxy has an exit of its own.
+	IsRecorded bool
+	Created    time.Time
 	// HTTPURL and SOCKSURL include the token that gives access to the proxy, so
 	// they are as secret as a password. SOCKSURL is empty when the account's
 	// plan doesn't include SOCKS.
@@ -55,12 +58,13 @@ type Proxy struct {
 
 // FromRecord converts what the API returns.
 func FromRecord(record api.ProxyRecord) (Proxy, error) {
-	place, residentialOnly := recordedChoices(record)
+	place, residentialOnly, isRecorded := recordedChoices(record)
 	converted := Proxy{
 		ID:              record.ClientID,
 		Name:            cmp.Or(text.Printable(record.DeviceName), text.Printable(record.Description)),
 		Location:        place,
 		ResidentialOnly: residentialOnly,
+		IsRecorded:      isRecorded,
 		Created:         record.CreateTime,
 	}
 	if record.Access == nil {
@@ -118,7 +122,8 @@ func withToken(address, token, password string) (string, error) {
 // NoteFor returns the note to store with a new proxy, so that ur can show its
 // place and whether it is residential only later. It names the place in full.
 // Should that ever be too long, the place's ID stands in for it, because a
-// shortened name could be another place's too.
+// shortened name could be another place's too. For the same reason, the name keeps
+// the number that URnetwork may have added.
 func NoteFor(place *api.Location, residentialOnly bool) string {
 	start := noteStart
 	if residentialOnly {
@@ -128,22 +133,22 @@ func NoteFor(place *api.Location, residentialOnly bool) string {
 	if place == nil {
 		return start + location.BestAvailable
 	}
-	if note := start + location.Label(*place); len(note) <= api.MaximumProxyNoteLength {
+	if note := start + location.OriginalLabel(*place); len(note) <= api.MaximumProxyNoteLength {
 		return note
 	}
 	return start + place.ID
 }
 
 // recordedChoices returns where a proxy comes out and whether it is residential
-// only, as far as its record says.
-func recordedChoices(record api.ProxyRecord) (place string, residentialOnly bool) {
+// only, if its record says so.
+func recordedChoices(record api.ProxyRecord) (place string, residentialOnly, isRecorded bool) {
 	if note := recordedNote.FindStringSubmatch(record.Note); note != nil {
-		return text.Printable(note[2]), note[1] != ""
+		return location.WithoutNumber(text.Printable(note[2])), note[1] != "", true
 	}
 	if record.Exit == nil {
-		return "", false
+		return "", false, false
 	}
-	return PlaceOf(*record.Exit), record.Exit.IsResidentialOnly()
+	return PlaceOf(*record.Exit), record.Exit.IsResidentialOnly(), true
 }
 
 // PlaceOf names the place of an exit that belongs to one proxy or device, as far
@@ -151,7 +156,7 @@ func recordedChoices(record api.ProxyRecord) (place string, residentialOnly bool
 func PlaceOf(exit api.ProxyExit) string {
 	var parts []string
 	for _, part := range []string{exit.City, exit.Region, strings.ToUpper(exit.CountryCode)} {
-		if part = text.Printable(part); part != "" {
+		if part = location.WithoutNumber(text.Printable(part)); part != "" {
 			parts = append(parts, part)
 		}
 	}
@@ -167,7 +172,7 @@ func DefaultName(place *api.Location, existing []Proxy) string {
 func slugFor(place *api.Location) string {
 	base := location.BestAvailable
 	if place != nil {
-		base = place.Name
+		base = location.WithoutNumber(place.Name)
 	}
 	slug := []rune(text.Slug(base))
 	return cmp.Or(strings.TrimRight(string(slug[:min(len(slug), longestSlug)]), "-"), fallbackSlug)
@@ -216,10 +221,25 @@ func (ambiguous *AmbiguousError) Error() string {
 	)
 }
 
-// Find returns the one proxy that has the given ID or name, or whose ID starts
-// with the reference.
+// Find returns the one proxy that has the given ID or name, or a name that looks the
+// same without spaces and punctuation, or whose ID starts with the reference. So "new
+// york" finds the proxy that DefaultName called "new-york".
 func Find(proxies []Proxy, reference string) (Proxy, error) {
+	var similar []Proxy
+	if slug := text.Slug(reference); slug != "" && !IsNameTaken(reference, proxies) {
+		for _, candidate := range proxies {
+			if text.Slug(candidate.Name) == slug {
+				similar = append(similar, candidate)
+			}
+		}
+	}
+	if len(similar) == 1 {
+		return similar[0], nil
+	}
 	matches := text.FindNamed(proxies, reference, func(candidate Proxy) (string, string) { return candidate.ID, candidate.Name })
+	if len(matches) == 0 {
+		matches = similar
+	}
 	switch len(matches) {
 	case 0:
 		return Proxy{}, &NotFoundError{Reference: strings.TrimSpace(reference)}

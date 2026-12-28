@@ -1,6 +1,6 @@
 // Package api is a small client for the parts of the URnetwork API that ur
-// uses: signing in, reading the balance, finding locations and managing hosted
-// proxies.
+// uses: signing in, reading the balance, finding locations, managing hosted
+// proxies and devices, and reading what the devices shared and earned.
 package api
 
 import (
@@ -30,6 +30,7 @@ import (
 const DefaultBaseURL = "https://api.bringyour.com"
 
 const (
+	userAgent       = "ur"
 	maximumAttempts = 3
 	// The API asks for one operation, retries included, to end within about a
 	// minute, which is well inside the time that it remembers a request.
@@ -40,7 +41,8 @@ const (
 	// longestRetryAfter is where a delay that the server asks for is cut off. It is
 	// far longer than anybody waits.
 	longestRetryAfter = 24 * time.Hour
-	// An account can hold 1,000 proxies at a few kilobytes each.
+	// A Pro account can hold 20 proxies, and a Pro (Founder) account 1,000, at a
+	// few kilobytes each.
 	maximumResponseBytes = 64 << 20
 	maximumErrorLength   = 300
 )
@@ -49,9 +51,11 @@ const (
 type Client struct {
 	baseURL    string
 	token      string
-	userAgent  string
 	retryDelay time.Duration
 	httpClient *http.Client
+	// These two are limits that a test can't wait for.
+	operationTimeout     time.Duration
+	maximumResponseBytes int64
 }
 
 // Option changes how New builds a Client.
@@ -60,11 +64,6 @@ type Option func(*Client)
 // WithRetryDelay sets the wait before the first retry. Each later wait doubles.
 func WithRetryDelay(delay time.Duration) Option {
 	return func(client *Client) { client.retryDelay = delay }
-}
-
-// WithUserAgent sets the User-Agent header.
-func WithUserAgent(userAgent string) Option {
-	return func(client *Client) { client.userAgent = userAgent }
 }
 
 // New returns a client for the API at baseURL. The token may be empty for calls
@@ -85,10 +84,13 @@ func New(baseURL, token string, options ...Option) (*Client, error) {
 	if parsedURL.Scheme != "https" && (parsedURL.Scheme != "http" || !isLoopback(parsedURL.Hostname())) {
 		return nil, fmt.Errorf("the API address %q must start with https://", baseURL)
 	}
+	if strings.ContainsFunc(token, isNoTokenCharacter) {
+		return nil, errors.New("your sign-in has a character in it that a token or an API key never has. " +
+			"Copy it again, without anything around it")
+	}
 	client := &Client{
 		baseURL:    strings.TrimRight(parsedURL.String(), "/"),
 		token:      token,
-		userAgent:  "ur",
 		retryDelay: firstRetryDelay,
 		httpClient: &http.Client{
 			Timeout: attemptTimeout,
@@ -96,6 +98,8 @@ func New(baseURL, token string, options ...Option) (*Client, error) {
 			// or an auth code to another host.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		operationTimeout:     operationTimeout,
+		maximumResponseBytes: maximumResponseBytes,
 	}
 	for _, option := range options {
 		option(client)
@@ -110,6 +114,10 @@ func isLoopback(hostname string) bool {
 	address := net.ParseIP(hostname)
 	return address != nil && address.IsLoopback()
 }
+
+// isNoTokenCharacter reports whether a character can't be in a token. Some would
+// break the header that it goes in, and others would arrive as something else.
+func isNoTokenCharacter(character rune) bool { return character <= ' ' || character > '~' }
 
 // call describes one API operation.
 type call struct {
@@ -132,14 +140,15 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 			return fmt.Errorf("couldn't encode the request: %w", err)
 		}
 	}
-	operationContext, cancel := context.WithTimeout(ctx, operationTimeout)
+	operationContext, cancel := context.WithTimeout(ctx, client.operationTimeout)
 	defer cancel()
 
 	wait := client.retryDelay
 	// One attempt that may have made the change is enough for doubt, whatever a
 	// later one is told.
 	inDoubt := false
-	for attempt := 1; ; attempt++ {
+	attempts := 0
+	for {
 		answer, mayHaveActed, err := client.attempt(operationContext, operation, encodedBody)
 		inDoubt = inDoubt || mayHaveActed
 		if err == nil {
@@ -152,13 +161,26 @@ func (client *Client) do(ctx context.Context, operation call, result any) error 
 			return nil
 		}
 		retryAfter, temporary := temporaryFailure(err)
-		if !temporary || !operation.repeatable || attempt == maximumAttempts || operationContext.Err() != nil {
+		pause, longestPause := max(wait, retryAfter), longestRetryWait
+		if isStillRunning(err) {
+			// The answer to an earlier try is still to come. So this isn't a failure
+			// that counts, and it is worth waiting for as long as there is time.
+			pause, longestPause = cmp.Or(retryAfter, client.retryDelay), client.operationTimeout
+			if operationContext.Err() != nil {
+				err = operationContext.Err()
+			}
+		} else {
+			attempts++
+			wait *= 2
+		}
+		// Asking again before the server wants to be asked would be no use.
+		if !temporary || !operation.repeatable || attempts == maximumAttempts || operationContext.Err() != nil ||
+			retryAfter > longestPause {
 			return describeFailure(ctx, err, inDoubt)
 		}
-		if err := sleep(operationContext, min(max(wait, retryAfter), longestRetryWait)); err != nil {
+		if err := sleep(operationContext, pause); err != nil {
 			return describeFailure(ctx, err, inDoubt)
 		}
-		wait *= 2
 	}
 }
 
@@ -185,7 +207,7 @@ func (client *Client) send(ctx context.Context, operation call, body []byte) ([]
 		return nil, fmt.Errorf("couldn't build the request: %w", err)
 	}
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", client.userAgent)
+	request.Header.Set("User-Agent", userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -201,11 +223,11 @@ func (client *Client) send(ctx context.Context, operation call, body []byte) ([]
 		return nil, &transportError{cause: err}
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maximumResponseBytes+1))
+	answer, err := io.ReadAll(io.LimitReader(response.Body, client.maximumResponseBytes+1))
 	if err != nil {
 		return nil, &transportError{cause: err}
 	}
-	if len(answer) > maximumResponseBytes {
+	if int64(len(answer)) > client.maximumResponseBytes {
 		return nil, errors.New("URnetwork sent an answer that is too large to read")
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
@@ -218,37 +240,55 @@ func (client *Client) send(ctx context.Context, operation call, body []byte) ([]
 // successful answer, or nil when there is none.
 func refusalIn(answer []byte) error {
 	var refused struct {
-		Error *struct {
-			Message           string          `json:"message"`
-			Reason            string          `json:"reason"`
-			RetryAfterSeconds json.RawMessage `json:"retry_after_seconds"`
-		} `json:"error"`
+		Error json.RawMessage `json:"error"`
 	}
-	if err := json.Unmarshal(answer, &refused); err != nil || refused.Error == nil {
-		return nil // an answer that can't be read is reported when it is decoded
+	// An answer that can't be read is reported when it is decoded.
+	if json.Unmarshal(answer, &refused) != nil || refused.Error == nil || string(refused.Error) == "null" {
+		return nil
+	}
+	var refusal struct {
+		Message           string          `json:"message"`
+		Reason            string          `json:"reason"`
+		RetryAfterSeconds json.RawMessage `json:"retry_after_seconds"`
+	}
+	// It is a refusal whatever it looks like. What can't be read is only left out.
+	if json.Unmarshal(refused.Error, &refusal.Message) != nil {
+		_ = json.Unmarshal(refused.Error, &refusal)
 	}
 	return &RefusalError{
-		Message:    cmp.Or(tidyMessage(refused.Error.Message), "URnetwork refused the request without saying why"),
-		Reason:     refused.Error.Reason,
-		RetryAfter: retryDelay(refused.Error.RetryAfterSeconds),
+		Message:    cmp.Or(tidyMessage(refusal.Message), "URnetwork refused the request without saying why"),
+		Reason:     refusal.Reason,
+		RetryAfter: secondsToWait(strings.Trim(string(refusal.RetryAfterSeconds), `"`)),
 	}
 }
 
-// retryDelay reads how many seconds to wait. An unreadable number counts as none,
-// because the refusal matters more.
-func retryDelay(sent json.RawMessage) time.Duration {
-	seconds, _ := strconv.ParseFloat(strings.Trim(string(sent), `"`), 64)
+// secondsToWait reads how many seconds the server asks to wait. An unreadable
+// number counts as none, because what it comes with matters more.
+func secondsToWait(sent string) time.Duration {
+	seconds, _ := strconv.ParseFloat(sent, 64)
 	if math.IsNaN(seconds) {
 		return 0
 	}
 	return time.Duration(min(max(seconds, 0), longestRetryAfter.Seconds()) * float64(time.Second))
 }
 
-func newStatusError(response *http.Response, body []byte) *StatusError {
-	statusError := &StatusError{StatusCode: response.StatusCode}
-	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
-		statusError.RetryAfter = time.Duration(seconds) * time.Second
+// retryAfterIn reads the header that says how long to wait, which has a number of
+// seconds or a date.
+func retryAfterIn(header http.Header) time.Duration {
+	sent := header.Get("Retry-After")
+	date, err := http.ParseTime(sent)
+	if err != nil {
+		return secondsToWait(sent)
 	}
+	now, err := http.ParseTime(header.Get("Date")) // because this computer's clock can be wrong
+	if err != nil {
+		now = time.Now()
+	}
+	return min(max(date.Sub(now), 0), longestRetryAfter)
+}
+
+func newStatusError(response *http.Response, body []byte) *StatusError {
+	statusError := &StatusError{StatusCode: response.StatusCode, RetryAfter: retryAfterIn(response.Header)}
 	message := string(body)
 	// Failures are plain text, except those about an idempotency key, which are
 	// an IdempotencyRefusal, and those of the ledger, which are problem details
@@ -285,13 +325,20 @@ func temporaryFailure(err error) (retryAfter time.Duration, temporary bool) {
 		switch statusError.StatusCode {
 		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return statusError.RetryAfter, true
-		case http.StatusConflict:
-			return statusError.RetryAfter, statusError.Code == "idempotency_in_progress"
 		}
-		return 0, false
+		return statusError.RetryAfter, isStillRunning(err)
 	}
 	var transport *transportError
 	return 0, errors.As(err, &transport)
+}
+
+// codeStillRunning is how URnetwork answers a repeated request while it still works
+// on the first one.
+const codeStillRunning = "idempotency_in_progress"
+
+func isStillRunning(err error) bool {
+	var statusError *StatusError
+	return errors.As(err, &statusError) && statusError.StatusCode == http.StatusConflict && statusError.Code == codeStillRunning
 }
 
 func sleep(ctx context.Context, duration time.Duration) error {

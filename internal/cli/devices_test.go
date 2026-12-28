@@ -1,6 +1,7 @@
 package cli_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -100,6 +101,18 @@ func deviceTime(moment string) string {
 	return parsed.Local().Format("2 Jan 15:04:05")
 }
 
+// deviceHour is a moment that URnetwork only knows to the hour, as ur shows it.
+func deviceHour(moment string) string {
+	parsed, err := time.Parse(time.RFC3339, moment)
+	if err != nil {
+		panic(err)
+	}
+	if parsed.Local().YearDay() == devicesNow.Local().YearDay() {
+		return parsed.Local().Format("about 15:04")
+	}
+	return parsed.Local().Format("2 Jan, about 15:04")
+}
+
 func atticCard() string {
 	return `Attic
   Status        online since ` + deviceTime("2026-12-26T18:00:00Z") + `
@@ -113,6 +126,7 @@ func atticCard() string {
                 (tier 3) get it only when URnetwork runs out of other devices
   Offered       42 times in the last hour, 900 times in 24 hours
   Shared        2.50 GiB in 24 hours, with 17 other devices under 130 contracts
+  Connected     24.0 h in 24 hours
   Paid for      75.00 GiB in the last settled week
   Reliability   100% over 5 minutes, 98.4% over an hour, 61.3% over 12 hours
                 (should be at least 70%)
@@ -133,6 +147,7 @@ func shedCard() string {
   Country       DE, but websites see it in FR
   Offered       1 time in the last hour, 5 times in 24 hours
   Shared        nothing in 24 hours
+  Connected     6.0 h in 24 hours
   Paid for      none of the 1.00 GiB in the last settled week, because no wallet
                 was connected
   Reliability   100% over 5 minutes
@@ -147,7 +162,7 @@ func shedCard() string {
 func TestDevices(test *testing.T) {
 	fixture := newDevicesFixture(test)
 	phoneCard := `My phone
-  Status        offline, last connected ` + deviceTime("2026-12-20T09:00:00Z") + `
+  Status        offline, last connected ` + deviceHour("2026-12-20T09:00:00Z") + `
   Description   Old name
   System        16.1 Pixel 8
   Added         ` + localDate(2026, 10, 3) + `
@@ -170,7 +185,7 @@ func TestDevicesShort(test *testing.T) {
 		{"DEVICE", "STATUS", "SYSTEM", "SHARING"},
 		{"Attic", "online since " + deviceTime("2026-12-26T18:00:00Z"), "linux arm64", "slow"},
 		{"Shed[2J", "online since " + deviceTime("2026-12-27T19:00:00Z"), "unknown", "limited by URnetwork"},
-		{"My phone", "offline, last connected " + deviceTime("2026-12-20T09:00:00Z"), "16.1 Pixel 8", "no"},
+		{"My phone", "offline, last connected " + deviceHour("2026-12-20T09:00:00Z"), "16.1 Pixel 8", "no"},
 	}
 	var got [][]string
 	for line := range strings.Lines(stdout) {
@@ -183,7 +198,7 @@ func TestDevicesShort(test *testing.T) {
 	if asked := len(fixture.server.Requests(apitest.PathSharingDays)); asked != 0 {
 		test.Errorf("ur asked %d times for figures that it doesn't show", asked)
 	}
-	fixture.mustFail("none of the others can be", "devices", "--short", "--json")
+	fixture.mustFail("--short and --json at the same time", "devices", "--short", "--json")
 }
 
 func TestDevicesByName(test *testing.T) {
@@ -262,7 +277,7 @@ func TestDevicesJSON(test *testing.T) {
 				],
 				"last_settled_week": {"shared_bytes": 80530636800, "payout": "paid"}
 			},
-			"last_24h": {"shared_bytes": 2684354560, "other_devices": 17, "contracts": 130, "offers": 900}
+			"last_24h": {"shared_bytes": 2684354560, "other_devices": 17, "contracts": 130, "offers": 900, "connected_hours": 24}
 		},
 		{
 			"id": "`+shedID+`", "device_id": "shed-device", "name": "Shed\u001b[2J", "description": "Shed\u001b[2J",
@@ -273,7 +288,7 @@ func TestDevicesJSON(test *testing.T) {
 			],
 			"shares_with_everyone": true,
 			"sharing": {
-				"state": "withheld", "reason": "not_eligible", "explanation": "This connection isn't eligible to provide right now.",
+				"state": "limited", "reason": "not_eligible", "explanation": "This connection isn't eligible to provide right now.",
 				"offers_1h": 1, "country_code": "de", "seen_country_code": "fr",
 				"checks": {
 					"connected": true, "clear_location": true, "shares_with_everyone": true, "reliable": true, "speed_measured": false,
@@ -286,7 +301,7 @@ func TestDevicesJSON(test *testing.T) {
 				],
 				"last_settled_week": {"shared_bytes": 1073741824, "payout": "unpaid"}
 			},
-			"last_24h": {"shared_bytes": 0, "other_devices": 0, "contracts": 0, "offers": 5}
+			"last_24h": {"shared_bytes": 0, "other_devices": 0, "contracts": 0, "offers": 5, "connected_hours": 6}
 		},
 		{
 			"id": "`+phoneID+`", "device_id": "phone-device", "name": "My phone", "description": "Old name", "system": "16.1 Pixel 8",
@@ -313,6 +328,7 @@ func TestDevicesShowsWhatItCan(test *testing.T) {
   Sharing       switched on
   Offered       900 times in 24 hours
   Shared        2.50 GiB in 24 hours, with 17 other devices under 130 contracts
+  Connected     24.0 h in 24 hours
   Connected to  alpha (connect g1)
 `
 	if exitCode != 1 || !strings.Contains(stdout, withoutStatus) || stderr != statusesError {
@@ -330,20 +346,28 @@ func TestDevicesShowsWhatItCan(test *testing.T) {
 	fixture.server.Fail(apitest.PathSharingDays, unavailable, unavailable, unavailable)
 	stdout, stderr, exitCode = fixture.run("devices", "--json")
 	if exitCode != 1 || !json.Valid([]byte(stdout)) || strings.Contains(stdout, `"sharing"`) || strings.Contains(stdout, "24h") ||
-		stderr != statusesError+strings.TrimPrefix(daysError, "Error: ") {
+		strings.Count(stdout, `"sharing_unknown": true`) != 3 || stderr != statusesError+strings.TrimPrefix(daysError, "Error: ") {
 		test.Errorf("without both, ur --json exits with %d and prints:\n%s\nstderr: %s", exitCode, stdout, stderr)
 	}
 }
 
+const leftOutNote = "You share from more devices than URnetwork describes at once. " +
+	"Run `ur devices` with the name of one to see how its sharing is going.\n"
+
 // URnetwork describes 32 of the devices that share at once.
 func TestDevicesThatURnetworkLeavesOut(test *testing.T) {
-	const note = "You share from more devices than URnetwork describes at once. Add the name of a device to see how its sharing is going.\n"
 	fixture := newDevicesFixture(test)
 	fixture.server.SetAnswer(apitest.PathSharingStatuses, `{"truncated": true, "providers": [`+atticStatus+`]}`)
 	fixture.server.SetAnswer(apitest.PathSharingStatuses+"?client_id="+shedID, `{"providers": [`+shedStatus+`]}`)
 	stdout, stderr := fixture.mustRun("devices")
-	if !strings.HasPrefix(stdout, atticCard()) || strings.Count(stdout, "switched on") != 1 || stderr != note {
+	if !strings.HasPrefix(stdout, atticCard()) || strings.Count(stdout, "switched on") != 1 || stderr != leftOutNote {
 		test.Errorf("got:\n%s\nstderr: %s", stdout, stderr)
+	}
+	if got, note := fixture.unknownInJSON("devices"); got != "Shed\x1b[2J, My phone" || note != leftOutNote {
+		test.Errorf("in the JSON, %q are unknown, and stderr is %q", got, note)
+	}
+	if got, note := fixture.unknownInJSON("devices", "shed[2J"); got != "" || note != "" {
+		test.Errorf("in the JSON of a device that ur asked about, %q are unknown, and stderr is %q", got, note)
 	}
 
 	// The phone may share with the account's own devices, which only its status says.
@@ -376,6 +400,100 @@ func TestDevicesThatURnetworkLeavesOut(test *testing.T) {
 	stdout, stderr, exitCode = fixture.run("devices", atticID, shedID)
 	if exitCode != 1 || strings.Count(stdout, "switched on") != 1 || !strings.HasSuffix(stdout, shedCard()) || stderr != problem {
 		test.Errorf("ur exits with %d and prints:\n%s\nstderr: %s", exitCode, stdout, stderr)
+	}
+}
+
+// A device that is signed out isn't shown, so nobody could ask for it by name.
+func TestURnetworkLeavesOutASignedOutDevice(test *testing.T) {
+	fixture := newDevicesFixture(test)
+	fixture.server.SetAnswer(apitest.PathSharingDays, fmt.Sprintf(`{"created_time": %q, "providers": [
+		{"client_id": "0c1b2c3d-0000-4000-8000-000000000009", "uptime_last_24h": 3, "transfer_data_last_24h": 1}
+	]}`, devicesNow.Add(-time.Minute).Format(time.RFC3339)))
+	phoneStatus := fmt.Sprintf(`{"client_id": %q, "reason_code": "network_only"}`, phoneID)
+	fixture.server.SetAnswer(apitest.PathSharingStatuses, `{"truncated": true, "providers": [`+atticStatus+","+shedStatus+","+phoneStatus+`]}`)
+	for _, arguments := range []string{"devices", "devices --json"} {
+		if stdout, stderr := fixture.mustRun(strings.Fields(arguments)...); stderr != "" || strings.Contains(stdout, `"sharing_unknown"`) {
+			test.Errorf("`ur %s` knows about every device that it shows:\n%s\nstderr: %s", arguments, stdout, stderr)
+		}
+	}
+}
+
+// unknownInJSON returns the devices of which a command's JSON says that it isn't
+// known how their sharing goes, with what the command prints beside it.
+func (fixture *fixture) unknownInJSON(arguments ...string) (names, stderr string) {
+	fixture.test.Helper()
+	stdout, stderr := fixture.mustRun(append(arguments, "--json")...)
+	var output struct {
+		Devices []struct {
+			Name      string `json:"name"`
+			IsUnknown bool   `json:"sharing_unknown"`
+			Sharing   any    `json:"sharing"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		fixture.test.Fatal(err)
+	}
+	var unknown []string
+	for _, device := range output.Devices {
+		if device.IsUnknown {
+			unknown = append(unknown, device.Name)
+		}
+		if device.IsUnknown && device.Sharing != nil {
+			fixture.test.Errorf("%s has a status that isn't known", device.Name)
+		}
+	}
+	return strings.Join(unknown, ", "), stderr
+}
+
+// runAndCancel runs a command line that somebody cancels while URnetwork still
+// works on one of its answers.
+func (fixture *fixture) runAndCancel(slowPath string, arguments ...string) (stdout, stderr string, exitCode int) {
+	fixture.test.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fixture.server.Before(slowPath, func() {
+		time.Sleep(100 * time.Millisecond) // for the other answers to arrive
+		cancel()
+	})
+	defer fixture.server.Before(slowPath, nil)
+	fixture.stdout.Reset()
+	fixture.stderr.Reset()
+	exitCode = fixture.app.Run(ctx, arguments)
+	return fixture.stdout.String(), fixture.stderr.String(), exitCode
+}
+
+// A part of the devices or of their figures could look like all there is.
+func TestDevicesCancelled(test *testing.T) {
+	fixture := newDevicesFixture(test)
+	for _, arguments := range [][]string{{"devices"}, {"devices", "--json"}, {"devices", "attic"}} {
+		for _, slowPath := range []string{apitest.PathSharingDays, apitest.PathSharingStatuses} {
+			stdout, stderr, exitCode := fixture.runAndCancel(slowPath, arguments...)
+			if stdout != "" || stderr != "Cancelled.\n" || exitCode != 130 {
+				test.Errorf("%q, cancelled during %s, exits with %d and prints:\n%s\nstderr: %s", arguments, slowPath, exitCode, stdout, stderr)
+			}
+		}
+	}
+}
+
+func TestDevicesWithLongNames(test *testing.T) {
+	fixture := newDevicesFixture(test)
+	const start = "The computer under the stairs in the hal" // 40 characters
+	fixture.server.SetAnswer(apitest.PathDevices, fmt.Sprintf(`{"clients": [
+		{"client_id": %q, "device_name": "%sl"}, {"client_id": %q, "device_name": "%slway"}, {"client_id": %q, "device_name": "%s"}
+	]}`, atticID, start, shedID, start, phoneID, start))
+	stdout, _ := fixture.mustRun("devices", "--short")
+	const cut = "The computer under the stairs in the ha…"
+	for _, want := range []string{"\n" + cut + " (0a1b2c3d)  offline", "\n" + cut + " (0b1b2c3d)  offline", "\n" + start + " "} {
+		if !strings.Contains(stdout, want) {
+			test.Errorf("the table lacks %q:\n%s", want, stdout)
+		}
+	}
+	// The card and the JSON have all of it, and what the table shows is a name too.
+	if stdout, _ = fixture.mustRun("devices", cut+" (0b1b2c3d)"); !strings.HasPrefix(stdout, start+"lway\n") {
+		test.Errorf("the name in the table gives the card:\n%s", stdout)
+	}
+	if stdout, _ = fixture.mustRun("devices", "--json"); !strings.Contains(stdout, `"name": "`+start+`lway"`) {
+		test.Errorf("the JSON is:\n%s", stdout)
 	}
 }
 

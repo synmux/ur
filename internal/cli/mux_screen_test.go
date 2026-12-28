@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -54,6 +55,19 @@ func linesOf(screen *muxScreen) []string {
 		lines[index] = strings.TrimRight(line, " ")
 	}
 	return lines
+}
+
+func TestOnlySomeTerminalsCanDrawScreens(test *testing.T) {
+	for kind, want := range map[string]bool{
+		"xterm-256color": true,
+		"dumb":           false,
+		"":               runtime.GOOS == "windows", // where terminals don't say what they are
+	} {
+		test.Setenv("TERM", kind)
+		if got := canDrawScreens(); got != want {
+			test.Errorf("with TERM=%q, canDrawScreens = %t, want %t", kind, got, want)
+		}
+	}
 }
 
 func TestTimesHaveADateOnOtherDays(test *testing.T) {
@@ -142,6 +156,133 @@ func TestMuxScreenFitsEverySize(test *testing.T) {
 	for _, want := range []string{"\n  Germany         ready\n", "\n  … and 27 more\n", "\n  oldest.example:443 ", " Germany: first.example:443 refused"} {
 		if !strings.Contains(drawn, want) {
 			test.Errorf("a long section leaves no room for %q:\n%s", want, drawn)
+		}
+	}
+}
+
+func TestMuxScreenIsReadableWhenItIsNarrow(test *testing.T) {
+	screen := newTestScreen(time.Now())
+	screen.heading = "SOCKS proxy listening on port 6801 of this computer, because port 6800 is taken."
+	for index, name := range []string{"Berlin, State of Berlin, Germany", "Atlanta, Georgia, United States", "Reykjavík, Capital Region, Iceland"} {
+		screen.shown.places[index].Name = name
+	}
+	wanted := []string{
+		screen.heading,
+		"LOCATIONS Berlin, State", " ready ", " Atlanta, Georgia", " connecting ", " Reykjavík, Capita",
+		" out of use: Nobody shares a connection there at the moment, but ur keeps trying. CONNECTIONS ",
+		" 3 live, 12 in total, 5.00 MiB received, 2.00 KiB sent WEBSITE ",
+		" none of the locations works at the moment ",
+		" Germany: first.example:443 refused the connection (3 times) ",
+	}
+	expect := func(width int) {
+		test.Helper()
+		screen.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+		drawn := strings.Join(linesOf(screen), "\n")
+		words := strings.Join(strings.Fields(drawn), " ") // wherever the lines end
+		for _, want := range wanted {
+			if !strings.Contains(words, want) {
+				test.Errorf("%d columns: nobody can read %q:\n%s", width, want, drawn)
+			}
+		}
+	}
+	for _, width := range []int{40, 50, 60} {
+		expect(width)
+	}
+	// Without a long reason next to them, the names need no cut.
+	screen.shown.places = screen.shown.places[:2]
+	wanted = []string{" Berlin, State of Berlin, Germany ready Atlanta, Georgia, United States connecting CONNECTIONS "}
+	expect(50)
+}
+
+func TestMuxScreenLeavesOutWhatHasNoRoom(test *testing.T) {
+	const locations, connections, failures = "LOCATIONS", "CONNECTIONS", "ERRORS"
+	for _, testCase := range []struct {
+		width, lowest int // with less height, not even one place fits
+		hasFailures   bool
+	}{{45, 9, true}, {80, 7, true}, {45, 9, false}, {80, 7, false}} {
+		screen, width := newTestScreen(time.Now()), testCase.width
+		if !testCase.hasFailures {
+			screen.shown.traffic.Failures = nil
+		}
+		var latest []string
+		for height := testCase.lowest; height < 40; height++ {
+			screen.Update(tea.WindowSizeMsg{Width: width, Height: height})
+			lines := linesOf(screen)
+			var shown []string
+			for index, line := range lines {
+				heading, _, _ := strings.Cut(line, " ")
+				switch heading {
+				case connections:
+					index = slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "  WEBSITE") })
+					if index < 0 {
+						test.Fatalf("%dx%d: there are no columns:\n%s", width, height, strings.Join(lines, "\n"))
+					}
+				case locations, failures:
+				default:
+					continue
+				}
+				shown = append(shown, heading)
+				hasItem := strings.HasPrefix(lines[index+1], "  ") && !strings.HasPrefix(lines[index+1], "  … and")
+				if !hasItem && heading != locations && line != "ERRORS  none" {
+					test.Fatalf("%dx%d: %s has nothing below it:\n%s", width, height, heading, strings.Join(lines, "\n"))
+				}
+			}
+			if len(shown) == 0 || shown[0] != locations || len(shown) < len(latest) {
+				test.Fatalf("%dx%d: it shows %q, after %q with one line less", width, height, shown, latest)
+			}
+			latest = shown
+		}
+		if want := []string{locations, connections, failures}; !slices.Equal(latest, want) {
+			test.Errorf("a high display shows %q, want %q", latest, want)
+		}
+	}
+	screen := newTestScreen(time.Now())
+	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 8})
+	if drawn := strings.Join(linesOf(screen), "\n"); !strings.Contains(drawn, "\nLOCATIONS\n  Germany         ready\n  … and 2 more\n") {
+		test.Errorf("it doesn't say that there are more places:\n%s", drawn)
+	}
+	screen.shown.places = screen.shown.places[:1]
+	screen.Update(tea.WindowSizeMsg{Width: 80, Height: 11})
+	if drawn := strings.Join(linesOf(screen), "\n"); strings.Contains(drawn, connections) || !strings.Contains(drawn, "\nERRORS\n  ") {
+		test.Errorf("without room for the connections, there is some for the errors:\n%s", drawn)
+	}
+}
+
+func TestOneLongErrorLeavesRoomForItself(test *testing.T) {
+	now := time.Now()
+	screen := newTestScreen(now)
+	long := strings.TrimSpace(strings.Repeat("a long story ", 40))
+	screen.shown.traffic.Failures = append(screen.shown.traffic.Failures, mux.Failure{Message: long, Count: 1, Last: now})
+	screen.Update(tea.WindowSizeMsg{Width: 50, Height: 28})
+	drawn := strings.Join(linesOf(screen), "\n")
+	_, failures, _ := strings.Cut(drawn, "\nERRORS\n")
+	lines := strings.Split(failures, "\n")
+	end := slices.Index(lines, "  … and 2 more")
+	if end < 2 || !strings.HasPrefix(lines[0], "  "+formatTime(now, now)+"  a long story") || !strings.HasSuffix(lines[end-1], "…") {
+		test.Errorf("the beginning of the long error should be there, and how many others:\n%s", drawn)
+	}
+	if end+2 < len(lines) && lines[end+2] == "" { // the first empty line is above the keys
+		test.Errorf("some lines are unused:\n%s", drawn)
+	}
+}
+
+func TestFitItems(test *testing.T) {
+	for _, testCase := range []struct {
+		items     []string
+		available int
+		want      string
+	}{
+		{[]string{"one", "two"}, 2, "one\ntwo"},
+		{[]string{"one", "two", "three"}, 2, "one\n  … and 2 more"},
+		{[]string{"one\n1\n1\n1", "two"}, 3, "one\n1…\n  … and 1 more"},
+		{[]string{"one", "two\n2\n2", "three"}, 3, "one\ntwo…\n  … and 1 more"},
+		{[]string{"one", "two\n2\n2"}, 3, "one\ntwo\n2…"},
+		{[]string{"one", "two"}, 1, "  … and 2 more"},
+		{[]string{"one\n1"}, 1, "one…"},
+		{[]string{"one"}, 0, ""},
+	} {
+		if got := ansi.Strip(strings.Join(fitItems(testCase.items, testCase.available), "\n")); got != testCase.want {
+			test.Errorf("%q in %d lines = %q, want %q", testCase.items, testCase.available, got, testCase.want)
 		}
 	}
 }

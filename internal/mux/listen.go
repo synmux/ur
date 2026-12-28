@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"slices"
 	"strconv"
@@ -13,6 +14,9 @@ import (
 
 const (
 	highestPort = 65535
+	// firstFreePort is the lowest port that every user can listen on. Windows has no
+	// such limit.
+	firstFreePort = 1024
 	// longestPortCheck is how long another program has to accept a connection.
 	// On this computer that takes no time.
 	longestPortCheck = 200 * time.Millisecond
@@ -38,10 +42,19 @@ func Listen(ctx context.Context, wanted int) ([]net.Listener, int, error) {
 		case err == nil:
 			return listeners, port, nil
 		case !isTaken(err):
-			return nil, 0, fmt.Errorf("couldn't listen on port %d: %w", port, err)
+			return nil, 0, explainPort(port, err)
 		}
 	}
 	return nil, 0, fmt.Errorf("every port from %d up is taken", wanted)
+}
+
+// explainPort says why ur can't use a port that isn't taken.
+func explainPort(port int, problem error) error {
+	if errors.Is(problem, fs.ErrPermission) && port < firstFreePort {
+		return fmt.Errorf("couldn't listen on port %d, because this computer keeps the ports below %d for administrators. "+
+			"Choose a higher one, such as `--port 1080`", port, firstFreePort)
+	}
+	return fmt.Errorf("couldn't listen on port %d: %w", port, problem)
 }
 
 func isTaken(err error) bool {

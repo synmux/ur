@@ -42,6 +42,20 @@ func TestNewChecksTheAddress(test *testing.T) {
 	}
 }
 
+func TestNewChecksTheToken(test *testing.T) {
+	for _, token := range []string{
+		"urn_secret\npart", "urn_secret\r", "urn_secret part", "urn_secret\t", "urn_secret\x00", "urn_secret\x7f", "urn_secret\u200b", "\ufeffurn_secret", "urn_secret\xff",
+	} {
+		_, err := api.New(api.DefaultBaseURL, token)
+		if err == nil || !strings.Contains(err.Error(), "your sign-in") || strings.Contains(err.Error(), "secret") {
+			test.Errorf("New with the token %q = %v, want an error that doesn't show it", token, err)
+		}
+	}
+	if _, err := api.New(api.DefaultBaseURL, "urn_aZ09-._~+/="); err != nil {
+		test.Errorf("New with a good token = %v", err)
+	}
+}
+
 func TestAddressCanHaveAPath(test *testing.T) {
 	asked := make(chan string, 1)
 	gateway := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {

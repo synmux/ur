@@ -45,18 +45,23 @@ func (network *sdkNetwork) OpenPings(access api.DeviceAccess, place *api.Locatio
 		[]connect.Id{deviceID}, network.apiURL, access.Secret, network.platformURL,
 		deviceDescription, deviceSpec, network.version, &deviceID,
 	)
+	device := &sdkPingDevice{source: connect.SourceId(deviceID)}
+	// It drops every answer until somebody listens.
+	device.client = connect.NewRemoteUserNatMultiClient(network.running, generator, nil, protocol.ProvideMode_Public, pingSettings())
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	network.closers = append(network.closers, device.client)
+	return device, nil
+}
+
+// pingSettings are what a connection for pings starts with.
+func pingSettings() *connect.MultiClientSettings {
 	settings := connect.DefaultMultiClientSettings()
 	settings.EnableIcmp = true
 	// Otherwise, some of URnetwork's rules can send a packet out by this computer's own
 	// connection.
 	settings.NeverRouteLocally = true
-	device := &sdkPingDevice{source: connect.SourceId(deviceID)}
-	// It drops every answer until somebody listens.
-	device.client = connect.NewRemoteUserNatMultiClient(network.running, generator, nil, protocol.ProvideMode_Public, settings)
-	network.mutex.Lock()
-	defer network.mutex.Unlock()
-	network.closers = append(network.closers, device.client)
-	return device, nil
+	return settings
 }
 
 // providerSpecFor describes a place the way that the lower layer of the SDK wants it.

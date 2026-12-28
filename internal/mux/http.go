@@ -11,6 +11,7 @@ import (
 	"net/http/httputil"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/synmux/ur/internal/socks5"
@@ -23,11 +24,25 @@ const (
 	flushNow  = -1
 )
 
-var errSOCKSToHTTP = errors.New("a program used this HTTP proxy as a SOCKS proxy. Set it to HTTP, or start `ur mux` without --http")
+var (
+	errSOCKSToHTTP = errors.New("a program used this HTTP proxy as a SOCKS proxy. Set it to HTTP, or start `ur mux` without --http")
+	errGone        = errors.New("the program closed the connection before the answer came. Keep it open until then")
 
-// programKey is where the context of a forwarded request has the one that ends
-// when the program gives up.
-type programKey struct{}
+	// headersAboutProxies say which way a request came. ReverseProxy leaves them out,
+	// because a website of one's own would believe them.
+	headersAboutProxies = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
+)
+
+// forwarding is a request on its way to a website.
+type forwarding struct {
+	// program ends when the program gives up.
+	program context.Context
+	// place is where the request comes out. It is nil before it has a connection.
+	place atomic.Pointer[string]
+}
+
+// forwardingKey is where the context of a forwarded request has its forwarding.
+type forwardingKey struct{}
 
 // NewHTTP returns an HTTP proxy that needs no sign-in.
 func NewHTTP(rotation *Rotation, monitor *Monitor) *Server {
@@ -37,15 +52,23 @@ func NewHTTP(rotation *Rotation, monitor *Monitor) *Server {
 			// ReverseProxy tidies the query of a website of one's own. This is
 			// someone else's.
 			request.Out.URL.RawQuery = request.In.URL.RawQuery
+			for _, name := range headersAboutProxies {
+				if values, isThere := request.In.Header[name]; isThere {
+					request.Out.Header[name] = values
+				}
+			}
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+				forwarded := ctx.Value(forwardingKey{}).(*forwarding)
 				// A Transport goes on dialling when the request ends, in case
 				// another request can use the connection. None can here.
-				if program, isKnown := ctx.Value(programKey{}).(context.Context); isKnown {
-					ctx = program
+				website, err := server.dial(forwarded.program, address)
+				if err != nil {
+					return nil, err
 				}
-				return server.dial(ctx, address)
+				forwarded.place.Store(&website.route.name)
+				return website, nil
 			},
 			// The next request has a turn of its own.
 			DisableKeepAlives:  true,
@@ -89,7 +112,7 @@ func (server *Server) serveHTTP(ctx context.Context, listeners []net.Listener) e
 	defer serving.Wait()
 	ended := make(chan error, len(listeners))
 	for _, listener := range listeners {
-		serving.Go(func() { ended <- httpServer.Serve(&mistakeListener{Listener: listener, monitor: server.monitor}) })
+		serving.Go(func() { ended <- httpServer.Serve(&mistakeListener{Listener: listener, server: server, serving: ctx}) })
 	}
 	defer func() { _ = httpServer.Close() }()
 	defer cancel() // which ends the connections that httpServer has handed over
@@ -97,6 +120,9 @@ func (server *Server) serveHTTP(ctx context.Context, listeners []net.Listener) e
 	case <-ctx.Done():
 		return nil
 	case err := <-ended:
+		if ctx.Err() != nil {
+			return nil // because it was told to
+		}
 		return err
 	}
 }
@@ -104,16 +130,18 @@ func (server *Server) serveHTTP(ctx context.Context, listeners []net.Listener) e
 // mistakeListener notices programs that don't speak HTTP.
 type mistakeListener struct {
 	net.Listener
-	monitor *Monitor
+	server *Server
+	// serving ends together with the server.
+	serving context.Context
 }
 
 // Accept returns the next connection.
 func (listener *mistakeListener) Accept() (net.Conn, error) {
-	connection, err := listener.Listener.Accept()
+	connection, err := listener.server.accept(listener.serving, listener.Listener)
 	if err != nil {
 		return nil, err
 	}
-	return &checkedConnection{Conn: connection, monitor: listener.monitor}, nil
+	return &checkedConnection{Conn: connection, monitor: listener.server.monitor}, nil
 }
 
 // checkedConnection looks at the first byte that a program sends.
@@ -147,13 +175,29 @@ func (checked *checkedConnection) Read(buffer []byte) (int, error) {
 // NetConn returns the connection inside, as tls.Conn does.
 func (checked *checkedConnection) NetConn() net.Conn { return checked.Conn }
 
+// untypedResponse passes on a page that says nothing about its type as it is. Go's
+// server would guess one.
+type untypedResponse struct{ http.ResponseWriter }
+
+func (untyped untypedResponse) WriteHeader(statusCode int) {
+	header := untyped.Header()
+	if _, hasType := header["Content-Type"]; !hasType {
+		header["Content-Type"] = nil // which is how to say no to that
+	}
+	untyped.ResponseWriter.WriteHeader(statusCode)
+}
+
+// Unwrap returns the response inside, for http.ResponseController.
+func (untyped untypedResponse) Unwrap() http.ResponseWriter { return untyped.ResponseWriter }
+
 func (server *Server) answerHTTP(response http.ResponseWriter, request *http.Request) {
 	switch {
 	case request.Method == http.MethodConnect:
 		server.connectHTTP(response, request)
 	case request.URL.Scheme == "http" && request.URL.Host != "":
 		program := request.Context()
-		server.forwarder.ServeHTTP(response, request.WithContext(context.WithValue(program, programKey{}, program)))
+		forwarded := request.WithContext(context.WithValue(program, forwardingKey{}, &forwarding{program: program}))
+		server.forwarder.ServeHTTP(untypedResponse{response}, forwarded)
 	case request.URL.Host == "":
 		http.Error(response, "This is a proxy, not a website. Set it as the HTTP proxy of a program.", http.StatusBadRequest)
 	default:
@@ -182,19 +226,40 @@ func (server *Server) connectHTTP(response http.ResponseWriter, request *http.Re
 
 // answerFailure tells a program why there is no answer from a website.
 func (server *Server) answerFailure(response http.ResponseWriter, request *http.Request, err error) {
+	ctx := request.Context()
 	var reported *reportedError
-	if !errors.As(err, &reported) {
+	switch {
+	case ctx.Err() != nil:
+		// Go's server ends a request when the program has nothing more to send.
+		err = errGone
+	case !errors.As(err, &reported):
 		// Such as an answer that isn't HTTP.
-		err = server.report(request.Context(), "", errors.New(request.Host+" gave no proper answer"))
+		err = server.report(ctx, placeOf(ctx), errors.New(request.Host+" gave no proper answer"))
 	}
 	var local *websites.LocalHostError
 	var mail *websites.MailPortError
 	statusCode := http.StatusBadGateway
 	switch {
+	case errors.Is(err, errGone):
+		statusCode = http.StatusBadRequest
 	case errors.As(err, &local), errors.As(err, &mail):
 		statusCode = http.StatusForbidden
 	case errors.Is(err, ErrNoPlaces):
 		statusCode = http.StatusServiceUnavailable
 	}
-	http.Error(response, "ur: "+strings.TrimRight(err.Error(), ".")+".", statusCode)
+	explanation := strings.TrimRight(err.Error(), ".") + "."
+	if !strings.HasPrefix(explanation, "ur ") { // which says already who this is
+		explanation = "ur: " + explanation
+	}
+	http.Error(response, explanation, statusCode)
+}
+
+// placeOf returns where a forwarded request came out, or nothing if it didn't.
+func placeOf(ctx context.Context) string {
+	if forwarded, isForwarded := ctx.Value(forwardingKey{}).(*forwarding); isForwarded {
+		if place := forwarded.place.Load(); place != nil {
+			return *place
+		}
+	}
+	return ""
 }

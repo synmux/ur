@@ -28,8 +28,9 @@ type Device struct {
 	// label the principal.
 	Label string   `json:"principal"`
 	Roles []string `json:"roles"`
-	// ProvideMode is provideModePublic, or 0 when the device doesn't share with
-	// everyone.
+	// ProvideMode is whom the device shares its connection with, as one of
+	// URnetwork's modes from -1 to 4. provideModePublic is everyone, and 1 is only
+	// the account's own devices. It is 0 for nobody, and when URnetwork doesn't say.
 	ProvideMode int `json:"provide_mode"`
 	// Exit is where the device comes out when it has an exit that nobody else uses.
 	Exit *ProxyExit `json:"exit"`
@@ -69,10 +70,13 @@ func (device Device) OnlineSince() time.Time {
 // Devices returns the account's devices.
 func (client *Client) Devices(ctx context.Context) ([]Device, error) {
 	var answer struct {
-		Devices []Device `json:"clients"`
+		Devices list[Device] `json:"clients"`
 	}
 	err := client.do(ctx, call{method: http.MethodGet, path: "/network/clients", repeatable: true}, &answer)
-	return answer.Devices, err
+	if err != nil {
+		return nil, err
+	}
+	return answer.Devices.all("which devices you have")
 }
 
 // NewDevice describes a device to add to the account.

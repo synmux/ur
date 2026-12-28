@@ -222,13 +222,18 @@ func (exit *Exit) Lookup(ctx context.Context, host string) (netip.Addr, error) {
 	// A connection for UDP begins with a lookup, and nothing else until there is
 	// something to send.
 	connection, err := exit.DialContext(ctx, "udp4", net.JoinHostPort(host, lookupPort))
-	if err != nil {
+	switch {
+	case isMissing(err): // URnetwork says the same about a website that is only on IPv6
+		return netip.Addr{}, websites.NewError(websites.Unreachable, fmt.Sprintf(
+			"there's nothing called %q on the Internet, or it has no IPv4 address, which pings need. Check the address", websites.ShortHost(host),
+		), err)
+	case err != nil:
 		return netip.Addr{}, err
 	}
 	defer func() { _ = connection.Close() }()
 	found, isUDP := connection.RemoteAddr().(*net.UDPAddr)
 	if !isUDP {
-		return netip.Addr{}, fmt.Errorf("URnetwork didn't say which address %s has", host)
+		return netip.Addr{}, fmt.Errorf("URnetwork didn't say which address %s has", websites.ShortHost(host))
 	}
 	return found.AddrPort().Addr().Unmap(), nil
 }

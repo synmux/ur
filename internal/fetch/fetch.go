@@ -9,8 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
+	"slices"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/synmux/ur/internal/websites"
 )
@@ -65,10 +69,14 @@ func New(through websites.Dialer, options ...Option) *Client {
 	for _, option := range options {
 		option(&configured)
 	}
+	// Some websites send a cookie and ask again until it comes back. The list keeps one for
+	// all of "co.uk" out. Nothing is kept for longer than the client, and this never fails.
+	cookies, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
 	return &Client{
 		longestSilence: configured.longestSilence,
 		httpClient: &http.Client{
 			CheckRedirect: checkRedirect,
+			Jar:           cookies,
 			Transport: &redirectSkipper{&http.Transport{
 				// Every connection goes through the dialer, so nothing can reach
 				// a website from the user's own address.
@@ -135,16 +143,31 @@ func checkRedirect(next *http.Request, earlier []*http.Request) error {
 	if err := checkAddress(next.URL); err != nil {
 		return &describedError{message: "the website redirected to an address that ur can't fetch: " + err.Error(), cause: err}
 	}
+	next.URL = withASCIIHost(next.URL)
+	// A redirect to a part of the website, such as "/page", keeps the name and the password.
+	// One to its whole address would lose them.
+	if next.URL.User == nil {
+		for _, before := range slices.Backward(earlier) {
+			if isSameWebsite(before.URL, next.URL) {
+				next.URL.User = before.URL.User
+				break
+			}
+		}
+	}
 	return nil
 }
 
 // Page is a website's answer.
 type Page struct {
 	// Host is the website that answered, and Address the whole address, without a
-	// password. Redirects can change both.
-	Host       string
-	Address    string
-	StatusCode int
+	// password. Redirects can change both. A name in another script is as it was typed, or
+	// in ASCII ("xn--...") when a website sent it.
+	Host    string
+	Address string
+	// LostEncryption means that a redirect led from an https:// address to an http:// one,
+	// even if a later one led back. From there, others could read along.
+	LostEncryption bool
+	StatusCode     int
 	// Body is the content. Close it when done. Its errors are written for
 	// people, and a page that ends early is one.
 	Body io.ReadCloser
@@ -160,7 +183,7 @@ func (client *Client) Get(ctx context.Context, address *url.URL) (*Page, error) 
 		return nil, err
 	}
 	fetching, cancel := context.WithCancelCause(ctx)
-	request, err := http.NewRequestWithContext(fetching, http.MethodGet, address.String(), nil)
+	request, err := http.NewRequestWithContext(fetching, http.MethodGet, withASCIIHost(address).String(), nil)
 	if err != nil {
 		cancel(nil)
 		return nil, errors.New("that isn't a web address")
@@ -170,10 +193,10 @@ func (client *Client) Get(ctx context.Context, address *url.URL) (*Page, error) 
 	response, err := client.httpClient.Do(request)
 	if err != nil {
 		cancel(nil)
-		return nil, describeFailure(ctx, address.Hostname(), err)
+		return nil, describeFailure(ctx, address, err)
 	}
-	host := response.Request.URL.Hostname()
-	return &Page{Host: host, Address: response.Request.URL.Redacted(), StatusCode: response.StatusCode, Body: &pageBody{
+	host, reached := describeAddress(response.Request.URL, address)
+	return &Page{Host: host, Address: reached, LostEncryption: hasLostEncryption(response.Request), StatusCode: response.StatusCode, Body: &pageBody{
 		contents:       response.Body,
 		callerContext:  ctx,
 		fetching:       fetching,
@@ -183,20 +206,30 @@ func (client *Client) Get(ctx context.Context, address *url.URL) (*Page, error) 
 	}}, nil
 }
 
+// hasLostEncryption goes back from the last request to the first one.
+func hasLostEncryption(last *http.Request) bool {
+	for next := last; next.Response != nil; next = next.Response.Request {
+		if next.URL.Scheme == "http" && next.Response.Request.URL.Scheme == "https" {
+			return true
+		}
+	}
+	return false
+}
+
 // Close ends the connections that are only kept for another page. A page that somebody
 // still reads isn't cut short.
 func (client *Client) Close() { client.httpClient.CloseIdleConnections() }
 
 // describeFailure says why no answer came from a website.
-func describeFailure(callerContext context.Context, host string, err error) error {
+func describeFailure(callerContext context.Context, typed *url.URL, err error) error {
 	if callerContext.Err() != nil {
 		return callerContext.Err()
 	}
-	timedOut := false
+	host, timedOut := typed.Hostname(), false
 	var urlError *url.Error // net/http puts one around every error, with the last address
 	if errors.As(err, &urlError) {
 		if lastAddress, parseError := url.Parse(urlError.URL); parseError == nil && lastAddress.Hostname() != "" {
-			host = lastAddress.Hostname()
+			host, _ = describeAddress(lastAddress, typed)
 		}
 		timedOut = urlError.Timeout()
 		err = urlError.Err

@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/synmux/ur/internal/api"
+	"github.com/synmux/ur/internal/fleet"
 )
 
 type devicesOutput struct {
@@ -11,8 +13,8 @@ type devicesOutput struct {
 	DayAsOf time.Time             `json:"last_24h_as_of,omitzero"`
 }
 
-// accountDeviceOutput is a device as JSON, with everything that URnetwork says
-// about it. What it doesn't say is left out.
+// accountDeviceOutput is a device as JSON, with everything that ur reads about it.
+// What URnetwork doesn't say is left out.
 type accountDeviceOutput struct {
 	ID                 string             `json:"id"`
 	DeviceID           string             `json:"device_id,omitempty"`
@@ -28,8 +30,16 @@ type accountDeviceOutput struct {
 	Connections        []connectionOutput `json:"connections"`
 	Exit               *exitOutput        `json:"exit,omitempty"`
 	SharesWithEveryone bool               `json:"shares_with_everyone"`
-	Sharing            *sharingOutput     `json:"sharing,omitempty"`
-	LastDay            *sharingDayOutput  `json:"last_24h,omitempty"`
+	howItSharesOutput
+}
+
+// howItSharesOutput is what `ur devices` and `ur earnings` both say about a device.
+type howItSharesOutput struct {
+	Sharing *sharingOutput `json:"sharing,omitempty"`
+	// SharingIsUnknown tells a device whose status couldn't be had from one that
+	// doesn't share.
+	SharingIsUnknown bool              `json:"sharing_unknown,omitempty"`
+	LastDay          *sharingDayOutput `json:"last_24h,omitempty"`
 }
 
 type connectionOutput struct {
@@ -46,17 +56,19 @@ type exitOutput struct {
 }
 
 type sharingOutput struct {
-	State           api.SharingState `json:"state"`
-	Reason          string           `json:"reason"`
-	Explanation     string           `json:"explanation,omitempty"`
-	Decided         time.Time        `json:"decided,omitzero"`
-	Country         string           `json:"country,omitempty"`
-	CountryCode     string           `json:"country_code,omitempty"`
-	SeenCountryCode string           `json:"seen_country_code,omitempty"`
-	Offers          int64            `json:"offers_1h"`
-	Checks          checksOutput     `json:"checks"`
-	Scores          []scoreOutput    `json:"scores"`
-	Settled         *settledOutput   `json:"last_settled_week,omitempty"`
+	// State is one of ur's own words in sharingStates, or URnetwork's for a state
+	// that isn't among them. Reason is always URnetwork's.
+	State           string         `json:"state"`
+	Reason          string         `json:"reason"`
+	Explanation     string         `json:"explanation,omitempty"`
+	Decided         time.Time      `json:"decided,omitzero"`
+	Country         string         `json:"country,omitempty"`
+	CountryCode     string         `json:"country_code,omitempty"`
+	SeenCountryCode string         `json:"seen_country_code,omitempty"`
+	Offers          int64          `json:"offers_1h"`
+	Checks          checksOutput   `json:"checks"`
+	Scores          []scoreOutput  `json:"scores"`
+	Settled         *settledOutput `json:"last_settled_week,omitempty"`
 }
 
 type checksOutput struct {
@@ -88,10 +100,11 @@ type settledOutput struct {
 }
 
 type sharingDayOutput struct {
-	SharedBytes int64 `json:"shared_bytes"`
-	Users       int64 `json:"other_devices"`
-	Contracts   int64 `json:"contracts"`
-	Offers      int64 `json:"offers"`
+	SharedBytes    int64   `json:"shared_bytes"`
+	Users          int64   `json:"other_devices"`
+	Contracts      int64   `json:"contracts"`
+	Offers         int64   `json:"offers"`
+	ConnectedHours float64 `json:"connected_hours"`
 }
 
 // describeDevices puts everything together for other programs.
@@ -104,7 +117,7 @@ func describeDevices(devices []namedDevice, madeAt time.Time) devicesOutput {
 			System: details.System, Label: details.Label, Roles: details.Roles,
 			Added: inUTC(details.AddedTime), Online: device.IsOnline(), OnlineSince: inUTC(details.OnlineSince()),
 			LastConnected: inUTC(details.SeenTime), Connections: []connectionOutput{},
-			SharesWithEveryone: details.SharesWithEveryone(),
+			SharesWithEveryone: details.SharesWithEveryone(), howItSharesOutput: describeHowItShares(device.Device),
 		}
 		for _, connection := range details.Connections {
 			described.Connections = append(described.Connections, connectionOutput{
@@ -114,23 +127,30 @@ func describeDevices(devices []namedDevice, madeAt time.Time) devicesOutput {
 		if exit := details.Exit; exit != nil {
 			described.Exit = &exitOutput{CountryCode: exit.CountryCode, Region: exit.Region, City: exit.City}
 		}
-		if device.Status != nil {
-			described.Sharing = describeStatus(*device.Status)
-		}
-		if day := device.Day; day != nil {
-			described.LastDay = &sharingDayOutput{
-				SharedBytes: day.SharedBytes, Users: day.Users, Contracts: day.Contracts, Offers: day.Offers,
-			}
-		}
 		output.Devices = append(output.Devices, described)
 	}
 	return output
 }
 
+func describeHowItShares(device fleet.Device) howItSharesOutput {
+	described := howItSharesOutput{SharingIsUnknown: device.StatusIsUnknown}
+	if device.Status != nil {
+		described.Sharing = describeStatus(*device.Status)
+	}
+	if day := device.Day; day != nil {
+		described.LastDay = &sharingDayOutput{
+			SharedBytes: day.SharedBytes, Users: day.Users, Contracts: day.Contracts, Offers: day.Offers,
+			ConnectedHours: day.ConnectedTime.Hours(),
+		}
+	}
+	return described
+}
+
 func describeStatus(status api.SharingStatus) *sharingOutput {
 	checks := status.Checks
 	described := &sharingOutput{
-		State: status.State, Reason: status.Reason, Explanation: status.Explanation, Decided: inUTC(status.DecidedTime),
+		State:  cmp.Or(sharingStates[status.State].inJSON, string(status.State)),
+		Reason: status.Reason, Explanation: status.Explanation, Decided: inUTC(status.DecidedTime),
 		Offers: status.Offers, Scores: []scoreOutput{},
 		Checks: checksOutput{
 			Connected: checks.Connected, ClearLocation: checks.HasClearLocation, SharesWithEveryone: checks.SharesWithEveryone,

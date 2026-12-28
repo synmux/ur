@@ -294,6 +294,10 @@ func TestDialShowsStrangeErrorsInOneShortLine(test *testing.T) {
 	if message := err.Error(); !strings.HasPrefix(message, "URnetwork couldn't connect to site.example: evil[2J error. xxx") || len(message) > 300 {
 		test.Errorf("error = %q", message)
 	}
+	_, err = exit.New(device, time.Now).DialContext(test.Context(), "tcp", strings.Repeat("abcdefg.", 31)+"example:443")
+	if message := err.Error(); len(message) > 350 {
+		test.Errorf("the error for a long name = %q", message)
+	}
 }
 
 func TestDialRefusesWhatGetsAnAccountIntoTrouble(test *testing.T) {

@@ -14,6 +14,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/lucasb-eyer/go-colorful v1.4.1
 	github.com/spf13/cobra v1.10.2
+	github.com/spf13/pflag v1.1.0
 	github.com/urnetwork/connect/v2026 v2026.12.26-1135523790
 	github.com/urnetwork/sdk/v2026 v2026.12.26-1135523790
 	golang.org/x/net v0.65.0
@@ -115,7 +116,6 @@ require (
 	github.com/refraction-networking/utls v1.8.2 // indirect
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/spaolacci/murmur3 v1.1.0 // indirect
-	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/theodorsm/covert-dtls v1.5.1 // indirect
 	github.com/urnetwork/glog/v2026 v2026.12.26-1135523790 // indirect
 	github.com/urnetwork/goidenticons/v2026 v2026.12.26-1135523790 // indirect

@@ -82,6 +82,13 @@ func TestWeeks(test *testing.T) {
 				{earnings.Waiting, friday.Add(week), 120, missing, counted},
 			}, wantSettled...),
 		},
+		"a block that belongs two weeks ahead": {
+			api.Epochs{Settled: settled, Open: open(12), Block: block(14)},
+			append([]seen{
+				{earnings.Counting, friday.Add(3 * week), 130, missing, counted},
+				{earnings.Waiting, friday.Add(week), 120, missing, counted},
+			}, wantSettled...),
+		},
 		"from Friday to Sunday, the open week still grows": {
 			api.Epochs{Settled: settled, Open: open(12), Block: block(12)},
 			append([]seen{{earnings.Counting, friday.Add(week), 120, missing, counted}}, wantSettled...),
@@ -132,7 +139,7 @@ func TestReadWalletsCountsEachWalletOnce(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	want := earnings.Wallets{WalletBalance: api.WalletBalance{Claimed: 11, Claimable: 23, Confirming: 5}, PaidThrough: 9}
+	want := earnings.Wallets{WalletBalance: api.WalletBalance{Claimed: 11, Claimable: 23, Confirming: 5}, AnyConnected: true, PaidThrough: 9}
 	if wallets != want {
 		test.Errorf("got %+v, want %+v", wallets, want)
 	}
@@ -140,13 +147,17 @@ func TestReadWalletsCountsEachWalletOnce(test *testing.T) {
 
 func TestReadWalletsThatAreNotPaid(test *testing.T) {
 	server, client := newClient(test)
-	server.SetAnswer(apitest.PathWallets, `{}`)
+	server.SetAnswer(apitest.PathWallets, `{"wallets":[]}`)
 	if wallets, err := earnings.ReadWallets(context.Background(), client); err != nil || wallets != (earnings.Wallets{}) {
 		test.Errorf("no wallets give %+v and %v", wallets, err)
 	}
+	server.SetAnswer(apitest.PathWallets, `{"wallets":[{"coldkey_ss58":""}]}`)
+	if wallets, err := earnings.ReadWallets(context.Background(), client); err != nil || wallets != (earnings.Wallets{}) {
+		test.Errorf("a wallet without an address gives %+v and %v", wallets, err)
+	}
 	server.SetAnswer(apitest.PathWallets, `{"wallets":[{"coldkey_ss58":"5One"}]}`)
 	server.SetAnswer(apitest.PathLedger, `{"accounts":[],"unavailable_pools":[]}`)
-	if wallets, err := earnings.ReadWallets(context.Background(), client); err != nil || wallets != (earnings.Wallets{}) {
+	if wallets, err := earnings.ReadWallets(context.Background(), client); err != nil || wallets != (earnings.Wallets{AnyConnected: true}) {
 		test.Errorf("a wallet that isn't for earnings gives %+v and %v", wallets, err)
 	}
 }
@@ -196,7 +207,8 @@ func TestReadDevices(test *testing.T) {
 	]}`)
 	server.SetAnswer(apitest.PathDevices, `{"clients": [
 		{"client_id": "busy", "device_name": "Attic", "description": "ignored"},
-		{"client_id": "idle", "device_name": "", "description": "Shed"}, {"client_id": "phone", "device_name": "Not sharing"}
+		{"client_id": "idle", "device_name": "", "description": "Shed"}, {"client_id": "phone", "device_name": "Not sharing"},
+		{"client_id": "just begun", "device_name": "Barn", "provide_mode": 3}
 	]}`)
 	server.SetAnswer(apitest.PathSharingStatuses, `{"providers": [
 		{"client_id": "new", "reason_code": "warming_up"},
@@ -210,7 +222,7 @@ func TestReadDevices(test *testing.T) {
 	for _, device := range devices.List {
 		names = append(names, device.Name)
 	}
-	if want := []string{"Attic", "Shed", "also idle", "new"}; !slices.Equal(names, want) {
+	if want := []string{"Attic", "Shed", "also idle", "Barn", "new"}; !slices.Equal(names, want) {
 		test.Fatalf("the devices are %q, want %q", names, want)
 	}
 	if status := devices.List[0].Status; status == nil || status.State != api.SharingSlow || status.Offers != 2 {
@@ -219,7 +231,7 @@ func TestReadDevices(test *testing.T) {
 	if devices.List[1].Status != nil {
 		test.Error("a device that URnetwork left out has a status")
 	}
-	if added := devices.List[3]; added.Day != nil || added.Status == nil || added.Status.State != api.SharingWarmingUp {
+	if added := devices.List[4]; added.Day != nil || added.Status == nil || added.Status.State != api.SharingWarmingUp {
 		test.Errorf("the device that has no figures yet is %+v", added)
 	}
 	if devices.UnpaidBytes != 8 || !devices.MadeAt.Equal(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)) {
@@ -227,8 +239,25 @@ func TestReadDevices(test *testing.T) {
 	}
 }
 
+func TestReadDevicesKeepsWhatItHas(test *testing.T) {
+	server, client := newClient(test)
+	server.SetAnswer(apitest.PathDevices, `{"clients": [{"client_id": "attic"}, {"client_id": "shed"}]}`)
+	server.SetAnswer(apitest.PathSharingDays, `{"providers": [{"client_id": "shed", "transfer_data_last_24h": 1}]}`)
+	server.SetAnswer(apitest.PathSharingStatuses, `{"providers": [{"client_id": "attic", "reason_code": "slow"}]}`)
+	server.Fail(apitest.PathSharingDays, apitest.Fault{Status: http.StatusTeapot, Body: "No."})
+	devices, err := earnings.ReadDevices(context.Background(), client)
+	if err != nil || devices.DaysErr == nil || devices.StatusesErr != nil || len(devices.List) != 1 || devices.List[0].Name != "attic" {
+		test.Errorf("without figures, got %+v and the error %v", devices, err)
+	}
+	server.Fail(apitest.PathSharingStatuses, apitest.Fault{Status: http.StatusTeapot, Body: "No."})
+	devices, err = earnings.ReadDevices(context.Background(), client)
+	if err != nil || devices.DaysErr != nil || devices.StatusesErr == nil || len(devices.List) != 1 || devices.List[0].Name != "shed" {
+		test.Errorf("without statuses, got %+v and the error %v", devices, err)
+	}
+}
+
 // The other requests are given up when one fails, and must not hide why.
-func TestReadDevicesReportsTheFirstFailure(test *testing.T) {
+func TestReadDevicesReportsWhyThereAreNone(test *testing.T) {
 	server, client := newClient(test)
 	server.SetAnswer(apitest.PathSharingDays, `{}`)
 	server.SetAnswer(apitest.PathDevices, `{}`)
