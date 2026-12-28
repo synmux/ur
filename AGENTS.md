@@ -41,6 +41,8 @@ WireGuard and OpenVPN are out of scope. `TODO.md` has what is left to do.
 | `internal/mum`                  | Never you mind. It is hidden on purpose, so keep it out of the help, the completions and the README                                                                                              |
 | `_context`                      | Other people's code, as reference. Don't import from it or lint it                                                                                                                               |
 
+`ATLAS.md` says which file to open for which job, and where the main types and functions are. It has line numbers, so bring it up to date after you move, add or remove something that it lists. `/turbocharge:atlas` does that too.
+
 ## Checks
 
 ```bash
