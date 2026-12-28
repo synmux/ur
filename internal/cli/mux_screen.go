@@ -252,7 +252,9 @@ func (screen *muxScreen) describeNews() string {
 			description = "There was nobody else, so websites can see the same addresses again."
 		}
 	case !news.renewedAt.IsZero():
-		description = "The addresses are new since " + formatTime(news.renewedAt, screen.shown.now) + "."
+		// They can have an address in common with the ones before, which nobody can tell.
+		description = "Connections go through other people since " + formatTime(news.renewedAt, screen.shown.now) +
+			", so websites should see new addresses."
 	default:
 		return ""
 	}

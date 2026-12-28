@@ -150,9 +150,9 @@ func TestMuxScreenNews(test *testing.T) {
 	now := time.Date(2026, time.December, 27, 12, 34, 56, 0, time.Local)
 	const lookAgain = "so websites can see the same addresses again."
 	for want, change := range map[string]func(*muxSnapshot){
-		"n new addresses • q quit":              func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
-		"The addresses are new since 12:34:56.": func(shown *muxSnapshot) { shown.news.renewedAt = now },
-		"Looking for other addresses. ":         func(shown *muxSnapshot) { shown.news.isRenewing = true },
+		"n new addresses • q quit": func(shown *muxSnapshot) { shown.traffic = mux.Status{} },
+		"Connections go through other people since 12:34:56, so websites should see new\naddresses.": func(shown *muxSnapshot) { shown.news.renewedAt = now },
+		"Looking for other addresses. ": func(shown *muxSnapshot) { shown.news.isRenewing = true },
 		"There was nobody else in Germany, " + lookAgain + "\nThe other locations have new ones.": func(shown *muxSnapshot) {
 			shown.news = muxNews{renewedAt: now, sameAddresses: []string{"Germany"}}
 		},

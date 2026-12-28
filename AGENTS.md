@@ -111,7 +111,7 @@ The specification is at <https://ur.io/openapi.yml>. These points are easy to ge
 - The SDK logs to stderr, partly through flags of `glog`. `silenceLogs` stops all of it, because it would end up in the middle of the display.
 - A place is ready after 5 to 8 seconds, and has new addresses 3 to 10 seconds after `n`. A page takes one or two seconds.
 - An open connection still worked after 100 seconds of silence. In the source, the program of the person who shares ends one after 5 minutes (`TcpBufferSettings.IdleTimeout`).
-- `RemoveConnectedProvider` drops a person and never uses them again, until `Reconnect` forgets that. Without the second one, a place with few people would run out of them. It works for people who have left already, too. They can come back, so `Exit` remembers everybody since the last renewal.
+- `RemoveConnectedProvider` drops a person and never uses them again, until `Reconnect` forgets that. Without the second one, a place with few people would run out of them. It works for people who have left already, too. They can come back, so `Exit` remembers everybody since the last renewal. An address can come back all the same: that happened in 1 of 12 renewals, in Iceland. Several people behind one address would explain it, and the SDK doesn't tell addresses.
 - Nothing says that a device was removed from the account. Its connections only time out. So `ur mux` asks for the account's devices when there are failures, at most every 30 seconds.
 - A closed port looks like a website that doesn't answer: both are a timeout after 30 seconds.
 - The list of places and the websites can disagree about where an address is. Cloudflare took most of Iceland's for German ones.

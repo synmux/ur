@@ -125,7 +125,7 @@ It doesn't use hosted proxies. It connects to URnetwork itself, as URnetwork's o
 
 - Without `--locations`, everything comes out of the best available place. That is usually your own country, and `ur` shows which one it is. If a name has a comma in it, put double quotes around the name and single quotes around the whole list, as in `--locations 'berlin,"atlanta, georgia"'`.
 - More than one location needs a UR Pro plan. `ur` connects once for each location, and the Free plan is for 2 devices at a time.
-- Press `n` for new addresses in the same places. That interrupts every connection until there are other people to come out of, which takes a few seconds. If a place has nobody else, `ur` says so.
+- Press `n` for new addresses in the same places. That interrupts every connection until there are other people to come out of, which takes a few seconds. If a place has nobody else, `ur` says so. An old address can still come back now and then, because several people can share one.
 - It is a SOCKS proxy at `socks5h://127.0.0.1:6800`, which also carries UDP for the apps and games that need it. With `--http`, it is an HTTP proxy at `http://127.0.0.1:6880`. If the port is taken, it uses the next free one, and says so.
 - While it runs, it is one of the [devices](#devices) on your account, called `ur mux`. It takes itself off the list when it stops. If it can't, such as in a power cut, the next `ur mux` on that computer does it.
 - You can run several at once. The second one is called `ur mux 2`.

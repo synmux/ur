@@ -674,7 +674,7 @@ func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
 	running.failOnce()
 	running.eventually("a request for the devices", func() bool { return requests.Load() == 1 })
 	running.press("n")
-	running.waitForScreen("The addresses are new since ")
+	running.waitForScreen("Connections go through other people since ")
 	release()
 	time.Sleep(600 * time.Millisecond)
 	running.mustGet("https://site.example") // because the list says nothing about now
@@ -715,7 +715,7 @@ func TestMuxScreenGetsNewAddresses(test *testing.T) {
 	if _, err := io.ReadAll(connection); err != nil && !strings.Contains(err.Error(), "reset") {
 		test.Errorf("the old connection ended with %v", err)
 	}
-	running.waitForScreen("The addresses are new since ")
+	running.waitForScreen("Connections go through other people since ")
 	for _, device := range devices {
 		for _, person := range device.People() {
 			if slices.Contains(before, person) {
@@ -753,7 +753,7 @@ func TestMuxScreenConnectsAgain(test *testing.T) {
 	running.waitForScreen("out of use: Somebody removed `ur mux` from your devices.")
 
 	running.press("N")
-	running.waitForScreen("The addresses are new since ")
+	running.waitForScreen("Connections go through other people since ")
 	running.mustGet("https://site.example")
 	fixture.expectDevices("ur mux")
 	if opened := len(fixture.network(2).Devices()); opened != 2 {
