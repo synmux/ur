@@ -2,7 +2,6 @@ package mux
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http/httputil"
 	"sync"
@@ -44,8 +43,8 @@ func (reported *reportedError) Error() string { return reported.cause.Error() }
 
 func (reported *reportedError) Unwrap() error { return reported.cause }
 
-// open makes a connection through the proxy whose turn it is. It starts again
-// with another one when that is replaced or gone.
+// open makes a connection through the place whose turn it is. It starts again when
+// that place goes out of use in the meantime.
 func (server *Server) open(
 	ctx context.Context, target string, connect func(context.Context, tunnel.Dialer) (net.Conn, error),
 ) (*trackedConnection, error) {
@@ -58,25 +57,19 @@ func (server *Server) open(
 		}
 		live.update(func(description *ConnectionStatus) { description.Place = chosen.name })
 		connecting, cancel := context.WithCancel(ctx)
-		release := context.AfterFunc(chosen.lifetime, cancel)
+		release := context.AfterFunc(chosen.ready, cancel)
 		connected, err := connect(connecting, chosen.dialer)
 		release()
 		cancel()
 		if err == nil {
 			live.update(func(description *ConnectionStatus) { description.Open = true })
 			return &trackedConnection{
-				Conn: connected, target: target, live: live, exit: chosen,
+				Conn: connected, target: target, live: live, route: chosen.route,
 				release: context.AfterFunc(chosen.lifetime, func() { _ = connected.Close() }),
 			}, nil
 		}
-		var failed *tunnel.Error
-		switch {
-		case ctx.Err() == nil && chosen.lifetime.Err() != nil && server.rotation.running.Err() == nil:
-			continue // with the proxy that replaces it
-		case ctx.Err() == nil && errors.As(err, &failed) && failed.Failure == tunnel.ProxyGone:
-			server.monitor.fail(chosen.name, err)
-			server.rotation.drop(chosen, err)
-			continue // with another place
+		if ctx.Err() == nil && chosen.ready.Err() != nil && server.rotation.running.Err() == nil {
+			continue
 		}
 		live.finish()
 		return nil, server.report(ctx, chosen.name, err)

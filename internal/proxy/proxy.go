@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +22,7 @@ const (
 	// proxy: "ur: Germany", "ur residential: Germany" or "ur fetch: Germany". The
 	// start tells that note apart from what other apps write there.
 	noteStart       = "ur"
+	noteFetch       = " fetch"
 	noteResidential = " residential"
 	noteSeparator   = ": "
 	// socksPassword is what ur.io puts in SOCKS URLs. URnetwork reads only the
@@ -32,33 +32,14 @@ const (
 	// longestSlug, in characters, leaves room for what ur puts around the name of a
 	// place.
 	longestSlug = 100
-	// The end of the names of proxies that ur keeps for itself, such as
+	// The start and end of the names of the proxies that `ur fetch` keeps, such as
 	// "ur-fetch-germany-residential". Those are only for people to read.
+	fetchNamePrefix       = "ur-fetch-"
 	residentialNameSuffix = "-residential"
 )
 
-// recordedNote matches every note of NoteFor and NewKept.
-var recordedNote = regexp.MustCompile(`(?s)^ur(?: fetch| mux(?: [0-9]+)?)?( residential)?: (.*)$`)
-
-// Purpose is what ur keeps a proxy for. The user's own proxies have none.
-type Purpose struct{ words string }
-
-// ForFetch is for the proxies of `ur fetch`.
-var ForFetch = Purpose{words: "fetch"}
-
-// ForMux is for the proxies of `ur mux`. Several of those that run at once have a
-// number each, starting from 1.
-func ForMux(number int) Purpose {
-	if number == 1 {
-		return Purpose{words: "mux"}
-	}
-	return Purpose{words: "mux " + strconv.Itoa(number)}
-}
-
-// Fits reports whether ur keeps a proxy for the purpose, wherever it comes out.
-func (purpose Purpose) Fits(record api.ProxyRecord) bool {
-	return strings.HasPrefix(record.Note, notePrefix(purpose, false)) || strings.HasPrefix(record.Note, notePrefix(purpose, true))
-}
+// recordedNote matches every note of NoteFor and NewForFetch.
+var recordedNote = regexp.MustCompile(`(?s)^ur(?: fetch)?( residential)?: (.*)$`)
 
 // Proxy is a hosted proxy.
 type Proxy struct {
@@ -161,32 +142,28 @@ func withToken(address, token, password string, wanted tokenPlace) (string, erro
 // NoteFor returns the note to store with a new proxy, so that ur can show its
 // place and whether it is residential only later.
 func NoteFor(place *api.Location, residentialOnly bool) string {
-	return noteFor(Purpose{}, place, residentialOnly)
+	return noteAfter(noteStart, place, residentialOnly)
 }
 
-// noteFor names a place in full. Should that ever be too long, the place's ID
+// noteForFetch returns the note of the proxy that `ur fetch` keeps for a place.
+func noteForFetch(place *api.Location, residentialOnly bool) string {
+	return noteAfter(noteStart+noteFetch, place, residentialOnly)
+}
+
+// noteAfter names a place in full. Should that ever be too long, the place's ID
 // stands in for it, because a shortened name could be another place's too.
-func noteFor(purpose Purpose, place *api.Location, residentialOnly bool) string {
-	prefix := notePrefix(purpose, residentialOnly)
-	if place == nil {
-		return prefix + location.BestAvailable
+func noteAfter(start string, place *api.Location, residentialOnly bool) string {
+	if residentialOnly {
+		start += noteResidential
 	}
-	if note := prefix + location.Label(*place); len(note) <= api.MaximumProxyNoteLength {
+	start += noteSeparator
+	if place == nil {
+		return start + location.BestAvailable
+	}
+	if note := start + location.Label(*place); len(note) <= api.MaximumProxyNoteLength {
 		return note
 	}
-	return prefix + place.ID
-}
-
-// notePrefix returns what comes before the place in a note.
-func notePrefix(purpose Purpose, residentialOnly bool) string {
-	prefix := noteStart
-	if purpose.words != "" {
-		prefix += " " + purpose.words
-	}
-	if residentialOnly {
-		prefix += noteResidential
-	}
-	return prefix + noteSeparator
+	return start + place.ID
 }
 
 // recordedChoices returns where a proxy comes out and whether it is residential
@@ -213,11 +190,11 @@ func PlaceOf(exit api.ProxyExit) string {
 	return strings.Join(parts, ", ")
 }
 
-// FindKept returns the proxies that ur keeps for a purpose and a place, the oldest
+// FindForFetch returns the proxies that `ur fetch` keeps for a place, the oldest
 // first. There is more than one when urs on different computers made one each.
 // They should all choose in the same way, so that the others fall out of use.
-func FindKept(records []api.ProxyRecord, purpose Purpose, place *api.Location, residentialOnly bool) []api.ProxyRecord {
-	note := noteFor(purpose, place, residentialOnly)
+func FindForFetch(records []api.ProxyRecord, place *api.Location, residentialOnly bool) []api.ProxyRecord {
+	note := noteForFetch(place, residentialOnly)
 	var kept []api.ProxyRecord
 	for _, record := range records {
 		if record.Note == note {
@@ -230,15 +207,15 @@ func FindKept(records []api.ProxyRecord, purpose Purpose, place *api.Location, r
 	return kept
 }
 
-// NewKept describes a proxy for ur to keep for a purpose and a place.
-func NewKept(purpose Purpose, place *api.Location, residentialOnly bool, existing []Proxy) api.NewProxy {
-	name := strings.Join([]string{noteStart, text.Slug(purpose.words), slugFor(place)}, "-")
+// NewForFetch describes a proxy for `ur fetch` to keep for a place.
+func NewForFetch(place *api.Location, residentialOnly bool, existing []Proxy) api.NewProxy {
+	name := fetchNamePrefix + slugFor(place)
 	if residentialOnly {
 		name += residentialNameSuffix
 	}
 	return api.NewProxy{
 		Name:            freeName(name, existing),
-		Note:            noteFor(purpose, place, residentialOnly),
+		Note:            noteForFetch(place, residentialOnly),
 		Location:        place,
 		ResidentialOnly: residentialOnly,
 	}

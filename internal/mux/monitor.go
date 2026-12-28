@@ -15,7 +15,7 @@ import (
 // maximumFailures is how many different failures a Monitor remembers.
 const maximumFailures = 50
 
-var errReplaced = errors.New("the connection ended because its location gets a new proxy")
+var errSuspended = errors.New("the connection ended because its location is connecting again")
 
 // Failure is something that went wrong, once or more often.
 type Failure struct {
@@ -138,14 +138,17 @@ func (live *connection) finish() {
 }
 
 // trackedConnection counts what goes through a connection, and ends together
-// with its proxy.
+// with its route.
 type trackedConnection struct {
 	net.Conn
 	target string
 	live   *connection
-	exit   *exit
-	// release stops waiting for the end of the proxy.
-	release   func() bool
+	route  *route
+	// release stops waiting for the end of the route.
+	release func() bool
+	// hasFinished is set when the program has nothing more to send.
+	hasFinished atomic.Bool
+
 	breakOnce sync.Once
 	closeOnce sync.Once
 	closeErr  error
@@ -158,14 +161,16 @@ func (tracked *trackedConnection) Read(buffer []byte) (int, error) {
 	switch {
 	case err == nil, errors.Is(err, io.EOF):
 		return count, err
-	case tracked.exit.lifetime.Err() != nil:
-		return count, &reportedError{cause: errReplaced} // on purpose, so it is no failure
+	case tracked.route.lifetime.Err() != nil:
+		return count, &reportedError{cause: errSuspended} // on purpose, so it is no failure
 	case errors.Is(err, net.ErrClosed):
 		return count, err
 	}
-	// The error itself can have the address of the hosted proxy in it.
+	// The error itself is about addresses that say nothing to people.
 	broken := errors.New("the connection to " + tracked.target + " broke off")
-	tracked.breakOnce.Do(func() { tracked.live.monitor.fail(tracked.exit.name, broken) })
+	if !tracked.hasFinished.Load() {
+		tracked.breakOnce.Do(func() { tracked.live.monitor.fail(tracked.route.name, broken) })
+	}
 	return count, &reportedError{cause: broken}
 }
 
@@ -173,10 +178,19 @@ func (tracked *trackedConnection) Write(contents []byte) (int, error) {
 	count, err := tracked.Conn.Write(contents)
 	tracked.live.sent.Add(int64(count))
 	tracked.live.monitor.sent.Add(int64(count))
-	if err != nil && tracked.exit.lifetime.Err() != nil {
-		return count, &reportedError{cause: errReplaced}
+	if err != nil && tracked.route.lifetime.Err() != nil {
+		return count, &reportedError{cause: errSuspended}
 	}
 	return count, err
+}
+
+// CloseWrite tells the website that nothing more comes. Most programs have gone by
+// then, and many websites hang up on them without a proper end. That isn't a
+// failure.
+func (tracked *trackedConnection) CloseWrite() error {
+	tracked.hasFinished.Store(true)
+	closeWrite(tracked.Conn)
+	return nil
 }
 
 // NetConn returns the connection inside, as tls.Conn does.

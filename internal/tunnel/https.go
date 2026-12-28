@@ -12,7 +12,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+
+	"github.com/synmux/ur/internal/text"
 )
 
 const (
@@ -39,9 +42,12 @@ const (
 // http:// pages to the proxy itself. The proxy answers its own failures there
 // with a page that looks like the website's.
 type HTTPS struct {
-	upstream
+	settings
 	hostname      string
+	address       string
 	authorization string
+	// secrets matches everything that an error must not show.
+	secrets *regexp.Regexp
 }
 
 // NewHTTPS reads the https:// URL of a proxy. The URL is a secret, so errors
@@ -54,7 +60,14 @@ func NewHTTPS(proxyURL string, options ...Option) (*HTTPS, error) {
 	if parsedURL.Scheme != "https" {
 		return nil, errors.New("URnetwork sent a proxy address that isn't encrypted")
 	}
-	created := &HTTPS{hostname: parsedURL.Hostname()}
+	created := &HTTPS{
+		settings: settings{dial: (&net.Dialer{}).DialContext, timeout: defaultTimeout},
+		hostname: parsedURL.Hostname(),
+		address:  net.JoinHostPort(parsedURL.Hostname(), cmp.Or(parsedURL.Port(), defaultHTTPSPort)),
+	}
+	for _, option := range options {
+		option(&created.settings)
+	}
 	// The access token is in the host name or in the user name.
 	secrets := []string{parsedURL.Hostname()}
 	if token := parsedURL.User.Username(); token != "" {
@@ -65,11 +78,26 @@ func NewHTTPS(proxyURL string, options ...Option) (*HTTPS, error) {
 	} else if token, _, found := strings.Cut(parsedURL.Hostname(), "."); found {
 		secrets = append(secrets, token)
 	}
-	created.upstream, err = newUpstream(parsedURL, defaultHTTPSPort, secrets, options)
-	if err != nil {
-		return nil, err
+	created.secrets, err = anyOf(secrets)
+	if err != nil { // it repeats the secrets
+		return nil, errUnreadableProxy
 	}
 	return created, nil
+}
+
+// anyOf matches some texts, whatever their case.
+func anyOf(secrets []string) (*regexp.Regexp, error) {
+	quoted := make([]string, 0, len(secrets))
+	for _, secret := range secrets {
+		if secret != "" {
+			quoted = append(quoted, regexp.QuoteMeta(secret))
+		}
+	}
+	pattern, err := regexp.Compile("(?i)" + strings.Join(quoted, "|"))
+	if err == nil {
+		pattern.Longest() // or the rest of a secret would show when another one is its start
+	}
+	return pattern, err
 }
 
 // DialContext opens a connection to a website, given as a host and port.
@@ -177,20 +205,38 @@ func (proxy *HTTPS) explain(host string, port uint16, answer *refusal) error {
 	message := proxy.redact(answer.message) // which also shortens it
 	switch {
 	case strings.Contains(answer.message, saysNoSuchHost):
-		return &Error{Failure: Unreachable, message: fmt.Sprintf("there's no website at %q. Check the address", host)}
+		return NoWebsite(host, nil)
 	case strings.Contains(answer.message, saysRefused):
-		return refused(joinAddress(host, port))
+		return RefusedBy(host, port, nil)
 	case strings.Contains(answer.message, saysGone), strings.Contains(answer.message, saysEnded):
-		return &Error{Failure: ProxyGone, message: "the proxy doesn't exist any more"}
+		return NewError(ProxyGone, "the proxy doesn't exist any more", nil)
 	case strings.Contains(answer.message, saysNoExit), strings.Contains(answer.message, saysNoRoute):
-		return noExit()
+		return NewError(NoExit, "URnetwork has no connection to use there at the moment. Try again in a minute, or choose another place", nil)
 	case strings.Contains(answer.message, saysNeedsPro):
-		return &Error{Failure: NeedsPro, message: "hosted proxies are part of URnetwork's Pro plan"}
+		return NewError(NeedsPro, "hosted proxies are part of URnetwork's Pro plan", nil)
 	case answer.statusCode == http.StatusGatewayTimeout && (message == "" || strings.Contains(answer.message, saysOutOfTime)):
-		return outOfTime(host, port)
+		return OutOfTime(host, port, nil)
 	}
 	detail := cmp.Or(message, http.StatusText(answer.statusCode), "no reason given")
-	return &Error{message: fmt.Sprintf(
+	return NewError(OtherFailure, fmt.Sprintf(
 		"URnetwork couldn't connect to %s (HTTP %d): %s", host, answer.statusCode, strings.TrimRight(detail, "."),
-	)}
+	), nil)
+}
+
+// failure describes a connection to the proxy that failed.
+func (proxy *HTTPS) failure(callerContext, limited context.Context, what string, cause error) error {
+	switch {
+	case callerContext.Err() != nil:
+		return callerContext.Err()
+	case limited.Err() != nil:
+		return NewError(OtherFailure, "the proxy took too long to answer", cause)
+	}
+	return NewError(OtherFailure, what+": "+proxy.redact(cause.Error()), cause)
+}
+
+// redact makes one short line of a message and takes the proxy's token out.
+func (proxy *HTTPS) redact(message string) string {
+	// Cleaning the message can put a token together, so that comes first.
+	message = strings.Join(strings.Fields(text.Printable(message)), " ")
+	return text.Truncate(proxy.secrets.ReplaceAllString(message, hiddenProxy), maximumMessageLength)
 }

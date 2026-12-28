@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/synmux/ur/internal/socks5"
@@ -44,14 +45,14 @@ var (
 	longPast = time.Unix(1, 0)
 )
 
-// packetDialer is a hosted proxy that carries UDP. The connection works as
-// tunnel.SOCKS describes.
+// packetDialer is a way out that carries UDP. The connection works as
+// exit.Exit.Associate describes.
 type packetDialer interface {
 	Associate(ctx context.Context) (net.Conn, error)
 }
 
-// NewSOCKS returns a SOCKS 5 proxy that needs no sign-in. It carries UDP when
-// the hosted proxies do.
+// NewSOCKS returns a SOCKS 5 proxy that needs no sign-in. It carries UDP when the
+// places do.
 func NewSOCKS(rotation *Rotation, monitor *Monitor) *Server {
 	server := &Server{rotation: rotation, monitor: monitor}
 	server.serve = func(ctx context.Context, listeners []net.Listener) error {
@@ -184,6 +185,9 @@ func replyFor(err error) socks5.Reply {
 	if errors.As(err, &local) || errors.As(err, &mail) {
 		return socks5.NotAllowed
 	}
+	if errors.Is(err, ErrNoPlaces) {
+		return socks5.NetworkUnreachable
+	}
 	var failed *tunnel.Error
 	if errors.As(err, &failed) {
 		switch failed.Failure {
@@ -193,7 +197,7 @@ func replyFor(err error) socks5.Reply {
 			return socks5.ConnectionRefused
 		case tunnel.NoExit:
 			return socks5.NetworkUnreachable
-		case tunnel.OtherFailure, tunnel.ProxyGone:
+		case tunnel.OtherFailure, tunnel.ProxyGone, tunnel.NeedsPro:
 		}
 	}
 	return socks5.GeneralFailure
@@ -263,8 +267,8 @@ func (server *Server) carryUDP(ctx context.Context, client *socksClient, announc
 	select {
 	case <-left:
 	case <-ended:
-		if website.exit.lifetime.Err() == nil {
-			server.monitor.fail(website.exit.name, errRelayEnded)
+		if website.route.lifetime.Err() == nil {
+			server.monitor.fail(website.route.name, errRelayEnded)
 		}
 	}
 	_ = client.Close()
@@ -273,6 +277,14 @@ func (server *Server) carryUDP(ctx context.Context, client *socksClient, announc
 	<-left
 	<-ended
 	<-sent
+}
+
+// isUnwantedDatagram reports whether an error of a UDP socket is only about an
+// earlier datagram that nobody received. Windows gives it, with this number, to
+// the next one who reads.
+func isUnwantedDatagram(err error) bool {
+	const connectionReset = syscall.Errno(10054)
+	return errors.Is(err, connectionReset)
 }
 
 // datagramRelay carries the datagrams of one program.
@@ -293,7 +305,7 @@ func (relayed *datagramRelay) send() {
 	var latest socks5.Address
 	for {
 		length, source, err := relayed.packets.ReadFromUDPAddrPort(buffer)
-		if tunnel.IsUnwantedDatagram(err) {
+		if isUnwantedDatagram(err) {
 			continue
 		}
 		if err != nil {
@@ -317,15 +329,15 @@ func (relayed *datagramRelay) send() {
 		}
 		_, err = relayed.website.Write(buffer[:length])
 		switch {
-		case errors.Is(err, net.ErrClosed), errors.Is(err, errReplaced):
+		case errors.Is(err, net.ErrClosed), errors.Is(err, errSuspended):
 			return
 		case err != nil:
-			relayed.server.monitor.fail(relayed.website.exit.name, err)
+			relayed.server.monitor.fail(relayed.website.route.name, err)
 		}
 	}
 }
 
-// receive passes on what comes back, until the hosted proxy ends the relay.
+// receive passes on what comes back, until the relay ends.
 func (relayed *datagramRelay) receive() {
 	buffer := make([]byte, largestUDPPacket)
 	for {

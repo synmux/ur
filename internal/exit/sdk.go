@@ -1,0 +1,228 @@
+package exit
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/urnetwork/connect/v2026"
+	"github.com/urnetwork/sdk/v2026"
+
+	"github.com/synmux/ur/internal/api"
+)
+
+const (
+	// deviceDescription and deviceSpec are what the app and the system would be for
+	// one of URnetwork's apps.
+	deviceDescription = "ur mux"
+	deviceSpec        = "ur"
+	// unreleasedVersion is what a ur that nobody released says that it is.
+	unreleasedVersion = "0.0.0"
+	// longestGoodbye is how long the SDK gets to end its connections properly.
+	longestGoodbye = 5 * time.Second
+
+	// URnetwork's servers for the API and for devices have names that differ only
+	// in this.
+	apiLabel    = "api"
+	deviceLabel = "connect"
+)
+
+// sdkNetwork is a Network on URnetwork's SDK. It holds everything that ur knows
+// about the SDK, and leaves the rest to the types that tests can use too.
+type sdkNetwork struct {
+	space   *sdk.NetworkSpace
+	version string
+
+	mutex   sync.Mutex
+	devices []*sdk.DeviceLocal
+}
+
+// OpenNetwork gets ready to connect to URnetwork, whose API is at the given URL.
+// The end of the context ends everything too.
+func OpenNetwork(ctx context.Context, apiURL, version string) (Network, error) {
+	platformURL, err := devicesURL(apiURL)
+	if err != nil {
+		return nil, err
+	}
+	silenceLogs()
+	if version == "" {
+		version = unreleasedVersion
+	}
+	return &sdkNetwork{
+		space:   sdk.NewNetworkSpaceWithUrls(ctx, apiURL, platformURL, connect.DefaultClientStrategySettings()),
+		version: version,
+	}, nil
+}
+
+// devicesURL returns where devices connect to, for the address of an API. Only the
+// first part of the name is different: api.example.com and connect.example.com.
+func devicesURL(apiURL string) (string, error) {
+	parsedURL, err := url.Parse(apiURL)
+	if err != nil {
+		return "", fmt.Errorf("couldn't read the API address: %w", err)
+	}
+	label, domain, hasDomain := strings.Cut(parsedURL.Host, ".")
+	if start, isAPI := strings.CutSuffix(label, apiLabel); isAPI && hasDomain && (start == "" || strings.HasSuffix(start, "-")) {
+		return "wss://" + start + deviceLabel + "." + domain, nil
+	}
+	return "", fmt.Errorf("ur doesn't know where devices connect for %s. The address has to start with %s, as in %s", parsedURL.Host, apiLabel, api.DefaultBaseURL)
+}
+
+// silenceLogs keeps the SDK and what it uses from writing to the terminal, which
+// has something else on it.
+var silenceLogs = sync.OnceFunc(func() {
+	connect.SetDefaultLogger(connect.NewNoopLogger())
+	for name, value := range map[string]string{"logtostderr": "false", "alsologtostderr": "false", "stderrthreshold": "FATAL"} {
+		_ = flag.Set(name, value) // a flag that doesn't exist any more has nothing to silence
+	}
+	log.SetOutput(io.Discard)
+})
+
+// Open starts to connect to a place.
+func (network *sdkNetwork) Open(secret string, place *api.Location) (Device, error) {
+	destination, err := destinationFor(place)
+	if err != nil {
+		return nil, err
+	}
+	settings := sdk.DefaultDeviceLocalSettings()
+	// ur only uses other people's connections. It never offers this one.
+	settings.AllowProvider = false
+	settings.ProvideExtenderEnabled, settings.DefaultProvideExtender = false, false
+	settings.DefaultProvideControlMode = sdk.ProvideControlModeNever
+	settings.EnableRpc = false
+	settings.DefaultRouteLocal, settings.DefaultOffline = false, false
+	settings.DefaultTunnelStarted = true
+	device, err := sdk.NewDeviceLocal(network.space, secret, deviceDescription, deviceSpec, network.version, sdk.NewId(), settings)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't prepare a connection to URnetwork: %w", err)
+	}
+	network.mutex.Lock()
+	network.devices = append(network.devices, device)
+	network.mutex.Unlock()
+	device.SetRouteLocal(false)
+	device.SetProvideMode(sdk.ProvideModeNone)
+	device.SetProvidePaused(true)
+	device.SetPerformanceProfile(sdk.DefaultPerformanceProfile())
+	device.SetConnectLocation(destination)
+	return &sdkDevice{device: device, destination: destination}, nil
+}
+
+// Close ends every connection.
+func (network *sdkNetwork) Close() {
+	network.mutex.Lock()
+	defer network.mutex.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), longestGoodbye)
+	defer cancel()
+	var closing sync.WaitGroup
+	for _, device := range network.devices {
+		closing.Go(func() { _ = device.CloseAndWait(ctx) }) // the program ends soon anyway
+	}
+	closing.Wait()
+	network.space.Close()
+}
+
+// destinationFor describes a place the way that the SDK wants it.
+func destinationFor(place *api.Location) (*sdk.ConnectLocation, error) {
+	if place == nil {
+		return &sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{BestAvailable: true}}, nil
+	}
+	identifiers := make([]*sdk.Id, 4)
+	for index, written := range []string{place.ID, place.CityLocationID, place.RegionLocationID, place.CountryLocationID} {
+		if written == "" {
+			continue // such as the city of a country
+		}
+		parsed, err := sdk.ParseId(written)
+		if err != nil {
+			return nil, fmt.Errorf("URnetwork sent a location ID that ur can't read: %w", err)
+		}
+		identifiers[index] = parsed
+	}
+	if identifiers[0] == nil {
+		return nil, fmt.Errorf("URnetwork sent no ID for %s", place.Name)
+	}
+	return &sdk.ConnectLocation{
+		ConnectLocationId: &sdk.ConnectLocationId{LocationId: identifiers[0]},
+		Name:              place.Name,
+		LocationType:      sdk.LocationType(place.Type),
+		City:              place.City,
+		Region:            place.Region,
+		Country:           place.Country,
+		CountryCode:       place.CountryCode,
+		CityLocationId:    identifiers[1],
+		RegionLocationId:  identifiers[2],
+		CountryLocationId: identifiers[3],
+	}, nil
+}
+
+// sdkDevice is a Device on URnetwork's SDK.
+type sdkDevice struct {
+	// device isn't embedded, because it has a DialContext that can use this
+	// computer's own way to the Internet.
+	device      *sdk.DeviceLocal
+	destination *sdk.ConnectLocation
+}
+
+// DialContext opens a connection through URnetwork, or none at all.
+func (place *sdkDevice) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return place.device.DialTunnelOnlyContext(ctx, network, address)
+}
+
+// People returns those who can carry connections now.
+func (place *sdkDevice) People() []Person {
+	connected := place.device.GetConnectedProviderLocations()
+	people := make([]Person, 0, connected.Len())
+	for index := range connected.Len() {
+		provider := connected.Get(index)
+		people = append(people, Person{ID: provider.ClientId.String(), Country: provider.Country})
+	}
+	return people
+}
+
+// Trouble translates what the SDK reports.
+func (place *sdkDevice) Trouble() error {
+	if contract := place.device.GetContractStatus(); contract != nil {
+		switch {
+		case contract.InsufficientBalance:
+			return ErrNoData
+		case contract.NoPermission:
+			return ErrNotAllowed
+		}
+	}
+	return troubleFor(place.device.GetWindowStatus().StallReason)
+}
+
+// troubleFor names one of the SDK's reasons for having nobody.
+func troubleFor(stallReason string) error {
+	switch stallReason {
+	case connect.WindowStallPlatformUnreachable:
+		return ErrCutOff
+	case connect.WindowStallProvidersUnresponsive:
+		return ErrNoAnswer
+	case connect.WindowStallRateLimited:
+		return ErrTooOften
+	case connect.WindowStallAuthFailing:
+		return ErrNotAllowed
+	case connect.WindowStallDeviceClockWrong:
+		return ErrWrongClock
+	}
+	return nil // it is still looking
+}
+
+// Avoid stops using some people until Reconnect.
+func (place *sdkDevice) Avoid(people []Person) {
+	for _, person := range people {
+		if identifier, err := sdk.ParseId(person.ID); err == nil {
+			place.device.RemoveConnectedProvider(identifier)
+		}
+	}
+}
+
+// Reconnect starts over with anybody.
+func (place *sdkDevice) Reconnect() { place.device.Reconnect(place.destination) }

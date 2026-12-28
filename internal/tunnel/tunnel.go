@@ -8,14 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
-
-	"github.com/synmux/ur/internal/text"
 )
 
 const (
@@ -31,13 +26,13 @@ var errUnreadableProxy = errors.New("URnetwork sent a proxy address that ur can'
 // DialFunction opens a connection, like net.Dialer.DialContext.
 type DialFunction func(ctx context.Context, network, address string) (net.Conn, error)
 
-// Dialer opens connections to websites, given as a host and port. HTTPS and
-// SOCKS are the two that go through a hosted proxy.
+// Dialer opens connections to websites, given as a host and port. HTTPS is one
+// that goes through a hosted proxy.
 type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// Option changes how NewHTTPS and NewSOCKS build a Dialer.
+// Option changes how NewHTTPS builds a Dialer.
 type Option func(*settings)
 
 type settings struct {
@@ -75,15 +70,14 @@ const (
 	Refused
 	// NoExit means that nobody shares a connection at the proxy's place now.
 	NoExit
-	// ProxyGone means that the proxy was removed, so it never works again. The
-	// SOCKS proxy doesn't always say so.
+	// ProxyGone means that the proxy was removed, so it never works again.
 	ProxyGone
 	// NeedsPro means that the account's plan has no hosted proxies. The proxy
 	// works again when it does.
 	NeedsPro
 )
 
-// Error is a connection that the proxy didn't make. Its text is written for
+// Error is a connection that URnetwork didn't make. Its text is written for
 // people and has no secrets in it.
 type Error struct {
 	Failure Failure
@@ -95,42 +89,6 @@ func (failed *Error) Error() string { return failed.message }
 
 // Unwrap returns the cause for comparing. Its text can hold the proxy's token.
 func (failed *Error) Unwrap() error { return failed.cause }
-
-// upstream is what a connection to either kind of proxy needs.
-type upstream struct {
-	settings
-	address string
-	secrets *regexp.Regexp
-}
-
-// newUpstream reads the URL of a proxy. The URL is a secret, so errors leave it
-// out.
-func newUpstream(proxyURL *url.URL, defaultPort string, secrets []string, options []Option) (upstream, error) {
-	port := proxyURL.Port()
-	if port == "" {
-		port = defaultPort
-	}
-	created := upstream{
-		settings: settings{dial: (&net.Dialer{}).DialContext, timeout: defaultTimeout},
-		address:  net.JoinHostPort(proxyURL.Hostname(), port),
-	}
-	for _, option := range options {
-		option(&created.settings)
-	}
-	quoted := make([]string, 0, len(secrets))
-	for _, secret := range secrets {
-		if secret != "" {
-			quoted = append(quoted, regexp.QuoteMeta(secret))
-		}
-	}
-	var err error
-	created.secrets, err = regexp.Compile("(?i)" + strings.Join(quoted, "|"))
-	if err != nil { // it repeats the secrets
-		return upstream{}, errUnreadableProxy
-	}
-	created.secrets.Longest() // or the rest of a secret would show when another one is its start
-	return created, nil
-}
 
 // CheckAddress returns the host and port of a website's address, or what would
 // stop a connection to it.
@@ -151,21 +109,24 @@ func joinAddress(host string, port uint16) string {
 	return net.JoinHostPort(host, strconv.Itoa(int(port)))
 }
 
-// noExit is the failure of a proxy without a connection to use.
-func noExit() *Error {
-	return &Error{
-		Failure: NoExit,
-		message: "URnetwork has no connection to use there at the moment. Try again in a minute, or choose another place",
-	}
+// NewError returns an Error for a reason that this package has no text for.
+func NewError(failure Failure, message string, cause error) *Error {
+	return &Error{Failure: failure, message: message, cause: cause}
 }
 
-func refused(address string) *Error {
-	return &Error{Failure: Refused, message: address + " refused the connection"}
+// NoWebsite is the failure of a name that nobody has.
+func NoWebsite(host string, cause error) *Error {
+	return NewError(Unreachable, fmt.Sprintf("there's no website at %q. Check the address", host), cause)
 }
 
-// outOfTime is the failure of a website that didn't answer. It can be down, or the
+// RefusedBy is the failure of a website that has nothing at a port.
+func RefusedBy(host string, port uint16, cause error) *Error {
+	return NewError(Refused, joinAddress(host, port)+" refused the connection", cause)
+}
+
+// OutOfTime is the failure of a website that didn't answer. It can be down, or the
 // connection that the proxy came out of, or that connection blocks the port.
-func outOfTime(host string, port uint16) *Error {
+func OutOfTime(host string, port uint16, cause error) *Error {
 	message := fmt.Sprintf("URnetwork couldn't reach %s in time. Try again in a minute, or choose another place", host)
 	if port < firstOpenPort && !slices.Contains(openLowPorts, port) {
 		message = fmt.Sprintf(
@@ -173,23 +134,5 @@ func outOfTime(host string, port uint16) *Error {
 			joinAddress(host, port), firstOpenPort, port,
 		)
 	}
-	return &Error{Failure: Unreachable, message: message}
-}
-
-// failure describes a connection to the proxy that failed.
-func (proxy *upstream) failure(callerContext, limited context.Context, what string, cause error) error {
-	switch {
-	case callerContext.Err() != nil:
-		return callerContext.Err()
-	case limited.Err() != nil:
-		return &Error{message: "the proxy took too long to answer", cause: cause}
-	}
-	return &Error{message: what + ": " + proxy.redact(cause.Error()), cause: cause}
-}
-
-// redact makes one short line of a message and takes the proxy's token out.
-func (proxy *upstream) redact(message string) string {
-	// Cleaning the message can put a token together, so that comes first.
-	message = strings.Join(strings.Fields(text.Printable(message)), " ")
-	return text.Truncate(proxy.secrets.ReplaceAllString(message, hiddenProxy), maximumMessageLength)
+	return NewError(Unreachable, message, cause)
 }

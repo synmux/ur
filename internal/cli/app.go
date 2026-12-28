@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
 	"syscall"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/credentials"
+	"github.com/synmux/ur/internal/exit"
 	"github.com/synmux/ur/internal/fetch"
 	"github.com/synmux/ur/internal/proxy"
 	"github.com/synmux/ur/internal/settings"
@@ -53,10 +55,12 @@ type App struct {
 	APIURL           string
 	APIOptions       []api.Option
 	TunnelOptions    []tunnel.Option
-	FetchOptions     []fetch.Option
-	ScreenOptions    []tea.ProgramOption
-	Version          string
-	Now              func() time.Time
+	// OpenNetwork connects to URnetwork without a hosted proxy.
+	OpenNetwork   func(ctx context.Context, apiURL, version string) (exit.Network, error)
+	FetchOptions  []fetch.Option
+	ScreenOptions []tea.ProgramOption
+	Version       string
+	Now           func() time.Time
 }
 
 // NewApp connects an App to the terminal, the environment and the user's saved
@@ -81,6 +85,7 @@ func NewApp(version string) *App {
 		Store:            credentials.NewStore(directory),
 		EnvironmentToken: strings.TrimSpace(os.Getenv(tokenVariable)),
 		APIURL:           apiURL,
+		OpenNetwork:      exit.OpenNetwork,
 		Version:          version,
 		Now:              time.Now,
 	}
@@ -95,7 +100,7 @@ func (app *App) Run(ctx context.Context, arguments []string) int {
 	root.SetErr(app.Stderr)
 	options := []fang.Option{
 		fang.WithErrorHandler(app.printError),
-		fang.WithNotifySignal(os.Interrupt, syscall.SIGTERM),
+		fang.WithNotifySignal(endingSignals()...),
 	}
 	if app.Version != "" {
 		options = append(options, fang.WithVersion(app.Version))
@@ -109,6 +114,16 @@ func (app *App) Run(ctx context.Context, arguments []string) int {
 	default:
 		return exitFailure
 	}
+}
+
+// endingSignals are the signals that end a command. It gets to clean up first, also
+// when somebody closes the terminal, unless nohup keeps it running then.
+func endingSignals() []os.Signal {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signals
 }
 
 // anonymousClient returns a client for calls that need no sign-in.

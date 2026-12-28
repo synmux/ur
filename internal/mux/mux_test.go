@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/synmux/ur/internal/exit"
+	"github.com/synmux/ur/internal/exit/exittest"
 	"github.com/synmux/ur/internal/mux"
 	"github.com/synmux/ur/internal/socks5"
 	"github.com/synmux/ur/internal/tunnel"
@@ -38,7 +40,7 @@ type fixture struct {
 	useHTTP  bool
 }
 
-// newFixture starts a proxy whose places all have their proxies.
+// newFixture starts a proxy whose places are all ready.
 func newFixture(test *testing.T, useHTTP bool, places ...string) *fixture {
 	test.Helper()
 	ctx, cancel := context.WithCancel(test.Context())
@@ -74,29 +76,19 @@ func newFixture(test *testing.T, useHTTP bool, places ...string) *fixture {
 	return fixture
 }
 
-// use gives a place a proxy whose token is the place's name.
+// use makes a place ready, with a device that has the place's name.
 func (fixture *fixture) use(index int) {
-	fixture.test.Helper()
-	fixture.rotation.Use(index, fixture.dialer(fixture.rotation.Status()[index].Name))
+	fixture.rotation.Use(index, fixture.exit(fixture.rotation.Status()[index].Name))
 }
 
-func (fixture *fixture) dialer(token string) tunnel.Dialer {
-	fixture.test.Helper()
-	options := []tunnel.Option{tunnel.WithRootCAs(fixture.network.RootCAs()), tunnel.WithDialContext(fixture.network.Dial)}
-	var dialer tunnel.Dialer
-	var err error
-	if fixture.useHTTP {
-		dialer, err = tunnel.NewHTTPS("https://"+token+".proxy.example", options...)
-	} else {
-		dialer, err = tunnel.NewSOCKS("socks5h://"+token+":x@proxy.example:1080", options...)
-	}
-	if err != nil {
-		fixture.test.Fatal(err)
-	}
-	return dialer
+func (fixture *fixture) exit(device string) *exit.Exit {
+	opened := exittest.NewDevice(fixture.network, device)
+	opened.Join(1)
+	return exit.New(opened, time.Now)
 }
 
-// client is a web browser, more or less, that is set to use the proxy.
+// client is a web browser, more or less, that is set to use the proxy. It keeps its
+// connections until CloseIdleConnections.
 func (fixture *fixture) client() *http.Client {
 	proxyURL := &url.URL{Scheme: "socks5h", Host: fixture.address}
 	if fixture.useHTTP {
@@ -105,15 +97,17 @@ func (fixture *fixture) client() *http.Client {
 	return &http.Client{
 		Timeout: longestWait,
 		Transport: &http.Transport{
-			Proxy:             http.ProxyURL(proxyURL),
-			TLSClientConfig:   &tls.Config{RootCAs: fixture.network.RootCAs(), MinVersion: tls.VersionTLS12},
-			DisableKeepAlives: true,
+			Proxy:           http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{RootCAs: fixture.network.RootCAs(), MinVersion: tls.VersionTLS12},
 		},
 	}
 }
 
+// get fetches a page over a new connection.
 func (fixture *fixture) get(address string) (contents string, statusCode int, err error) {
-	response, err := fixture.client().Get(address)
+	client := fixture.client()
+	defer client.CloseIdleConnections()
+	response, err := client.Get(address)
 	if err != nil {
 		return "", 0, err
 	}
@@ -197,11 +191,7 @@ func (fixture *fixture) expectConnections(count int) {
 func (fixture *fixture) usedPlaces() []string {
 	var used []string
 	for _, reached := range fixture.network.Tunnels() {
-		name := reached.User
-		if fixture.useHTTP {
-			name, _, _ = strings.Cut(reached.Proxy, ".")
-		}
-		used = append(used, name)
+		used = append(used, reached.User)
 	}
 	return used
 }
@@ -234,7 +224,7 @@ func TestConnectionsTakeTurns(test *testing.T) {
 		}
 		for _, round := range [][]string{used[:3], used[3:]} {
 			for _, want := range places {
-				if !slices.ContainsFunc(round, func(name string) bool { return strings.EqualFold(name, want) }) {
+				if !slices.Contains(round, want) {
 					test.Errorf("a round went through %q, without %s", round, want)
 				}
 			}
@@ -289,6 +279,24 @@ func TestBothDirectionsEndByThemselves(test *testing.T) {
 	})
 }
 
+func TestAWebsiteThatHangsUpOnAProgramThatHasFinished(test *testing.T) {
+	fixture := newFixture(test, false, "Germany")
+	fixture.network.AddServer("server.example:993", "", func(connection net.Conn) {
+		_, _ = io.Copy(io.Discard, connection)
+		_ = connection.(*net.TCPConn).SetLinger(0) // so that it ends with a reset
+	})
+	program, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "server.example", Port: 993})
+	if reply != socks5.Succeeded {
+		test.Fatalf("reply = %d", reply)
+	}
+	_ = program.(*net.TCPConn).CloseWrite()
+	if _, err := io.ReadAll(program); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		test.Errorf("the program saw %v, want a sign that the connection broke off", err)
+	}
+	fixture.expectConnections(0)
+	fixture.expectFailures()
+}
+
 func TestWebSocketsThroughAnHTTPProxy(test *testing.T) {
 	fixture := newFixture(test, true, "Germany")
 	fixture.network.AddSite("chat.example", func(response http.ResponseWriter, _ *http.Request) {
@@ -318,9 +326,7 @@ func TestWebSocketsThroughAnHTTPProxy(test *testing.T) {
 
 func TestFailuresReachTheProgramAndTheMonitor(test *testing.T) {
 	fixture := newFixture(test, false, "Germany")
-	fixture.network.RefuseOverSOCKS("refused.example:443", socks5.ConnectionRefused)
-	fixture.network.RefuseOverSOCKS("exitless.example:443", socks5.NetworkUnreachable)
-	fixture.network.RefuseOverSOCKS("other.example:443", socks5.GeneralFailure)
+	fixture.network.RefuseSite("refused.example:443")
 	for _, testCase := range []struct {
 		address socks5.Address
 		want    socks5.Reply
@@ -328,8 +334,6 @@ func TestFailuresReachTheProgramAndTheMonitor(test *testing.T) {
 		{socks5.Address{Host: "missing.example", Port: 443}, socks5.HostUnreachable},
 		{socks5.Address{Host: "missing.example", Port: 443}, socks5.HostUnreachable},
 		{socks5.Address{Host: "refused.example", Port: 443}, socks5.ConnectionRefused},
-		{socks5.Address{Host: "exitless.example", Port: 443}, socks5.NetworkUnreachable},
-		{socks5.Address{Host: "other.example", Port: 443}, socks5.GeneralFailure},
 		{socks5.Address{Host: "127.0.0.1", Port: 80}, socks5.NotAllowed},
 		{socks5.Address{Host: "mail.example", Port: 25}, socks5.NotAllowed},
 		{socks5.Address{Host: "bad\x1bname", Port: 80}, socks5.GeneralFailure},
@@ -342,23 +346,21 @@ func TestFailuresReachTheProgramAndTheMonitor(test *testing.T) {
 		test.Errorf("BIND = %d", reply)
 	}
 	fixture.expectFailures(
-		"Germany: URnetwork couldn't reach missing.example:443. Check the address, or try again in a minute (2)",
+		`Germany: there's no website at "missing.example". Check the address (2)`,
 		"Germany: refused.example:443 refused the connection (1)",
-		"Germany: URnetwork has no connection to use there at the moment. Try again in a minute, or choose another place (1)",
-		"Germany: URnetwork couldn't connect to other.example:443 (SOCKS answer 1) (1)",
 		`: "127.0.0.1" is on this computer or your own network, which a proxy can't reach (1)`,
 		": ur doesn't connect to port 25, because URnetwork suspends accounts that send mail through it (1)",
 		`: "bad\x1bname" isn't the name of a website (1)`,
 		": a program asked to receive connections from the Internet, which URnetwork doesn't offer (1)",
 	)
-	if reached := len(fixture.network.Tunnels()); reached != 5 {
-		test.Errorf("%d connections reached URnetwork, want only the 5 that ur allows", reached)
+	if reached := len(fixture.network.Tunnels()); reached != 3 {
+		test.Errorf("%d connections reached URnetwork, want only the 3 that ur allows", reached)
 	}
 }
 
 func TestFailuresOverHTTP(test *testing.T) {
 	fixture := newFixture(test, true, "Germany")
-	fixture.network.AddServer("silent.example:80", "", func(net.Conn) {})
+	fixture.network.AddServer("silent.example:80", "", func(connection net.Conn) { _, _ = connection.Read(make([]byte, 1<<10)) })
 	for address, want := range map[string]struct {
 		statusCode int
 		message    string
@@ -441,7 +443,7 @@ func TestProgramsThatInsistOnAPassword(test *testing.T) {
 	}
 }
 
-func TestNewProxiesEndOldConnections(test *testing.T) {
+func TestSuspendingEndsConnections(test *testing.T) {
 	forBothKinds(test, func(test *testing.T, useHTTP bool) {
 		fixture := newFixture(test, useHTTP, "Germany")
 		fixture.network.AddServer("echo.example:80", "", echo)
@@ -479,10 +481,10 @@ func TestNewProxiesEndOldConnections(test *testing.T) {
 		fixture.expectConnections(1)
 		select {
 		case err := <-opened:
-			test.Fatalf("a connection didn't wait for the new proxy: %v", err)
+			test.Fatalf("a connection didn't wait for a place: %v", err)
 		case <-time.After(50 * time.Millisecond):
 		}
-		fixture.rotation.Use(0, fixture.dialer("fresh"))
+		fixture.rotation.Use(0, fixture.exit("fresh"))
 		if err := <-opened; err != nil {
 			test.Fatal(err)
 		}
@@ -502,7 +504,7 @@ func (stuck stuckDialer) DialContext(ctx context.Context, _, _ string) (net.Conn
 	return nil, ctx.Err()
 }
 
-func TestNewProxiesInterruptAPage(test *testing.T) {
+func TestSuspendingInterruptsAPage(test *testing.T) {
 	fixture := newFixture(test, true, "Germany")
 	arrived := make(chan struct{})
 	fixture.network.AddSite("site.example", func(_ http.ResponseWriter, request *http.Request) {
@@ -514,14 +516,14 @@ func TestNewProxiesInterruptAPage(test *testing.T) {
 		fixture.rotation.Suspend()
 	}()
 	contents, statusCode, err := fixture.get("http://site.example/")
-	if want := "ur: the connection ended because its location gets a new proxy.\n"; statusCode != http.StatusBadGateway || contents != want {
+	if want := "ur: the connection ended because its location is connecting again.\n"; statusCode != http.StatusBadGateway || contents != want {
 		test.Errorf("got %d %q, %v, want %q", statusCode, contents, err, want)
 	}
 	fixture.expectConnections(0)
 	fixture.expectFailures()
 }
 
-func TestNewProxiesInterruptAnUpload(test *testing.T) {
+func TestSuspendingInterruptsAnUpload(test *testing.T) {
 	fixture := newFixture(test, true, "Germany")
 	arrived, finished := make(chan struct{}), make(chan struct{})
 	defer close(finished)
@@ -547,7 +549,7 @@ func TestNewProxiesInterruptAnUpload(test *testing.T) {
 	if err == nil {
 		contents, _ := io.ReadAll(response.Body)
 		_ = response.Body.Close()
-		if want := "ur: the connection ended because its location gets a new proxy.\n"; string(contents) != want {
+		if want := "ur: the connection ended because its location is connecting again.\n"; string(contents) != want {
 			test.Errorf("got %q, want %q", contents, want)
 		}
 	}
@@ -597,20 +599,94 @@ func TestAWebsiteThatFinishesAndStopsReading(test *testing.T) {
 	}
 }
 
-func TestAConnectionBeingMadeMovesToTheNewProxy(test *testing.T) {
-	fixture := newFixture(test, false, "Germany")
+func TestAConnectionBeingMadeMovesOn(test *testing.T) {
+	for name, takeOutOfUse := range map[string]func(*mux.Rotation){
+		"when everything starts again":  (*mux.Rotation).Suspend,
+		"when nobody is there any more": func(rotation *mux.Rotation) { rotation.Pause(0, nil) },
+		"when its place doesn't work":   func(rotation *mux.Rotation) { rotation.Pause(0, errors.New("no luck")) },
+	} {
+		test.Run(name, func(test *testing.T) {
+			fixture := newFixture(test, false, "Germany", "Japan")
+			fixture.network.AddServer("echo.example:7", "", echo)
+			fixture.rotation.Pause(1, nil)
+			stuck := stuckDialer{dials: make(chan struct{}, 1)}
+			fixture.rotation.Use(0, stuck)
+			go func() {
+				<-stuck.dials
+				takeOutOfUse(fixture.rotation)
+				fixture.use(1)
+			}()
+			if _, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "echo.example", Port: 7}); reply != socks5.Succeeded {
+				test.Errorf("reply = %d", reply)
+			}
+			if used := fixture.usedPlaces(); !slices.Equal(used, []string{"Japan"}) {
+				test.Errorf("the connection went through %q", used)
+			}
+			fixture.expectFailures()
+		})
+	}
+}
+
+func TestAPausedPlaceKeepsItsConnections(test *testing.T) {
+	fixture := newFixture(test, false, "Germany", "Japan")
 	fixture.network.AddServer("echo.example:7", "", echo)
-	stuck := stuckDialer{dials: make(chan struct{}, 1)}
-	fixture.rotation.Use(0, stuck)
-	go func() {
-		<-stuck.dials
-		fixture.rotation.Suspend()
-		fixture.rotation.Use(0, fixture.dialer("fresh"))
-	}()
-	if _, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "echo.example", Port: 7}); reply != socks5.Succeeded {
-		test.Errorf("reply = %d", reply)
+	open := func() net.Conn {
+		program, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "echo.example", Port: 7})
+		if reply != socks5.Succeeded {
+			test.Fatalf("reply = %d", reply)
+		}
+		return program
+	}
+	expectEcho := func(program net.Conn) {
+		buffer := make([]byte, len("hello"))
+		_, _ = io.WriteString(program, "hello")
+		if _, err := io.ReadFull(program, buffer); err != nil || string(buffer) != "hello" {
+			test.Errorf("received %q, %v", buffer, err)
+		}
+	}
+	germany := fixture.exit("Germany")
+	fixture.rotation.Use(0, germany)
+	fixture.rotation.Pause(1, nil)
+	old := open()
+
+	problem := errors.New("no luck")
+	fixture.rotation.Pause(0, problem)
+	fixture.use(1)
+	expectEcho(old)
+	want := []mux.PlaceStatus{{Name: "Germany", State: mux.Failed, Problem: problem}, {Name: "Japan", State: mux.Ready}}
+	if statuses := fixture.rotation.Status(); !slices.Equal(statuses, want) {
+		test.Errorf("places = %+v, want %+v", statuses, want)
+	}
+	for range 3 {
+		open()
+	}
+	if used := fixture.usedPlaces(); !slices.Equal(used, []string{"Germany", "Japan", "Japan", "Japan"}) {
+		test.Errorf("the connections went through %q", used)
+	}
+
+	fixture.rotation.Use(0, germany)
+	expectEcho(old)
+	fixture.rotation.Use(0, fixture.exit("Germany"))
+	if _, err := old.Read(make([]byte, 1)); err == nil || errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) {
+		test.Errorf("reading from a connection of the old device = %v, want a sign that it broke off", err)
 	}
 	fixture.expectFailures()
+}
+
+func TestWithoutAnyPlace(test *testing.T) {
+	forBothKinds(test, func(test *testing.T, useHTTP bool) {
+		fixture := newFixture(test, useHTTP, "Germany", "Japan")
+		fixture.rotation.Pause(0, errors.New("no luck"))
+		fixture.rotation.Pause(1, errors.New("no luck either"))
+		if useHTTP {
+			if _, _, err := fixture.get("https://site.example/"); err == nil || !strings.Contains(err.Error(), "Service Unavailable") {
+				test.Errorf("a page = %v", err)
+			}
+		} else if _, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "site.example", Port: 443}); reply != socks5.NetworkUnreachable {
+			test.Errorf("reply = %d", reply)
+		}
+		fixture.expectFailures(": none of the locations works at the moment (1)")
+	})
 }
 
 func TestAProgramThatSendsEverythingAtOnce(test *testing.T) {
@@ -687,21 +763,6 @@ func TestTheServerEndsItsConnections(test *testing.T) {
 	})
 }
 
-func TestSuspendingReturnsWhatWasBefore(test *testing.T) {
-	fixture := newFixture(test, false, "Germany", "Japan")
-	problem := errors.New("not today")
-	fixture.rotation.Fail(1, problem)
-	want := []mux.PlaceStatus{{Name: "Germany", State: mux.Ready}, {Name: "Japan", State: mux.Failed, Problem: problem}}
-	if before := fixture.rotation.Suspend(); !slices.Equal(before, want) {
-		test.Errorf("Suspend = %+v, want %+v", before, want)
-	}
-	for _, place := range fixture.rotation.Status() {
-		if place.State != mux.Changing {
-			test.Errorf("%s is in state %d after Suspend", place.Name, place.State)
-		}
-	}
-}
-
 func TestAProgramThatGivesUp(test *testing.T) {
 	ask := map[string]func(io.Writer){
 		"SOCKS": func(program io.Writer) {
@@ -730,57 +791,25 @@ func TestAProgramThatGivesUp(test *testing.T) {
 	}
 }
 
-func TestAProxyThatWasRemoved(test *testing.T) {
-	fixture := newFixture(test, true, "Germany", "Japan")
-	fixture.network.AddSite("site.example", func(response http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(response, "page") })
-	gone := tunneltest.New(test)
-	gone.Refuse("site.example:443", http.StatusBadGateway, "Proxy device does not exist.")
-	removed, err := tunnel.NewHTTPS("https://gone.proxy.example", tunnel.WithRootCAs(gone.RootCAs()), tunnel.WithDialContext(gone.Dial))
-	if err != nil {
-		test.Fatal(err)
+// watchedDialer hands on every connection that it makes.
+type watchedDialer struct {
+	tunnel.Dialer
+	made chan net.Conn
+}
+
+func (watched watchedDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	connection, err := watched.Dialer.DialContext(ctx, network, address)
+	if err == nil {
+		watched.made <- connection
 	}
-	fixture.rotation.Use(0, removed)
-	for range 4 {
-		if contents, _, err := fixture.get("https://site.example/"); err != nil || contents != "page" {
-			test.Errorf("the page = %q, %v, although one place still works", contents, err)
-		}
-	}
-	fixture.expectFailures("Germany: the proxy doesn't exist any more (1)")
-	statuses := fixture.rotation.Status()
-	if statuses[0].State != mux.Failed || statuses[0].Problem == nil || statuses[1].State != mux.Ready {
-		test.Errorf("places = %+v", statuses)
-	}
-	fixture.rotation.Fail(1, errors.New("no luck"))
-	if _, _, err := fixture.get("https://site.example/"); err == nil || !strings.Contains(err.Error(), "Service Unavailable") {
-		test.Errorf("without any place = %v", err)
-	}
-	fixture.expectFailures("Germany: the proxy doesn't exist any more (1)", ": none of the locations has a working proxy (1)")
+	return connection, err
 }
 
 func TestAConnectionThatBreaksOff(test *testing.T) {
 	forBothKinds(test, func(test *testing.T, useHTTP bool) {
 		fixture := newFixture(test, useHTTP, "Germany")
-		reset := make(chan net.Conn, 1)
-		options := []tunnel.Option{tunnel.WithRootCAs(fixture.network.RootCAs()), tunnel.WithDialContext(
-			func(ctx context.Context, kind, address string) (net.Conn, error) {
-				connection, err := fixture.network.Dial(ctx, kind, address)
-				if err == nil {
-					reset <- connection
-				}
-				return connection, err
-			},
-		)}
-		var dialer tunnel.Dialer
-		var err error
-		if useHTTP {
-			dialer, err = tunnel.NewHTTPS("https://token.proxy.example", options...)
-		} else {
-			dialer, err = tunnel.NewSOCKS("socks5h://token:x@proxy.example:1080", options...)
-		}
-		if err != nil {
-			test.Fatal(err)
-		}
-		fixture.rotation.Use(0, dialer)
+		watched := watchedDialer{Dialer: fixture.exit("Germany"), made: make(chan net.Conn, 1)}
+		fixture.rotation.Use(0, watched)
 		fixture.network.AddSite("site.example", func(response http.ResponseWriter, request *http.Request) {
 			_ = http.NewResponseController(response).Flush()
 			<-request.Context().Done()
@@ -790,7 +819,7 @@ func TestAConnectionThatBreaksOff(test *testing.T) {
 			test.Fatal(err)
 		}
 		defer func() { _ = response.Body.Close() }()
-		_ = (<-reset).SetReadDeadline(time.Unix(1, 0)) // which looks like any other failure
+		_ = (<-watched.made).SetReadDeadline(time.Unix(1, 0)) // which looks like any other failure
 		if _, err := io.ReadAll(response.Body); err == nil {
 			test.Error("half a page was taken for all of it")
 		}
@@ -853,7 +882,7 @@ func TestUDP(test *testing.T) {
 	}
 	fixture.rotation.Suspend()
 	if _, err := program.Read(make([]byte, 1)); err == nil {
-		test.Error("the relay outlived its proxy")
+		test.Error("the relay outlived its place")
 	}
 	fixture.expectConnections(0)
 }
@@ -943,7 +972,7 @@ func TestNamesFromProgramsCannotDisturbTheTerminal(test *testing.T) {
 	}
 }
 
-func TestProxiesWithoutUDP(test *testing.T) {
+func TestPlacesWithoutUDP(test *testing.T) {
 	fixture := newFixture(test, false, "Germany")
 	fixture.rotation.Use(0, stuckDialer{})
 	if _, reply, _ := fixture.ask(socks5.Associate, socks5.Address{}); reply != socks5.CommandNotSupported {
@@ -953,13 +982,12 @@ func TestProxiesWithoutUDP(test *testing.T) {
 
 func TestTheSameFailureIsCounted(test *testing.T) {
 	fixture := newFixture(test, false, "Germany")
-	fixture.rotation.Fail(0, errors.New("no luck"))
 	for range 3 {
-		if _, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "site.example", Port: 80}); reply != socks5.GeneralFailure {
+		if _, reply, _ := fixture.ask(socks5.Connect, socks5.Address{Host: "missing.example", Port: 80}); reply != socks5.HostUnreachable {
 			test.Errorf("reply = %d", reply)
 		}
 	}
-	fixture.expectFailures(": none of the locations has a working proxy (3)")
+	fixture.expectFailures(`Germany: there's no website at "missing.example". Check the address (3)`)
 }
 
 func TestListenSkipsTakenPorts(test *testing.T) {

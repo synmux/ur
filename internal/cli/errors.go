@@ -94,10 +94,18 @@ func sentence(message string) string {
 	return message + "."
 }
 
+// The commands that show whether URnetwork made a change.
+const (
+	listOfProxies = "ur proxy list"
+	listOfDevices = "ur devices"
+)
+
 // unconfirmedChangeError is a change that URnetwork may or may not have made.
 type unconfirmedChangeError struct {
 	change string
-	cause  error
+	// list is the command that shows whether it did.
+	list  string
+	cause error
 }
 
 func (unconfirmed *unconfirmedChangeError) Error() string {
@@ -105,17 +113,18 @@ func (unconfirmed *unconfirmedChangeError) Error() string {
 	if isCancelled(unconfirmed.cause) {
 		cause = "you cancelled before URnetwork answered"
 	}
-	return "it isn't clear whether " + unconfirmed.change + ": " + cause + ". Check with `ur proxy list`"
+	return "it isn't clear whether " + unconfirmed.change + ": " + cause + ". Check with `" + unconfirmed.list + "`"
 }
 
 func (unconfirmed *unconfirmedChangeError) Unwrap() error { return unconfirmed.cause }
 
 // failedChange says which change failed. The attempt reads like "remove X" and
-// the change like "X was removed", for when URnetwork may have made it anyway.
-func failedChange(err error, attempt, change string) error {
+// the change like "X was removed", for when URnetwork may have made it anyway. Then
+// list is the command that shows whether it did.
+func failedChange(err error, attempt, change, list string) error {
 	var unknownOutcome *api.UnknownOutcomeError
 	if errors.As(err, &unknownOutcome) {
-		return &unconfirmedChangeError{change: change, cause: err}
+		return &unconfirmedChangeError{change: change, list: list, cause: err}
 	}
 	return fmt.Errorf("couldn't %s: %w", attempt, err)
 }

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,9 +22,12 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/google/uuid"
 
-	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/api/apitest"
+	"github.com/synmux/ur/internal/exit"
+	"github.com/synmux/ur/internal/exit/exittest"
+	"github.com/synmux/ur/internal/settings"
 	"github.com/synmux/ur/internal/tunnel/tunneltest"
 )
 
@@ -46,10 +51,75 @@ func (buffer *sharedBuffer) String() string {
 	return buffer.contents.String()
 }
 
+// muxFixture is ur with a stand-in for the connection to URnetwork.
+type muxFixture struct {
+	*fixture
+	sites *tunneltest.Network
+	// isEmpty makes places have nobody at first.
+	isEmpty bool
+
+	mutex    sync.Mutex
+	networks []*exittest.Network
+}
+
+func newMuxFixture(test *testing.T) *muxFixture {
+	test.Helper()
+	created := &muxFixture{fixture: newSignedInFixture(test), sites: tunneltest.New(test)}
+	created.sites.AddSite("site.example", respond(http.StatusOK, "the page"))
+	created.server.SetBalance("Pro", 0, 0, 0)
+	created.app.OpenNetwork = func(context.Context, string, string) (exit.Network, error) {
+		opened := exittest.New(created.sites)
+		if created.isEmpty {
+			opened.StartEmpty()
+		}
+		created.mutex.Lock()
+		defer created.mutex.Unlock()
+		created.networks = append(created.networks, opened)
+		return opened, nil
+	}
+	return created
+}
+
+// network returns the latest connection to URnetwork, of how many there were.
+func (fixture *muxFixture) network(count int) *exittest.Network {
+	fixture.test.Helper()
+	fixture.mutex.Lock()
+	defer fixture.mutex.Unlock()
+	if len(fixture.networks) != count {
+		fixture.test.Fatalf("ur connected %d times, want %d", len(fixture.networks), count)
+	}
+	return fixture.networks[count-1]
+}
+
+// deviceNames returns the sorted names of the devices that ur has on the account.
+func (fixture *muxFixture) deviceNames() []string {
+	var names []string
+	for _, device := range fixture.server.Devices() {
+		if device.ParentID == "" {
+			names = append(names, device.Name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (fixture *muxFixture) expectDevices(want ...string) {
+	fixture.test.Helper()
+	if names := fixture.deviceNames(); !slices.Equal(names, want) {
+		fixture.test.Errorf("the account has the devices %q, want %q", names, want)
+	}
+}
+
+// setClock gives ur a clock that is ahead by what the result holds.
+func (fixture *muxFixture) setClock() (elapsed *atomic.Int64) {
+	elapsed = &atomic.Int64{}
+	fixture.app.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+	return elapsed
+}
+
 // runningMux is a `ur mux` that a test talks to.
 type runningMux struct {
-	fixture *fixture
-	network *tunneltest.Network
+	fixture *muxFixture
 	stdout  sharedBuffer
 	stderr  sharedBuffer
 	keys    *io.PipeWriter
@@ -61,10 +131,10 @@ type runningMux struct {
 }
 
 // startMux runs `ur mux` and waits until it listens.
-func startMux(fixture *fixture, network *tunneltest.Network, arguments ...string) *runningMux {
+func startMux(fixture *muxFixture, arguments ...string) *runningMux {
 	fixture.test.Helper()
 	ctx, stop := context.WithCancel(context.Background())
-	started := &runningMux{fixture: fixture, network: network, stop: stop, ended: make(chan int, 1)}
+	started := &runningMux{fixture: fixture, stop: stop, ended: make(chan int, 1)}
 	app := *fixture.app
 	var keys *io.PipeReader
 	keys, started.keys = io.Pipe()
@@ -152,11 +222,11 @@ func (running *runningMux) get(address string) (string, error) {
 	client := &http.Client{
 		Timeout: longestMuxWait,
 		Transport: &http.Transport{
-			Proxy:             http.ProxyURL(running.localURL()),
-			TLSClientConfig:   &tls.Config{RootCAs: running.network.RootCAs(), MinVersion: tls.VersionTLS12},
-			DisableKeepAlives: true,
+			Proxy:           http.ProxyURL(running.localURL()),
+			TLSClientConfig: &tls.Config{RootCAs: running.fixture.sites.RootCAs(), MinVersion: tls.VersionTLS12},
 		},
 	}
+	defer client.CloseIdleConnections()
 	response, err := client.Get(address)
 	if err != nil {
 		return "", err
@@ -173,38 +243,28 @@ func (running *runningMux) mustGet(address string) {
 	}
 }
 
-// isThrough reports whether a connection went through a proxy, with the token
-// where the user's own network can't see it, as far as that is possible.
-func isThrough(reached tunneltest.Tunnel, record api.ProxyRecord) bool {
-	token := record.Access.Token
-	if reached.Authorization == "" {
-		return reached.User == token // SOCKS has no other way
-	}
-	credentials := base64.StdEncoding.EncodeToString([]byte(token + ":"))
-	return reached.Authorization == "Basic "+credentials && !strings.Contains(strings.ToLower(reached.Proxy), strings.ToLower(token))
+// expectOutput waits until `ur mux` has said something.
+func (running *runningMux) expectOutput(wanted string) {
+	running.fixture.test.Helper()
+	running.eventually(fmt.Sprintf("%q", wanted), func() bool { return strings.Contains(running.stderr.String(), wanted) })
 }
 
-// usedProxies returns the sorted names of the proxies that connections went
-// through.
-func (running *runningMux) usedProxies() []string {
+// usedPlaces returns the sorted names of the places that connections went through.
+func (running *runningMux) usedPlaces() []string {
 	var names []string
-	for _, reached := range running.network.Tunnels() {
-		for _, record := range running.fixture.server.Proxies() {
-			if isThrough(reached, record) {
-				names = append(names, record.DeviceName)
-			}
-		}
+	for _, reached := range running.fixture.sites.Tunnels() {
+		names = append(names, reached.User)
 	}
 	slices.Sort(names)
 	return names
 }
 
-func (fixture *fixture) proxyIDs() []string {
-	var identifiers []string
-	for _, record := range fixture.server.Proxies() {
-		identifiers = append(identifiers, record.ClientID)
+// failOnce has a website fail, which makes `ur mux` look for its device.
+func (running *runningMux) failOnce() {
+	running.fixture.test.Helper()
+	if page, err := running.get("https://missing.example"); err == nil {
+		running.fixture.test.Errorf("got %q from a website that doesn't exist", page)
 	}
-	return identifiers
 }
 
 // freePort returns a port that was free a moment ago. Another program may take
@@ -223,60 +283,60 @@ func TestMuxTakesTurnsBetweenPlaces(test *testing.T) {
 	for kind, options := range map[string]struct {
 		arguments []string
 		scheme    string
-		note      string
 	}{
-		"SOCKS": {nil, "socks5h", "The connection to URnetwork isn't encrypted, so your own network can see which websites you visit. With --http, it is encrypted.\n"},
-		"HTTP":  {[]string{"--http"}, "http", ""},
+		"SOCKS": {nil, "socks5h"},
+		"HTTP":  {[]string{"--http"}, "http"},
 	} {
 		test.Run(kind, func(test *testing.T) {
-			fixture, network := newFetchFixture(test)
-			fixture.server.AddProxy("mine", "ur: Germany", time.Now().Add(-day))
-			// Berlin is there twice, and gets one proxy.
-			arguments := append([]string{"--port", freePort(test), "-l", `germany, "berlin, germany" ,,`, "--locations=berlin,best"}, options.arguments...)
-			want := []string{"mine", "ur-mux-germany", "ur-mux-berlin", "ur-mux-best-available"}
-
-			running := startMux(fixture, network, arguments...)
+			fixture := newMuxFixture(test)
+			// Berlin is there twice, and gets one turn.
+			running := startMux(fixture, append([]string{
+				"--port", freePort(test), "-l", `germany, "berlin, germany" ,,`, "--locations=berlin,best",
+			}, options.arguments...)...)
 			for range 6 {
 				running.mustGet("https://site.example")
 			}
-			if names := fixture.proxyNames(); !slices.Equal(names, want) {
-				test.Errorf("the account has %q, want %q", names, want)
-			}
-			used := running.usedProxies()
-			if want := []string{
-				"ur-mux-berlin", "ur-mux-berlin", "ur-mux-best-available", "ur-mux-best-available", "ur-mux-germany", "ur-mux-germany",
-			}; !slices.Equal(used, want) {
+			const berlin = "Berlin, State of Berlin, Germany"
+			if used, want := running.usedPlaces(), []string{berlin, berlin, "Best available", "Best available", "Germany", "Germany"}; !slices.Equal(used, want) {
 				test.Errorf("the connections went through %q, want %q", used, want)
 			}
 			address := running.localURL()
 			if address.Scheme != options.scheme || address.Hostname() != "127.0.0.1" || running.stdout.String() != address.String()+"\n" {
 				test.Errorf("stdout = %q", running.stdout.String())
 			}
-			running.expectEnd(0)
-			report := kind + " proxy listening on port " + address.Port() + " of this computer"
-			places := "Locations: Germany; Berlin, State of Berlin, Germany; Best available, usually the United States.\n" + options.note + "Press Ctrl-C to stop.\n"
-			stderr := running.stderr.String()
-			if !strings.HasPrefix(stderr, "Created the proxy \"ur-mux-germany\", which `ur mux` will use again the next time.\n") ||
-				!strings.Contains(stderr, report) || !strings.Contains(stderr, places) || !strings.Contains(stderr, "Stopped after 6 connections, with ") {
-				test.Errorf("stderr = %q", stderr)
-			}
+			running.expectOutput("Best available is ready, in Iceland.\n")
 
-			before := fixture.proxyIDs()
-			running = startMux(fixture, network, arguments...)
-			running.mustGet("https://site.example")
+			// The account has one device, and a part of it is in each place.
+			added := fixture.server.Devices()
+			if len(added) != 4 || added[0].Name != "ur mux" || added[0].ParentID != "" {
+				test.Fatalf("the account has %+v", added)
+			}
+			var secrets []string
+			for _, part := range added[1:] {
+				secrets = append(secrets, part.Secret)
+				if part.ParentID != added[0].ClientID {
+					test.Errorf("%+v isn't a part of %+v", part, added[0])
+				}
+			}
+			network := fixture.network(1)
+			for _, opened := range network.Devices() {
+				if !slices.Contains(secrets, opened.Secret) {
+					test.Errorf("%s connected with %q, want one of %q", opened.Name, opened.Secret, secrets)
+				}
+			}
 			running.expectEnd(0)
-			if after := fixture.proxyIDs(); !slices.Equal(after, before) || strings.Contains(running.stderr.String(), "Created") {
-				test.Errorf("the second time, the proxies changed from %q to %q", before, after)
+			fixture.expectDevices()
+			if !network.IsClosed() {
+				test.Error("the connections to URnetwork are still there")
 			}
-
-			startMux(fixture, network, append(arguments, "--fresh")...).expectEnd(0)
-			after := fixture.proxyIDs()
-			if names := fixture.proxyNames(); !slices.Equal(names, want) || after[0] != before[0] {
-				test.Errorf("with --fresh, the account has %q, want %q", names, want)
-			}
-			for _, old := range before[1:] {
-				if slices.Contains(after, old) {
-					test.Errorf("--fresh kept the proxy %q of %q", old, before)
+			for _, want := range []string{
+				kind + " proxy listening on port " + address.Port() + " of this computer",
+				"Locations: Germany; " + berlin + "; Best available, usually your own country.\nPress Ctrl-C to stop.\n",
+				"Germany is ready.\n",
+				"Stopped after 6 connections, with ",
+			} {
+				if stderr := running.stderr.String(); !strings.Contains(stderr, want) {
+					test.Errorf("stderr = %q, want %q", stderr, want)
 				}
 			}
 		})
@@ -284,9 +344,9 @@ func TestMuxTakesTurnsBetweenPlaces(test *testing.T) {
 }
 
 func TestMuxUsesTheNextFreePort(test *testing.T) {
-	fixture, network := newFetchFixture(test)
+	fixture := newMuxFixture(test)
 	for arguments, lowest := range map[string]int{"--http": 6880, "": 6800} {
-		running := startMux(fixture, network, strings.Fields(arguments)...)
+		running := startMux(fixture, strings.Fields(arguments)...)
 		if port, err := strconv.Atoi(running.localURL().Port()); err != nil || port < lowest || port > lowest+50 {
 			test.Errorf("with %q, the port is %d, %v, want %d or a bit more", arguments, port, err, lowest)
 		}
@@ -297,7 +357,7 @@ func TestMuxUsesTheNextFreePort(test *testing.T) {
 	}
 	defer func() { _ = listener.Close() }()
 	taken := listener.Addr().(*net.TCPAddr).Port
-	running := startMux(fixture, network, "--port", strconv.Itoa(taken))
+	running := startMux(fixture, "--port", strconv.Itoa(taken))
 	running.mustGet("https://site.example")
 	running.expectEnd(0)
 	if want := fmt.Sprintf(" of this computer, because port %d is taken.\n", taken); !strings.Contains(running.stderr.String(), want) {
@@ -305,24 +365,23 @@ func TestMuxUsesTheNextFreePort(test *testing.T) {
 	}
 }
 
-func TestSeveralMuxesHaveTheirOwnProxies(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	first := startMux(fixture, network, "--port", freePort(test))
-	second := startMux(fixture, network, "--port", freePort(test))
-	third := startMux(fixture, network, "--port", freePort(test))
+func TestSeveralMuxesHaveTheirOwnDevices(test *testing.T) {
+	fixture := newMuxFixture(test)
+	first := startMux(fixture, "--port", freePort(test))
+	second := startMux(fixture, "--port", freePort(test))
+	third := startMux(fixture, "--port", freePort(test))
+	fixture.expectDevices("ur mux", "ur mux 2", "ur mux 3")
 	first.expectEnd(0)
-	fourth := startMux(fixture, network, "--port", freePort(test), "--fresh")
+	fixture.expectDevices("ur mux 2", "ur mux 3")
+	fourth := startMux(fixture, "--port", freePort(test))
+	fixture.expectDevices("ur mux", "ur mux 2", "ur mux 3")
 	for _, running := range []*runningMux{second, third, fourth} {
 		running.mustGet("https://site.example")
-	}
-	names := fixture.proxyNames()
-	if want := []string{"ur-mux-2-best-available", "ur-mux-3-best-available", "ur-mux-best-available"}; !slices.Equal(names, want) {
-		test.Errorf("the proxies are %q, want %q", names, want)
 	}
 }
 
 func TestMuxExplainsWhatIsWrong(test *testing.T) {
-	fixture, _ := newFetchFixture(test)
+	fixture := newMuxFixture(test)
 	for _, wrong := range []struct {
 		want      string
 		arguments []string
@@ -340,248 +399,297 @@ func TestMuxExplainsWhatIsWrong(test *testing.T) {
 	} {
 		fixture.mustFail(wrong.want, append([]string{"mux"}, wrong.arguments...)...)
 	}
-	if names := fixture.proxyNames(); len(names) != 0 {
-		test.Errorf("commands that failed made the proxies %q", names)
+	if added := len(fixture.server.Requests(apitest.PathCreateDevice)); added != 0 {
+		test.Errorf("commands that failed added %d devices", added)
 	}
 }
 
-func TestMuxWithoutSOCKSInThePlan(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	fixture.server.WithoutSOCKS()
-	fixture.mustFail("Your plan doesn't include SOCKS. Use `ur mux --http`, which works with every plan.", "mux", "--locations", "germany,berlin")
-	if names := fixture.proxyNames(); !slices.Equal(names, []string{"ur-mux-germany"}) {
-		test.Errorf("made %q before it noticed, want only the first proxy", names)
-	}
-	startMux(fixture, network, "--http", "--port", freePort(test), "--locations", "germany").mustGet("https://site.example")
-	if made := len(fixture.server.Requests(apitest.PathCreateProxy)); made != 1 {
-		test.Errorf("made %d proxies, want the first one to be used again", made)
-	}
-}
-
-func TestMuxWaitsWhenItMakesTooManyProxies(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	tooMany := apitest.Fault{Refusal: "Your plan allows 5 new proxies a minute.", RetryAfter: 0.01}
-	fixture.server.Fail(apitest.PathCreateProxy, tooMany, tooMany)
-	running := startMux(fixture, network, "--port", freePort(test))
+func TestMuxOnTheFreePlan(test *testing.T) {
+	fixture := newMuxFixture(test)
+	fixture.server.SetBalance("Free", 0, 0, 0)
+	fixture.mustFail("More than one location needs URnetwork's Pro plan. ur connects once for each location, "+
+		"and the Free plan is for 2 devices at a time. Choose one location, or see https://ur.io/products.", "mux", "--locations", "germany,berlin")
+	fixture.expectDevices()
+	running := startMux(fixture, "--port", freePort(test), "--locations", "germany,germany")
+	running.mustGet("https://site.example")
 	running.expectEnd(0)
-	want := strings.Repeat("URnetwork limits how many proxies you can make in a minute. Trying again in 1 second.\n", 2) + "Created the proxy "
-	if stderr := running.stderr.String(); !strings.HasPrefix(stderr, want) {
-		test.Errorf("stderr = %q, want %q first", stderr, want)
+
+	fixture.server.Fail(apitest.PathBalance, apitest.Fault{Refusal: "Not today."})
+	fixture.mustFail("Couldn't check your plan: Not today.", "mux", "--locations", "germany,berlin")
+}
+
+func TestMuxWaitsUntilSomebodyIsThere(test *testing.T) {
+	fixture := newMuxFixture(test)
+	fixture.isEmpty = true
+	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
+	got := make(chan error, 1)
+	go func() {
+		page, err := running.get("https://site.example")
+		if err == nil && page != "the page" {
+			err = fmt.Errorf("the page is %q", page)
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		test.Fatalf("a page came from nowhere: %v", err)
+	case <-time.After(400 * time.Millisecond): // more than one look at the places
+	}
+	fixture.network(1).Devices()[0].Join(1)
+	if err := <-got; err != nil {
+		test.Error(err)
+	}
+}
+
+func TestMuxRemovesWhatTheLastOneLeft(test *testing.T) {
+	fixture := newMuxFixture(test)
+	running := startMux(fixture, "--port", freePort(test))
+	left := fixture.server.Devices()[0].ClientID
+	fixture.server.Fail(apitest.PathRemoveDevice, apitest.Fault{Refusal: "Not today."})
+	running.expectEnd(1)
+	fixture.expectDevices("ur mux")
+	want := "Error: Couldn't remove `ur mux` from your devices, so the next `ur mux` on this computer does that, " +
+		"or URnetwork after about 30 days: Not today.\n"
+	if stderr := running.stderr.String(); !strings.HasSuffix(stderr, want) {
+		test.Errorf("stderr = %q, want %q", stderr, want)
 	}
 
-	fixture.server.Fail(apitest.PathCreateProxy, tooMany, tooMany, tooMany, tooMany)
-	fixture.mustFail("Couldn't create the proxy \"ur-mux-germany\": Your plan allows 5 new proxies a minute.", "mux", "--locations", "germany")
-	tooMany.RetryAfter = 3600
-	fixture.server.Fail(apitest.PathCreateProxy, tooMany)
-	fixture.mustFail("Couldn't create the proxy \"ur-mux-germany\": Your plan allows 5 new proxies a minute.", "mux", "--locations", "germany")
+	running = startMux(fixture, "--port", freePort(test))
+	fixture.expectDevices("ur mux")
+	if added := fixture.server.Devices()[0].ClientID; added == left {
+		test.Error("the old device is still there")
+	}
+	running.expectEnd(0)
+	fixture.expectDevices()
+	if left, err := filepath.Glob(filepath.Join(fixture.settingsPath(), "*.device")); err != nil || len(left) != 0 {
+		test.Errorf("ur left %q, %v", left, err)
+	}
+}
+
+func (fixture *muxFixture) settingsPath() string {
+	fixture.test.Helper()
+	path, err := fixture.app.Settings.Path()
+	if err != nil {
+		fixture.test.Fatal(err)
+	}
+	return path
+}
+
+func TestMuxWithAStrangeRecord(test *testing.T) {
+	fixture := newMuxFixture(test)
+	for contents, removals := range map[string]int{
+		"":               1,
+		"not an ID":      1,
+		uuid.NewString(): 2, // which the account doesn't have
+	} {
+		before := len(fixture.server.Requests(apitest.PathRemoveDevice))
+		if err := os.WriteFile(filepath.Join(fixture.settingsPath(), "mux-1.device"), []byte(contents), 0o600); err != nil {
+			test.Fatal(err)
+		}
+		startMux(fixture, "--port", freePort(test)).expectEnd(0)
+		if made := len(fixture.server.Requests(apitest.PathRemoveDevice)) - before; made != removals {
+			test.Errorf("with %q, ur asked for %d removals, want %d", contents, made, removals)
+		}
+	}
+}
+
+func TestMuxWithoutASettingsFolder(test *testing.T) {
+	fixture := newMuxFixture(test)
+	inTheWay := filepath.Join(test.TempDir(), "file")
+	if err := os.WriteFile(inTheWay, nil, 0o600); err != nil {
+		test.Fatal(err)
+	}
+	fixture.app.EnvironmentToken = fixture.savedToken()
+	fixture.app.Settings = settings.NewDirectory(filepath.Join(inTheWay, "ur"))
+	first := startMux(fixture, "--port", freePort(test))
+	second := startMux(fixture, "--port", freePort(test))
+	fixture.expectDevices("ur mux", "ur mux")
+	first.mustGet("https://site.example")
+	second.expectEnd(0)
+	first.mustGet("https://site.example")
+}
+
+func TestMuxLeavesNothingBehindWhenItCannotStart(test *testing.T) {
+	fixture := newMuxFixture(test)
+	var requests atomic.Int64
+	fixture.server.Before(apitest.PathCreateDevice, func() {
+		if requests.Add(1) == 2 { // a part
+			fixture.server.Fail(apitest.PathCreateDevice, apitest.Fault{Refusal: "Not today."})
+		}
+	})
+	fixture.mustFail("Couldn't connect to URnetwork: Not today.", "mux", "--locations", "germany")
+	fixture.expectDevices()
+
+	fixture.server.Fail(apitest.PathCreateDevice, apitest.Fault{Refusal: "You're using all 2 of your devices."})
+	fixture.mustFail("Couldn't add `ur mux` to your devices: You're using all 2 of your devices.", "mux")
+	fixture.server.Fail(apitest.PathCreateDevice, apitest.Fault{Status: http.StatusOK, Body: "{}"})
+	fixture.mustFail("It isn't clear whether `ur mux` was added to your devices: URnetwork's answer has no device in it. Check with `ur devices`.", "mux")
+
+	fixture.app.OpenNetwork = func(context.Context, string, string) (exit.Network, error) { return nil, errors.New("no luck") }
+	fixture.mustFail("No luck.", "mux")
+	fixture.expectDevices()
 }
 
 func TestStoppingMuxBeforeItListens(test *testing.T) {
-	fixture, network := newFetchFixture(test)
+	fixture := newMuxFixture(test)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	fixture.server.Before(apitest.PathListProxies, cancel)
+	var requests atomic.Int64
+	fixture.server.Before(apitest.PathCreateDevice, func() {
+		if requests.Add(1) == 2 {
+			cancel()
+		}
+	})
 	if exitCode := fixture.app.Run(ctx, []string{"mux", "--port", freePort(test)}); exitCode != 130 || fixture.stderr.String() != "Cancelled.\n" {
 		test.Errorf("exit %d, stderr = %q", exitCode, fixture.stderr.String())
 	}
-	if len(network.Tunnels()) != 0 || fixture.stdout.String() != "" {
+	if fixture.stdout.String() != "" {
 		test.Errorf("stdout = %q", fixture.stdout.String())
 	}
+	fixture.expectDevices()
 }
 
 func TestMuxPrintsFailures(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	network.Refuse("down.example:443", http.StatusBadGateway, "dial tcp: connection refused")
-	network.Refuse("gone.example:443", http.StatusBadGateway, "Proxy device does not exist.")
-	running := startMux(fixture, network, "--http", "--port", freePort(test), "--locations", "germany")
+	fixture := newMuxFixture(test)
+	fixture.sites.RefuseSite("down.example:443")
+	running := startMux(fixture, "--http", "--port", freePort(test), "--locations", "germany")
 	for range 3 {
 		if page, err := running.get("https://down.example"); err == nil {
 			test.Errorf("got %q from a website that is down", page)
 		}
 	}
-	running.eventually("the failure", func() bool { return strings.Contains(running.stderr.String(), "down.example") })
-	if page, err := running.get("https://gone.example"); err == nil {
-		test.Errorf("got %q through a proxy that is gone", page)
-	}
-	running.eventually("the place that is out of use", func() bool {
-		return strings.Contains(running.stderr.String(), "  Germany: the proxy doesn't exist any more\n") &&
-			strings.Contains(running.stderr.String(), "  none of the locations has a working proxy\n") &&
-			strings.Contains(running.stderr.String(), "\nGermany is out of use. The proxy doesn't exist any more. Start `ur mux` again to make a new one.\n")
-	})
-	running.expectEnd(0)
-	if count := strings.Count(running.stderr.String(), "  Germany: down.example:443 refused the connection"); count != 1 {
-		test.Errorf("the same failure was printed %d times: %s", count, running.stderr.String())
-	}
-}
-
-func TestMuxPrintsAFailureJustBeforeTheEnd(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
+	running.expectOutput("  Germany: down.example:443 refused the connection")
 	running.failOnce()
-	running.expectEnd(0)
-	if want := "  Germany: URnetwork couldn't reach missing.example:443."; !strings.Contains(running.stderr.String(), want) {
-		test.Errorf("stderr = %q, want %q", running.stderr.String(), want)
+	running.expectEnd(0) // which prints what has just happened
+	stderr := running.stderr.String()
+	if want := "  Germany: there's no website at \"missing.example\". Check the address\n"; !strings.Contains(stderr, want) {
+		test.Errorf("stderr = %q, want %q", stderr, want)
+	}
+	if count := strings.Count(stderr, "refused the connection"); count != 1 {
+		test.Errorf("the same failure was printed %d times: %s", count, stderr)
 	}
 }
 
-func TestMuxNoticesAProxyThatWasRemoved(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany,berlin")
-	fixture.mustRun("proxy", "remove", "ur-mux-germany", "--yes")
-	// URnetwork's SOCKS proxy gives this answer for a proxy that is gone too.
-	for range 2 {
-		if page, err := running.get("https://missing.example"); err == nil {
-			test.Errorf("got %q from a website that doesn't exist", page)
-		}
-	}
-	running.eventually("the place that is out of use", func() bool {
-		return strings.Contains(running.stderr.String(), "\nGermany is out of use. Somebody removed its proxy. Start `ur mux` again to make a new one.\n")
-	})
-	for range 3 {
-		running.mustGet("https://site.example")
-	}
-	running.expectEnd(0)
-	if strings.Contains(running.stderr.String(), "Berlin, State of Berlin, Germany is out of use") {
-		test.Errorf("a proxy that is still there went out of use: %s", running.stderr.String())
-	}
-}
+func TestMuxSaysWhichPlacesWork(test *testing.T) {
+	fixture := newMuxFixture(test)
+	elapsed := fixture.setClock()
+	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
+	running.expectOutput("Germany is ready.\n")
+	germany := fixture.network(1).Devices()[0]
 
-func TestFreshRemovesTheProxiesOfOtherPlaces(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	for name, note := range map[string]string{
-		"mine": "ur: Japan", "ur-fetch-japan": "ur fetch: Japan", "ur-mux-2-japan": "ur mux 2: Japan", "ur-mux-japan": "ur mux: Japan",
-	} {
-		fixture.server.AddProxy(name, note, time.Now().Add(-day))
+	germany.Leave(exit.ErrCutOff)
+	time.Sleep(400 * time.Millisecond) // which is too short to mention
+	elapsed.Add(int64(time.Minute))
+	running.expectOutput("Germany is out of use. There is no way to URnetwork at the moment. Check your Internet connection.\n")
+	if page, err := running.get("https://site.example"); err == nil {
+		test.Errorf("got %q from nowhere", page)
 	}
-	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany", "--fresh")
-	names := fixture.proxyNames()
-	slices.Sort(names)
-	if want := []string{"mine", "ur-fetch-japan", "ur-mux-2-japan", "ur-mux-germany"}; !slices.Equal(names, want) {
-		test.Errorf("the account has %q, want %q", names, want)
-	}
-	// A plan can have room for only one proxy.
-	if want := "Removed the old proxy \"ur-mux-japan\".\nCreated the proxy \"ur-mux-germany\""; !strings.Contains(running.stderr.String(), want) {
-		test.Errorf("stderr = %q, want %q", running.stderr.String(), want)
-	}
-}
+	running.expectOutput("  none of the locations works at the moment\n")
 
-func TestMuxPrefersTheNewestProxy(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	fixture.server.AddProxy("newer", "ur mux: Germany", time.Now().Add(-time.Hour))
-	fixture.server.AddProxy("older", "ur mux: Germany", time.Now().Add(-day))
-	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
+	germany.Join(1)
+	running.eventually("a place that is back", func() bool { return strings.Count(running.stderr.String(), "Germany is ready.\n") == 2 })
 	running.mustGet("https://site.example")
-	if used := running.usedProxies(); !slices.Equal(used, []string{"newer"}) {
-		test.Errorf("the connection went through %q", used)
+	germany.SetTrouble(exit.ErrNoData)
+	running.expectOutput("Germany is ready, but connections may fail. Your account has no data left. Run `ur account` to see how much it has.\n")
+	running.expectEnd(0)
+	if stderr := running.stderr.String(); strings.Count(stderr, "Germany is") != 4 {
+		test.Errorf("ur repeated itself: %s", stderr)
+	}
+}
+
+func TestMuxNoticesThatItsDeviceWasRemoved(test *testing.T) {
+	fixture := newMuxFixture(test)
+	elapsed := fixture.setClock()
+	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
+	running.failOnce()
+	running.eventually("a look at the devices", func() bool { return len(fixture.server.Requests(apitest.PathDevices)) == 1 })
+	running.mustGet("https://site.example")
+
+	fixture.server.RemoveDevice(fixture.server.Devices()[0].ClientID)
+	running.failOnce()
+	time.Sleep(600 * time.Millisecond) // for another look, which would be too early
+	if asked := len(fixture.server.Requests(apitest.PathDevices)); asked != 1 {
+		test.Errorf("ur asked for the devices %d times within 30 seconds", asked)
+	}
+	elapsed.Add(int64(time.Minute))
+	running.expectOutput("Germany is out of use. Somebody removed `ur mux` from your devices. Start `ur mux` again to connect again.\n")
+	if page, err := running.get("https://site.example"); err == nil {
+		test.Errorf("got %q without a device", page)
+	}
+	running.eventually("the end of the connection", fixture.network(1).IsClosed)
+	running.expectEnd(0)
+	if removals := len(fixture.server.Requests(apitest.PathRemoveDevice)); removals != 0 {
+		test.Errorf("ur tried to remove its device %d times, but it is gone", removals)
 	}
 }
 
 func TestMuxStaysWithItsAccount(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	var elapsed atomic.Int64
-	fixture.app.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+	fixture := newMuxFixture(test)
+	elapsed := fixture.setClock()
 	first := fixture.savedToken()
 	renewed := apitest.Token(time.Now().Add(60 * day))
 	other := apitest.TokenFor("other-network", time.Now().Add(60*day))
-	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
-	fixture.mustRun("proxy", "remove", "ur-mux-germany", "--yes")
+	running := startMux(fixture, "--port", freePort(test), "--locations", "germany")
 
 	// The user signs in to another account. Much later, the first sign-in gets old.
 	fixture.saveToken(other)
 	fixture.server.RenewWith(first, renewed)
 	elapsed.Store(int64(20 * day))
-	if page, err := running.get("https://missing.example"); err == nil {
-		test.Errorf("got %q from a website that doesn't exist", page)
-	}
-	running.eventually("the place that is out of use", func() bool { return strings.Contains(running.stderr.String(), "Germany is out of use.") })
-	requests := fixture.server.Requests(apitest.PathListProxies)
-	if used := requests[len(requests)-1].Header.Get("Authorization"); used != "Bearer "+renewed {
-		test.Errorf("ur mux asked for the proxies with %q, want its own sign-in, renewed", used)
+	running.expectEnd(0)
+	fixture.expectDevices()
+	removals := fixture.server.Requests(apitest.PathRemoveDevice)
+	if used := removals[len(removals)-1].Header.Get("Authorization"); used != "Bearer "+renewed {
+		test.Errorf("ur mux removed its device with %q, want its own sign-in, renewed", used)
 	}
 	if fixture.savedToken() != other {
 		test.Error("ur mux replaced the sign-in to the other account")
 	}
 }
 
-// startMuxWithClock runs `ur mux` with its display, and with a clock that is ahead
-// by what elapsed holds.
-func startMuxWithClock(test *testing.T, elapsed *atomic.Int64) *runningMux {
-	test.Helper()
-	fixture, network := newFetchFixture(test)
+// startMuxScreen runs `ur mux` with its display.
+func startMuxScreen(fixture *muxFixture, arguments ...string) *runningMux {
+	fixture.test.Helper()
 	fixture.app.Interactive = true
-	fixture.app.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
-	running := startMux(fixture, network, "--port", freePort(test), "--locations", "germany")
-	running.waitForScreen("SOCKS proxy listening on port ")
+	running := startMux(fixture, append([]string{"--port", freePort(fixture.test)}, arguments...)...)
+	running.waitForScreen(" proxy listening on port ")
 	return running
 }
 
-// failOnce has a website fail, which makes `ur mux` look at the account's proxies.
-func (running *runningMux) failOnce() {
-	running.fixture.test.Helper()
-	if page, err := running.get("https://missing.example"); err == nil {
-		running.fixture.test.Errorf("got %q from a website that doesn't exist", page)
-	}
-}
+func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
+	fixture := newMuxFixture(test)
+	elapsed := fixture.setClock()
+	running := startMuxScreen(fixture, "--locations", "germany")
+	fixture.server.RemoveDevice(fixture.server.Devices()[0].ClientID)
 
-// holdNext holds back the answer to the next request to a path. It returns
-// whether there is one, and a function that lets it go.
-func (running *runningMux) holdNext(path string) (isHeld func() bool, release func()) {
+	// While ur asks for its devices, the user presses n.
 	var requests atomic.Int64
 	released := make(chan struct{})
-	release = sync.OnceFunc(func() { close(released) })
-	running.fixture.test.Cleanup(release)
-	running.fixture.server.After(path, func() {
+	release := sync.OnceFunc(func() { close(released) })
+	test.Cleanup(release)
+	fixture.server.After(apitest.PathDevices, func() {
 		if requests.Add(1) == 1 {
 			<-released
 		}
 	})
-	return func() bool { return requests.Load() > 0 }, release
-}
-
-func TestMuxAsksAgainAfterAnOutdatedList(test *testing.T) {
-	var elapsed atomic.Int64
-	running := startMuxWithClock(test, &elapsed)
-	isHeld, release := running.holdNext(apitest.PathListProxies)
 	running.failOnce()
-	running.eventually("a request for the proxies", isHeld)
+	running.eventually("a request for the devices", func() bool { return requests.Load() == 1 })
 	running.press("n")
-	running.waitForScreen("The proxies are new since ")
-	asked := len(running.fixture.server.Requests(apitest.PathListProxies))
-	elapsed.Store(int64(time.Minute))
+	running.waitForScreen("The addresses are new since ")
 	release()
-	running.eventually("another request for the proxies", func() bool {
-		return len(running.fixture.server.Requests(apitest.PathListProxies)) > asked
-	})
-	running.mustGet("https://site.example") // the new proxy is still in use
+	time.Sleep(600 * time.Millisecond)
+	running.mustGet("https://site.example") // because the list says nothing about now
+	elapsed.Add(int64(time.Minute))
+	running.waitForScreen("out of use: Somebody removed `ur mux` from your devices.")
 }
 
-func TestMuxRenewsItsSignInOnce(test *testing.T) {
-	var elapsed atomic.Int64
-	running := startMuxWithClock(test, &elapsed)
-	running.fixture.server.RenewWith(running.fixture.savedToken(), apitest.Token(time.Now().Add(60*day)))
-	isHeld, release := running.holdNext(apitest.PathRenew)
-	elapsed.Store(int64(20 * day))
-	running.failOnce()
-	running.eventually("a renewal", isHeld)
-	running.press("n")
-	running.waitForScreen("Making new proxies")
-	time.Sleep(100 * time.Millisecond) // for a second renewal, which mustn't come
-	release()
-	running.waitForScreen("The proxies are new since ")
-	if count := len(running.fixture.server.Requests(apitest.PathRenew)); count != 1 {
-		test.Errorf("ur mux renewed its sign-in %d times", count)
-	}
-}
-
-func TestMuxScreenMakesNewProxies(test *testing.T) {
-	fixture, network := newFetchFixture(test)
-	fixture.app.Interactive = true
-	network.AddServer("server.example:993", "ready ", func(connection net.Conn) { _, _ = io.Copy(io.Discard, connection) })
-	running := startMux(fixture, network, "--http", "--port", freePort(test), "--locations", "germany,berlin")
-	running.waitForScreen("HTTP proxy listening on port ")
+func TestMuxScreenGetsNewAddresses(test *testing.T) {
+	fixture := newMuxFixture(test)
+	fixture.sites.AddServer("server.example:993", "ready ", func(connection net.Conn) { _, _ = io.Copy(io.Discard, connection) })
+	running := startMuxScreen(fixture, "--http", "--locations", "germany,berlin,best")
+	running.waitForScreen("ready, in Iceland")
 	running.mustGet("https://site.example")
 
-	// A long connection doesn't survive its proxy.
+	// A long connection doesn't survive the change.
 	connection, err := net.Dial("tcp", running.localURL().Host)
 	if err != nil {
 		test.Fatal(err)
@@ -598,46 +706,25 @@ func TestMuxScreenMakesNewProxies(test *testing.T) {
 		received += string(greeting[:count])
 	}
 
-	before := fixture.proxyIDs()
+	devices := fixture.network(1).Devices()
+	var before []exit.Person
+	for _, device := range devices {
+		before = append(before, device.People()...)
+	}
 	running.press("n")
 	if _, err := io.ReadAll(connection); err != nil && !strings.Contains(err.Error(), "reset") {
 		test.Errorf("the old connection ended with %v", err)
 	}
-	isReplaced := func() bool {
-		after := fixture.proxyIDs()
-		return len(after) == 2 && !slices.ContainsFunc(after, func(identifier string) bool { return slices.Contains(before, identifier) })
+	running.waitForScreen("The addresses are new since ")
+	for _, device := range devices {
+		for _, person := range device.People() {
+			if slices.Contains(before, person) {
+				test.Errorf("%s still uses %+v", device.Name, person)
+			}
+		}
 	}
-	running.eventually("two new proxies", isReplaced)
 	running.mustGet("https://site.example")
-	names := fixture.proxyNames()
-	slices.Sort(names)
-	if want := []string{"ur-mux-berlin", "ur-mux-germany"}; !slices.Equal(names, want) {
-		test.Errorf("the new proxies are %q, want %q", names, want)
-	}
-
-	running.waitForScreen("The proxies are new since")
-
-	// When the old proxies can't be removed, they stay in use.
-	before = fixture.proxyIDs()
-	refusal := apitest.Fault{Refusal: "Not today."}
-	fixture.server.Fail(apitest.PathRemoveProxy, refusal, refusal)
-	running.press("n")
-	running.waitForScreen("Some proxies are still the old ones. Couldn't remove the old proxy \"ur-mux-germany\": Not today. Press n")
-	running.mustGet("https://site.example")
-	if after := fixture.proxyIDs(); !slices.Equal(after, before) {
-		test.Errorf("the proxies changed from %q to %q", before, after)
-	}
-
-	// When it goes wrong later, another press repairs it.
-	fixture.server.Fail(apitest.PathCreateProxy, refusal, refusal)
-	running.press("n")
-	running.waitForScreen("A location is out of use.")
-	if page, err := running.get("https://site.example"); err == nil || len(fixture.proxyIDs()) != 0 {
-		test.Errorf("got %q without a proxy, and the account has %q", page, fixture.proxyNames())
-	}
-	running.press("N")
-	running.eventually("two proxies again", func() bool { return len(fixture.proxyIDs()) == 2 })
-	running.mustGet("https://site.example")
+	fixture.expectDevices("ur mux")
 
 	running.press("q")
 	select {
@@ -649,4 +736,29 @@ func TestMuxScreenMakesNewProxies(test *testing.T) {
 	case <-time.After(longestMuxWait):
 		test.Error("q didn't stop ur mux")
 	}
+	fixture.expectDevices()
+}
+
+func TestMuxScreenConnectsAgain(test *testing.T) {
+	fixture := newMuxFixture(test)
+	running := startMuxScreen(fixture, "--locations", "germany,berlin")
+	fixture.server.RemoveDevice(fixture.server.Devices()[0].ClientID)
+	running.failOnce()
+	running.waitForScreen("out of use: Somebody removed `ur mux` from your devices.")
+	running.waitForScreen("Press n to connect again.")
+
+	fixture.server.Fail(apitest.PathCreateDevice, apitest.Fault{Refusal: "Not today."})
+	running.press("n")
+	running.waitForScreen("Couldn't add `ur mux` to your devices: Not today. Press n to try again.")
+	running.waitForScreen("out of use: Somebody removed `ur mux` from your devices.")
+
+	running.press("N")
+	running.waitForScreen("The addresses are new since ")
+	running.mustGet("https://site.example")
+	fixture.expectDevices("ur mux")
+	if opened := len(fixture.network(2).Devices()); opened != 2 {
+		test.Errorf("ur connected to %d places, want 2", opened)
+	}
+	running.expectEnd(0)
+	fixture.expectDevices()
 }

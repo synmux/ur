@@ -13,8 +13,6 @@ import (
 	"github.com/synmux/ur/internal/api"
 	"github.com/synmux/ur/internal/location"
 	"github.com/synmux/ur/internal/mux"
-	"github.com/synmux/ur/internal/proxy"
-	"github.com/synmux/ur/internal/settings"
 )
 
 const (
@@ -24,6 +22,9 @@ const (
 
 	// failureRepeatInterval is how soon the same failure is printed again.
 	failureRepeatInterval = time.Minute
+
+	// freePlan is what api.Balance calls the plan that costs nothing.
+	freePlan = "Free"
 )
 
 // muxChoices are the options of `ur mux`.
@@ -33,7 +34,6 @@ type muxChoices struct {
 	locations []string
 	useHTTP   bool
 	port      int
-	fresh     bool
 }
 
 func (app *App) muxCommand() *cobra.Command {
@@ -44,15 +44,15 @@ func (app *App) muxCommand() *cobra.Command {
 		Short: "Run a proxy on this computer that takes turns between places",
 		Long: "Run a proxy on this computer that sends each new connection through another place, in a random order.\n\n" +
 			"Point a program at the URL that ur shows. Every program on this computer can use it, and no other computer can. " +
-			"ur makes a proxy on your account for each place, and uses it again the next time. " +
-			"You can run `ur mux` several times at once. Each one has proxies of its own.\n\n" +
-			"It is a SOCKS proxy unless you add --http. " +
-			"With SOCKS, the connection to URnetwork isn't encrypted, so your own network can see which websites you visit. It needs a Pro plan. " +
-			"With --http that connection is encrypted, and every plan has it.\n\n" +
-			"While it runs, press n to replace its proxies with new ones. That briefly interrupts every connection. " +
+			"It works with every plan, but more than one location needs Pro. " +
+			"You can run `ur mux` several times at once.\n\n" +
+			"It is a SOCKS proxy, which carries UDP too, unless you add --http. " +
+			"Either way, the connection to URnetwork is encrypted. " +
+			"While `ur mux` runs, it is one of the devices on your account.\n\n" +
+			"Press n to get other addresses in the same places. That briefly interrupts every connection. " +
 			"Press q or Ctrl-C to stop.",
 		Example: "ur mux\nur mux --locations germany,japan,iceland\nur mux --locations 'berlin,\"atlanta, georgia\"' --http\n" +
-			"ur mux --port 1080 --fresh",
+			"ur mux --port 1080",
 		Args: func(_ *cobra.Command, arguments []string) error {
 			if len(arguments) == 0 {
 				return nil
@@ -86,7 +86,6 @@ func (app *App) muxCommand() *cobra.Command {
 	command.Flags().IntVarP(&choices.port, "port", "p", 0, fmt.Sprintf(
 		"Listen on this port, or on the next free one (default: %d, or %d with --http)", defaultMuxSOCKSPort, defaultMuxHTTPPort,
 	))
-	command.Flags().BoolVar(&choices.fresh, "fresh", false, "Replace the proxies from the last time with new ones")
 	return command
 }
 
@@ -131,18 +130,21 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 	if err != nil {
 		return err
 	}
-	number, release := app.claimMuxNumber()
-	defer release()
-	// Programs that connect while the proxies are being made have to wait.
+	if err := checkPlanForPlaces(ctx, client, len(places)); err != nil {
+		return err
+	}
+	claim := app.claimMux()
+	defer claim.release()
+	// Programs that connect before a place is ready have to wait.
 	listeners, port, err := mux.Listen(ctx, choices.port)
 	if err != nil {
 		return err
 	}
 	running, stop := context.WithCancel(ctx)
 	defer stop()
-	session := newMuxSession(running, app, proxy.ForMux(number), places, choices)
+	session := newMuxSession(running, app, claim, places, choices)
 	session.port, session.signIn = port, signIn
-	if err := session.prepare(running, client, choices.fresh); err != nil {
+	if err := session.start(running, client); err != nil {
 		for _, listener := range listeners {
 			_ = listener.Close()
 		}
@@ -154,15 +156,33 @@ func (app *App) runMux(ctx context.Context, choices muxChoices) error {
 		defer stop() // there is nothing left to show
 		served <- session.server.Serve(running, listeners)
 	}()
-	session.background.Go(func() { session.watchProxies(running) })
+	session.background.Go(func() { session.watchPlaces(running) })
+	session.background.Go(func() { session.watchDevice(running) })
 	err = app.showMux(running, session)
 	stop()
 	session.background.Wait()
 	err = errors.Join(err, <-served)
 	traffic := session.monitor.Status()
-	app.note("Stopped after %s, with %s received and %s sent. The proxies stay on your account for the next time.",
+	app.note("Stopped after %s, with %s received and %s sent.",
 		countOf(traffic.Total, "connection"), formatBytes(traffic.Received), formatBytes(traffic.Sent))
-	return err
+	return errors.Join(err, session.end(ctx))
+}
+
+// checkPlanForPlaces refuses several places on the Free plan. That is ur's own rule,
+// to stay within what the plan is meant for. URnetwork wouldn't notice.
+func checkPlanForPlaces(ctx context.Context, client *api.Client, count int) error {
+	if count == 1 {
+		return nil
+	}
+	balance, err := client.Balance(ctx)
+	if err != nil {
+		return fmt.Errorf("couldn't check your plan: %w", err)
+	}
+	if balance.Plan != freePlan {
+		return nil
+	}
+	return errors.New("more than one location needs URnetwork's Pro plan. ur connects once for each location, " +
+		"and the Free plan is for 2 devices at a time. Choose one location, or see https://ur.io/products")
 }
 
 // countOf says how many there are of something.
@@ -201,23 +221,6 @@ func (app *App) chooseMuxPlaces(ctx context.Context, client *api.Client, names [
 	return places, nil
 }
 
-// claimMuxNumber returns the lowest number that no other `ur mux` on this
-// computer has, until it is released. It keeps them from replacing each other's
-// proxies.
-func (app *App) claimMuxNumber() (number int, release func()) {
-	for number = 1; ; number++ {
-		release, err := app.Settings.Claim(fmt.Sprintf("mux-%d.lock", number))
-		switch {
-		case err == nil:
-			return number, release
-		case !errors.Is(err, settings.ErrBusy):
-			// Sharing proxies is better than none, such as in a container without
-			// a home folder.
-			return 1, func() {}
-		}
-	}
-}
-
 // showMux shows what goes on until the user has had enough.
 func (app *App) showMux(ctx context.Context, session *muxSession) error {
 	if !app.Interactive || !app.StdoutIsTerminal {
@@ -230,24 +233,22 @@ func (app *App) showMux(ctx context.Context, session *muxSession) error {
 	}
 	app.note("%s", session.describePort())
 	app.note("Locations: %s.", strings.Join(session.descriptions(), "; "))
-	if !session.useHTTP {
-		app.note("%s", unencryptedNote)
-	}
 	app.note("Press Ctrl-C to stop.")
-	app.printMuxFailures(ctx, session)
+	app.printMuxEvents(ctx, session)
 	return nil
 }
 
-// printMuxFailures prints each failure when it is new, and now and then while it
-// goes on. At the end, it looks once more, for what has just happened.
-func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
+// printMuxEvents prints when a place becomes ready or stops working. It prints each
+// failure when it is new, and now and then while it goes on. At the end, it looks
+// once more, for what has just happened.
+func (app *App) printMuxEvents(ctx context.Context, session *muxSession) {
 	type printedFailure struct {
 		count int
 		at    time.Time
 	}
 	started := app.Now() // times without a date are from this day
 	printed := map[string]printedFailure{}
-	hasPlaceFailed := make([]bool, len(session.places))
+	described := make([]string, len(session.places))
 	ticker := time.NewTicker(failureCheckInterval)
 	defer ticker.Stop()
 	for isRunning := true; isRunning; {
@@ -256,8 +257,16 @@ func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
 		case <-ctx.Done():
 			isRunning = false
 		}
+		shown := session.snapshot()
+		for index, place := range shown.places {
+			kind, line := app.describeMuxPlace(place)
+			if kind != "" && kind != described[index] {
+				app.note("%s", line)
+				described[index] = kind
+			}
+		}
 		remembered := map[string]printedFailure{}
-		for _, failure := range session.monitor.Status().Failures {
+		for _, failure := range shown.traffic.Failures {
 			key := failure.Place + "\n" + failure.Message
 			last, isKnown := printed[key]
 			if !isKnown || failure.Count > last.count && app.Now().Sub(last.at) >= failureRepeatInterval {
@@ -267,14 +276,25 @@ func (app *App) printMuxFailures(ctx context.Context, session *muxSession) {
 			remembered[key] = last
 		}
 		printed = remembered
-		for index, place := range session.rotation.Status() {
-			hasFailed := place.State == mux.Failed
-			if hasFailed && !hasPlaceFailed[index] {
-				app.note("%s is out of use. %s Start `ur mux` again to make a new one.", place.Name, app.explain(place.Problem))
-			}
-			hasPlaceFailed[index] = hasFailed
-		}
 	}
+}
+
+// describeMuxPlace says in a line how a place is doing. The kind is the same for
+// lines that aren't worth another one, and empty for a place that is connecting.
+func (app *App) describeMuxPlace(place muxPlace) (kind, line string) {
+	switch {
+	case place.State == mux.Changing:
+		return "", ""
+	case errors.Is(place.Problem, errDeviceRemoved):
+		return "removed", place.Name + " is out of use. " + app.explain(place.Problem) + " Start `ur mux` again to connect again."
+	case place.State == mux.Failed:
+		return "failed", place.Name + " is out of use. " + app.explain(place.Problem)
+	case place.Problem != nil:
+		return "doubtful", place.Name + " is ready, but connections may fail. " + app.explain(place.Problem)
+	case place.where != "":
+		return "ready", place.Name + " is ready, in " + place.where + "."
+	}
+	return "ready", place.Name + " is ready."
 }
 
 // describeMuxFailure says what went wrong, where, and how often.

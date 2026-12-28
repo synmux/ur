@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,14 @@ func newFetchFixture(test *testing.T) (*fixture, *tunneltest.Network) {
 	fixture.app.FetchOptions = []fetch.Option{fetch.WithRootCAs(network.RootCAs())}
 	network.AddSite("site.example", respond(http.StatusOK, "the page"))
 	return fixture, network
+}
+
+// isThrough reports whether a connection went through a proxy, with the token where
+// the user's own network can't see it.
+func isThrough(reached tunneltest.Tunnel, record api.ProxyRecord) bool {
+	token := record.Access.Token
+	credentials := base64.StdEncoding.EncodeToString([]byte(token + ":"))
+	return reached.Authorization == "Basic "+credentials && !strings.Contains(strings.ToLower(reached.Proxy), strings.ToLower(token))
 }
 
 func respond(statusCode int, body string) http.HandlerFunc {

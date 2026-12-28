@@ -160,7 +160,7 @@ func (app *App) fetchProxy(
 	if err != nil {
 		return proxy.Proxy{}, err
 	}
-	if kept := proxy.FindKept(records, proxy.ForFetch, place, residentialOnly); len(kept) > 0 {
+	if kept := proxy.FindForFetch(records, place, residentialOnly); len(kept) > 0 {
 		return proxy.FromRecord(kept[0])
 	}
 
@@ -171,7 +171,7 @@ func (app *App) fetchProxy(
 		if err != nil {
 			return err
 		}
-		if kept := proxy.FindKept(records, proxy.ForFetch, place, residentialOnly); len(kept) > 0 {
+		if kept := proxy.FindForFetch(records, place, residentialOnly); len(kept) > 0 {
 			made, err = proxy.FromRecord(kept[0])
 			return err
 		}
@@ -199,11 +199,11 @@ func (app *App) createFetchProxy(
 	if err != nil {
 		return proxy.Proxy{}, err
 	}
-	wanted := proxy.NewKept(proxy.ForFetch, place, residentialOnly, existing)
+	wanted := proxy.NewForFetch(place, residentialOnly, existing)
 	record, err := client.CreateProxy(ctx, wanted)
 	if err != nil {
 		return proxy.Proxy{}, failedChange(err,
-			fmt.Sprintf("create %q, the proxy to fetch with", wanted.Name), fmt.Sprintf("the proxy %q was created", wanted.Name))
+			fmt.Sprintf("create %q, the proxy to fetch with", wanted.Name), fmt.Sprintf("the proxy %q was created", wanted.Name), listOfProxies)
 	}
 	app.note("Created the proxy %q, which later fetches from there will use too.", wanted.Name)
 	return proxy.FromRecord(record)

@@ -1,5 +1,6 @@
 // Package tunneltest is a stand-in for a hosted proxy and the websites behind
-// it, for tests only.
+// it, for tests only. The websites can also be reached without the proxy, as with
+// URnetwork's SDK.
 package tunneltest
 
 import (
@@ -21,15 +22,9 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/synmux/ur/internal/socks5"
 )
 
 const (
-	// SOCKSPort is the port of a proxy's address that Dial takes for SOCKS.
-	// Every other one is for HTTPS.
-	SOCKSPort = "1080"
-
 	encryptedPort = "443"
 	plainPort     = "80"
 )
@@ -41,27 +36,27 @@ type Network struct {
 	authority *x509.Certificate
 	key       *ecdsa.PrivateKey
 	proxy     *httptest.Server
-	socks     net.Listener
 
-	mutex          sync.Mutex
-	sites          map[string]string
-	greetings      map[string]string
-	answers        map[string]func([]byte) []byte
-	refusals       map[string]refusal
-	tunnels        []Tunnel
-	dialError      error
-	isSilent       bool
-	refusesSignIns bool
-	refusesUDP     bool
-	relayAddress   *socks5.Address
+	mutex     sync.Mutex
+	sites     map[string]string
+	greetings map[string]string
+	refusals  map[string]refusal
+	tunnels   []Tunnel
+	dialError error
+	isSilent  bool
+	// These are only for DialSite.
+	answers map[string]func([]byte) []byte
+	refused map[string]bool
+	silent  map[string]bool
 }
 
-// Tunnel is a request for a connection that the proxy received.
+// Tunnel is a request for a connection to a website.
 type Tunnel struct {
-	// Proxy is the host name that the client used for the HTTPS proxy.
+	// Proxy is the host name that the client used for the proxy. It is empty for
+	// DialSite.
 	Proxy string
-	// User is the user name that the client gave the SOCKS proxy.
-	User string
+	// User and Kind are what DialSite got, such as "tcp".
+	User, Kind string
 	// Authorization is the Proxy-Authorization header.
 	Authorization string
 	// UserAgent is the User-Agent header, which should be empty.
@@ -74,8 +69,6 @@ type refusal struct {
 	statusCode int
 	message    string
 	isEndless  bool
-	hangsUp    bool
-	reply      socks5.Reply
 }
 
 // New starts a proxy without websites. It stops when the test ends.
@@ -83,7 +76,8 @@ func New(test testing.TB) *Network {
 	test.Helper()
 	network := &Network{
 		test: test, sites: map[string]string{}, greetings: map[string]string{},
-		answers: map[string]func([]byte) []byte{}, refusals: map[string]refusal{},
+		refusals: map[string]refusal{}, answers: map[string]func([]byte) []byte{},
+		refused: map[string]bool{}, silent: map[string]bool{},
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -105,7 +99,6 @@ func New(test testing.TB) *Network {
 			return network.certificateFor(hello.ServerName), nil
 		},
 	})
-	network.socks = network.listen(network.serveSOCKS)
 	return network
 }
 
@@ -117,18 +110,14 @@ func (network *Network) RootCAs() *x509.CertPool {
 }
 
 // Dial connects to the proxy, whatever the host.
-func (network *Network) Dial(ctx context.Context, kind, address string) (net.Conn, error) {
+func (network *Network) Dial(ctx context.Context, kind, _ string) (net.Conn, error) {
 	network.mutex.Lock()
 	err := network.dialError
 	network.mutex.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	proxy := network.proxy.Listener
-	if _, port, _ := net.SplitHostPort(address); port == SOCKSPort {
-		proxy = network.socks
-	}
-	return (&net.Dialer{}).DialContext(ctx, kind, proxy.Addr().String())
+	return (&net.Dialer{}).DialContext(ctx, kind, network.proxy.Listener.Addr().String())
 }
 
 // FailDial makes every connection to the proxy fail.
@@ -174,50 +163,6 @@ func (network *Network) AddServer(address, greeting string, serve func(net.Conn)
 	defer network.mutex.Unlock()
 	network.sites[address] = server.Addr().String()
 	network.greetings[address] = greeting
-}
-
-// AddUDPServer puts a server for UDP at a host and port, with what it sends back
-// for each datagram.
-func (network *Network) AddUDPServer(address string, answer func([]byte) []byte) {
-	network.mutex.Lock()
-	defer network.mutex.Unlock()
-	network.answers[address] = answer
-}
-
-// RefuseOverSOCKS makes the SOCKS proxy refuse connections to a host and port.
-func (network *Network) RefuseOverSOCKS(address string, reply socks5.Reply) {
-	network.mutex.Lock()
-	defer network.mutex.Unlock()
-	network.refusals[address] = refusal{reply: reply}
-}
-
-// HangUp makes the SOCKS proxy end connections to a host and port without a
-// reply.
-func (network *Network) HangUp(address string) {
-	network.mutex.Lock()
-	defer network.mutex.Unlock()
-	network.refusals[address] = refusal{hangsUp: true}
-}
-
-// RefuseSignIns makes the SOCKS proxy refuse everyone.
-func (network *Network) RefuseSignIns() {
-	network.mutex.Lock()
-	defer network.mutex.Unlock()
-	network.refusesSignIns = true
-}
-
-// RefuseUDP makes the SOCKS proxy carry only TCP.
-func (network *Network) RefuseUDP() {
-	network.mutex.Lock()
-	defer network.mutex.Unlock()
-	network.refusesUDP = true
-}
-
-// SetRelayAddress makes the SOCKS proxy give a wrong address for UDP.
-func (network *Network) SetRelayAddress(address socks5.Address) {
-	network.mutex.Lock()
-	defer network.mutex.Unlock()
-	network.relayAddress = &address
 }
 
 // Refuse makes the proxy refuse connections to a host and port.
