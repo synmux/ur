@@ -11,6 +11,7 @@ on:
       - .github/workflows/release.yml
       - .goreleaser.yaml
       - go.mod
+      - scripts/**
   workflow_dispatch: null
 permissions:
   contents: read
@@ -28,8 +29,6 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check the tag
         if: github.event_name == 'push'
@@ -55,12 +54,12 @@ jobs:
           cache: false
       - name: Build the files
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        env:
+          # A commit can have several tags, and GoReleaser would take v1.2.3-foo before v1.2.3.
+          GORELEASER_CURRENT_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         with:
           version: v2.20.7
           args: release --clean --skip=publish ${{ github.event_name != 'push' && '--snapshot' || '' }}
-      - name: Read the version
-        id: version
-        run: echo "version=$(jq --raw-output .version dist/metadata.json)" >> "$GITHUB_OUTPUT"
       - name: Keep the files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -110,13 +109,14 @@ jobs:
           esac
       - name: Run
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          # A rehearsal gets its version from .goreleaser.yaml.
+          TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0-rehearsal' }}
         run: |
           ./ur --help
           shown="$(./ur --version)"
           echo "$shown"
-          if [[ $shown != "ur version $VERSION" ]]; then
-            echo "::error::This ur should say that it is version $VERSION."
+          if [[ $shown != "ur version ${TAG#v}" ]]; then
+            echo "::error::This ur should say that it is version ${TAG#v}."
             exit 1
           fi
   publish:
