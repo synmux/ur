@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -639,7 +640,8 @@ func TestMuxScreenGetsNewAddresses(test *testing.T) {
 		before = append(before, device.People()...)
 	}
 	running.press("n")
-	if _, err := io.ReadAll(connection); err != nil && !strings.Contains(err.Error(), "reset") {
+	// The other number is the one that Windows uses.
+	if _, err := io.ReadAll(connection); err != nil && !errors.Is(err, syscall.ECONNRESET) && !errors.Is(err, syscall.Errno(10054)) {
 		test.Errorf("the old connection ended with %v", err)
 	}
 	running.waitForScreen("Connections go through other people since ")

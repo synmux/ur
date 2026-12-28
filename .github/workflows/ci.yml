@@ -1,0 +1,50 @@
+name: CI
+on:
+  # Pull requests cover every other branch.
+  push:
+    branches: [main]
+  pull_request: null
+permissions:
+  contents: read
+concurrency:
+  # A new push to a pull request replaces the run before it. On main, every commit gets a run of its own.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test.yml
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: write # Trunk marks what it finds in the pull request.
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Trunk
+        uses: trunk-io/trunk-action@e1234e67a86010d61ddac8d8ebf4b783e2ffd2fa # v2.0.0
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOVULNCHECK_VERSION: v1.11.0
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check that go.mod and go.sum are tidy
+        run: go mod tidy -diff
+      - name: Look for known vulnerabilities in the code that ur uses
+        run: go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" ./...

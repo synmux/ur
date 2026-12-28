@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Builds what a release consists of. .github/workflows/release.yml tries the files out and publishes them.
+version: 2
+project_name: ur
+before:
+  hooks:
+    - sh -c "scripts/third-party-licences.sh > third-party-licences.txt"
+builds:
+  - main: ./cmd/ur
+    env:
+      # Without C code, one computer can build for every system, and the program for Linux runs on every distribution.
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    # There is no version in the names, so that a link to the latest release can name a file.
+    name_template: >-
+      {{ .ProjectName }}_{{ if eq .Os "darwin" }}macos{{ else }}{{ .Os }}{{ end }}_{{ .Arch }}
+    files: [LICENSE, README.md, third-party-licences.txt]
+checksum:
+  name_template: checksums.txt
+snapshot:
+  version_template: 0.0.0-rehearsal
+# The workflow does both of these.
+changelog:
+  disable: true
+release:
+  disable: true

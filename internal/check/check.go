@@ -82,7 +82,7 @@ func tryOnce(ctx context.Context, target Target, through websites.Dialer, option
 		// There can have been a connection, such as when the certificate is wrong.
 		return Try{Connect: dialer.firstConnect(), Problem: err}
 	}
-	try := Try{Connect: dialer.firstConnect(), Answer: time.Since(started), StatusCode: page.StatusCode}
+	try := Try{Connect: dialer.firstConnect(), Answer: since(started), StatusCode: page.StatusCode}
 	_ = page.Body.Close()
 	if page.Address != target.page.Redacted() {
 		try.RedirectedTo = page.Address

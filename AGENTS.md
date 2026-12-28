@@ -40,6 +40,9 @@ WireGuard and OpenVPN are out of scope. `TODO.md` has what is left to do.
 | `internal/text`                 | Comparing names, and cleaning untrusted text for the terminal                                                                                                                                    |
 | `internal/mum`                  | Never you mind. It is hidden on purpose, so keep it out of the help, the completions and the README                                                                                              |
 | `_context`                      | Other people's code, as reference. Don't import from it or lint it                                                                                                                               |
+| `.github/workflows`             | CI, releases, and the reviews by Claude and DevSkim. `test.yml` has the tests, for CI and for releases                                                                                           |
+| `.goreleaser.yaml`              | Which files a release consists of, and how they are built                                                                                                                                        |
+| `scripts`                       | What the workflows run                                                                                                                                                                           |
 
 `ATLAS.md` says which file to open for which job, and where the main types and functions are. It has line numbers, so bring it up to date after you move, add or remove something that it lists. `/turbocharge:atlas` does that too.
 
@@ -51,7 +54,20 @@ go test ./...
 trunk check
 ```
 
-`mise.toml` pins the Go version. Use `mise exec -- go` if `go` isn't that version.
+`mise.toml` pins the Go version. Use `mise exec -- go` if `go` isn't that version. The workflows take it from `go.mod`, so change both.
+
+`ci.yml` runs these too, with the tests on Linux, macOS and Windows and with `-race`. It also checks that `go.mod` is tidy, and looks for known vulnerabilities with `govulncheck`.
+
+## Releases
+
+A tag such as `v1.2.3` or `v1.2.3-foo` publishes a release (`.github/workflows/release.yml`). Only ever push one when syn has asked for that release. To try the workflow without a release, run it by hand, or change it in a pull request.
+
+- The tags under `on` are GitHub's patterns, not regular expressions. The `build` job checks the rest, such as a number with a leading zero.
+- `publish` is the only job that can write to the repository, and it runs nothing but GitHub's own tools. Keep it like that: GoReleaser builds, but it never publishes.
+- The programs are built without C (`CGO_ENABLED=0`), which is why one Linux computer can build all six. A module that needs C would break that.
+- The README names the files, so renaming them breaks its instructions.
+- `scripts/third-party-licences.sh` collects the licences of all modules for the files. It fails if a module has none.
+- Dependabot updates the actions, but not the versions of GoReleaser and `govulncheck`, which are in the workflows.
 
 ## Conventions
 

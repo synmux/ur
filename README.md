@@ -41,7 +41,33 @@ Point your programs at socks5h://127.0.0.1:6800.
 
 ## Install
 
-You need [Go](https://go.dev/dl/) 1.27.5 or later.
+Get the file for your computer from [the latest release](https://github.com/synmux/ur/releases/latest):
+
+| Computer                             | File                    |
+| ------------------------------------ | ----------------------- |
+| Windows                              | `ur_windows_amd64.zip`  |
+| Windows on ARM                       | `ur_windows_arm64.zip`  |
+| Mac with Apple silicon               | `ur_macos_arm64.tar.gz` |
+| Mac with an Intel processor          | `ur_macos_amd64.tar.gz` |
+| Linux                                | `ur_linux_amd64.tar.gz` |
+| Linux on ARM, such as a Raspberry Pi | `ur_linux_arm64.tar.gz` |
+
+Unpack it, and put `ur` (`ur.exe` on Windows) in a folder that is on your `PATH`.
+
+On a Mac or on Linux, you can do all of that in a terminal. Put the name of your file in the first two lines:
+
+```bash
+curl -fLO https://github.com/synmux/ur/releases/latest/download/ur_macos_arm64.tar.gz
+tar -xzf ur_macos_arm64.tar.gz ur
+sudo mkdir -p /usr/local/bin
+sudo mv ur /usr/local/bin/
+```
+
+That is the easier way on a Mac. Apple hasn't checked `ur`, so macOS refuses to open it after a download with a browser. `xattr -d com.apple.quarantine ur` in a terminal allows it.
+
+With the [GitHub CLI](https://cli.github.com), you can check that a file comes from this repository: `gh attestation verify ur_macos_arm64.tar.gz --repo synmux/ur`.
+
+If you have [Go](https://go.dev/dl/) 1.27.5 or later, you can build `ur` yourself instead:
 
 ```bash
 go install github.com/synmux/ur/cmd/ur@latest
@@ -302,6 +328,21 @@ trunk check
 ```
 
 [AGENTS.md](AGENTS.md) describes how the code is laid out and what to know about URnetwork's API.
+
+Every pull request is tested on Linux, macOS and Windows.
+
+### Release
+
+Push a tag with the version:
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+[The release workflow](.github/workflows/release.yml) then runs the tests, builds the files, tries each of them on the kind of computer that it is for, and publishes them. The notes list the pull requests since the last release, and you can edit them afterwards. A version with a suffix, such as `v1.2.3-rc.1`, becomes a pre-release, which `releases/latest` ignores.
+
+To see whether a release would work, run that workflow by hand from the Actions page. It builds the files and tries them in the same way, but it leaves the tests to CI and publishes nothing. A pull request that changes how releases are built, or the modules in `go.mod`, does that too.
 
 ## Licence
 

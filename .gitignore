@@ -1,3 +1,7 @@
 # The program, when built with `go build ./cmd/ur`
 /ur
 /ur.exe
+
+# What GoReleaser makes
+/dist/
+/third-party-licences.txt
