@@ -12,7 +12,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/gofrs/flock v0.13.2
 	github.com/google/uuid v1.6.0
-	github.com/lucasb-eyer/go-colorful v1.4.1
+	github.com/lucasb-eyer/go-colorful v1.5.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/urnetwork/connect/v2026 v2026.12.26-1135523790
