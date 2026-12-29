@@ -32,6 +32,7 @@ func (app *App) rootCommand() *cobra.Command {
 	root.AddCommand(
 		app.loginCommand(), app.logoutCommand(), app.accountCommand(), app.earningsCommand(), app.devicesCommand(),
 		app.locationsCommand(), app.proxyCommand(), app.fetchCommand(), app.checkCommand(), app.muxCommand(), app.mumCommand(),
+		app.versionCommand(),
 	)
 	root.InitDefaultHelpCmd() // which cobra would only do after catchErrors
 	return root

@@ -27,7 +27,8 @@ archives:
 checksum:
   name_template: checksums.txt
 snapshot:
-  version_template: 0.0.0-rehearsal
+  # A rehearsal has no tag, so its version has the commit. The workflow expects these 12 characters.
+  version_template: 0.0.0-ci-{{ slice .FullCommit 0 12 }}
 # The workflow does both of these.
 changelog:
   disable: true

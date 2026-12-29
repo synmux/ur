@@ -68,7 +68,7 @@ type App struct {
 }
 
 // NewApp connects an App to the terminal, the environment and the user's saved
-// sign-in. The version is that of a release, and empty for any other build.
+// sign-in. The version is what GoReleaser set, and empty for any other build.
 func NewApp(version string) *App {
 	apiURL := os.Getenv(apiURLVariable)
 	if apiURL == "" {
@@ -110,7 +110,7 @@ func (app *App) Run(ctx context.Context, arguments []string) int {
 	catchErrors(root, &failure)
 	err := fang.Execute(ctx, root,
 		fang.WithErrorHandler(func(io.Writer, fang.Styles, error) {}), // because it comes too late
-		fang.WithVersion(cmp.Or(app.Version, unknownVersion)),
+		fang.WithVersion(app.shownVersion()),
 	)
 	if err = cmp.Or(failure, err); err == nil {
 		return 0

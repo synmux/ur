@@ -109,14 +109,16 @@ jobs:
           esac
       - name: Run
         env:
-          # A rehearsal gets its version from .goreleaser.yaml.
-          TAG: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0-rehearsal' }}
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: |
           ./ur --help
-          shown="$(./ur --version)"
+          # A rehearsal has no tag, and gets its version from .goreleaser.yaml.
+          version="${TAG#v}"
+          version="${version:-0.0.0-ci-${GITHUB_SHA:0:12}}"
+          shown="$(./ur version)"
           echo "$shown"
-          if [[ $shown != "ur version ${TAG#v}" ]]; then
-            echo "::error::This ur should say that it is version ${TAG#v}."
+          if [[ $shown != "ur version $version" ]]; then
+            echo "::error::This ur should say that it is version $version."
             exit 1
           fi
   publish:

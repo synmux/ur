@@ -42,10 +42,18 @@ func TestHelp(test *testing.T) {
 
 func TestVersionIsShown(test *testing.T) {
 	fixture := newFixture(test)
-	for version, want := range map[string]string{"1.2.3": "ur version 1.2.3\n", "": "ur version unknown (built from source)\n"} {
-		fixture.app.Version = version
-		if stdout, _ := fixture.mustRun("--version"); stdout != want {
-			test.Errorf("version %q is shown as %q, want %q", version, stdout, want)
+	for _, testCase := range []struct{ version, want, wantJSON string }{
+		{"1.2.3", "ur version 1.2.3\n", "{\n  \"version\": \"1.2.3\"\n}\n"},
+		{"1.2.3-rc.1", "ur version 1.2.3-rc.1\n", "{\n  \"version\": \"1.2.3-rc.1\"\n}\n"},
+		{"", "ur version unknown (built from source)\n", "{}\n"},
+	} {
+		fixture.app.Version = testCase.version
+		for arguments, want := range map[string]string{
+			"version": testCase.want, "--version": testCase.want, "version --json": testCase.wantJSON,
+		} {
+			if stdout, stderr := fixture.mustRun(strings.Fields(arguments)...); stdout != want || stderr != "" {
+				test.Errorf("`ur %s` printed %q and %q for version %q, want %q", arguments, stdout, stderr, testCase.version, want)
+			}
 		}
 	}
 }
