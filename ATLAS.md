@@ -39,7 +39,7 @@ Last updated: 2026-12-28
 | Keep another file, or take a lock                      | `internal/settings/settings.go`  | The settings folder. `internal/atomicfile/atomicfile.go` replaces files                            |
 | Test a command from start to end                       | `internal/cli/cli_test.go`       | The `fixture`. `internal/cli/linked_fixture_test.go` adds a connection to URnetwork                |
 | Change what CI checks                                  | `.github/workflows/ci.yml`       | The linters and the modules. `test.yml` beside it has the tests, for CI and for releases           |
-| Change a release, or what is in its files              | `.github/workflows/release.yml`  | Builds, tries out and publishes the files. `.goreleaser.yaml` says what they are                   |
+| Change a release, or what is in its files              | `.github/workflows/release.yml`  | Builds, tries out, signs and publishes the files. `.goreleaser.yaml` says what they are            |
 | Know what URnetwork's API and SDK really do            | `AGENTS.md`                      | What was measured or read in their source, and the conventions                                     |
 | See what is left to do                                 | `TODO.md`                        | The open questions                                                                                 |
 

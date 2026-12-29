@@ -63,7 +63,8 @@ trunk check
 A tag such as `v1.2.3` or `v1.2.3-foo` publishes a release (`.github/workflows/release.yml`). Only ever push one when syn has asked for that release. To try the workflow without a release, run it by hand, or change it in a pull request.
 
 - The tags under `on` are GitHub's patterns, not regular expressions. The `build` job checks the rest, such as a number with a leading zero.
-- `publish` is the only job that can write to the repository, and it runs nothing but GitHub's own tools. Keep it like that: GoReleaser builds, but it never publishes.
+- `publish` is the only job that can write to the repository, and `sign` the only one that can sign for it. They run nothing but GitHub's own tools. Keep it like that: GoReleaser builds, but it never signs or publishes.
+- `sign` attests where the archives and the `ur` in each of them come from, for `gh attestation verify`. It does that for a rehearsal too, so `--repo synmux/ur` alone also accepts a test build, and only `--source-ref refs/tags/v1.2.3` insists on a release. Every attestation stays in a public log for ever. The archives of 1.0.0 have one, but the `ur` in them doesn't.
 - The programs are built without C (`CGO_ENABLED=0`), which is why one Linux computer can build all six. A module that needs C would break that.
 - `ur version` and `ur --version` say the same, without the "v" of the tag. For `v1.2.3`, GoReleaser sets `1.2.3`. In a rehearsal it sets `0.0.0-ci-` and the first 12 characters of the commit, which in a pull request is GitHub's merge of the branch into `main`. Any other build shows what Go recorded: the tag or the commit after `go install` and `go build`, and nothing after `go run ./cmd/ur`, which `ur` shows as `unknown (built from source)`.
 - The README names the files, so renaming them breaks its instructions.
