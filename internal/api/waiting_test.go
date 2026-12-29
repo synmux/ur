@@ -172,8 +172,8 @@ func TestCancellingIsQuick(test *testing.T) {
 			client := newHandlerAndClient(test, handler)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			started := time.Now() // before the timer starts, or its 100 ms can look like less
 			time.AfterFunc(100*time.Millisecond, cancel)
-			started := time.Now()
 			_, err := client.CreateDevice(ctx, api.NewDevice{Name: "ur mux"})
 			if !errors.Is(err, context.Canceled) || !leavesDoubt(err) {
 				test.Errorf("the error is %v, want context.Canceled with doubt", err)
