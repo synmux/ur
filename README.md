@@ -362,7 +362,7 @@ git push origin v1.2.3
 
 To see whether a release would work, run that workflow by hand from the Actions page. It builds the files and tries them in the same way, but it leaves the tests to CI and publishes nothing. A pull request that changes how releases are built, or the modules in `go.mod`, does that too.
 
-The files of such a run stay on its page for 7 days, under `release`. They are signed like those of a release, except in a pull request from a fork or from Dependabot.
+The files of such a run stay on its page for 7 days, under `release`. They are signed like those of a release, except in a pull request from a fork or from Dependabot, or if you run the workflow for a tag.
 
 ## Licence
 

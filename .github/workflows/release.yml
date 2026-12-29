@@ -125,11 +125,12 @@ jobs:
     name: Sign
     needs: [test, build, try]
     # A rehearsal skips the tests, and that would skip this job too if the condition didn't start with !cancelled().
-    # Pull requests from forks and from Dependabot get no signature, because their token can only read.
+    # Pull requests from forks and from Dependabot get no signature, because their token can only read. A rehearsal
+    # for a tag gets none either, because its files would pass for that release.
     if: >-
       !cancelled() && needs.try.result == 'success' && (
         needs.test.result == 'success' ||
-        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
         (github.event.pull_request.head.repo.full_name == github.repository &&
           github.event.pull_request.user.login != 'dependabot[bot]')
       )
