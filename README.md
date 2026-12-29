@@ -65,7 +65,7 @@ sudo mv ur /usr/local/bin/
 
 That is the easier way on a Mac. Apple hasn't checked `ur`, so macOS refuses to open it after a download with a browser. `xattr -d com.apple.quarantine ur` in a terminal allows it.
 
-With the [GitHub CLI](https://cli.github.com), you can check that a file comes from this repository: `gh attestation verify ur_macos_arm64.tar.gz --repo synmux/ur`.
+With the [GitHub CLI](https://cli.github.com), you can check that a file comes from this repository: `gh attestation verify ur_macos_arm64.tar.gz --repo synmux/ur`. The answer names the build: `release.yml@refs/tags/v1.0.0` is version 1.0.0, and one without `refs/tags` is only a test build. After 1.0.0, you can check `ur` itself in the same way once it's unpacked.
 
 If you have [Go](https://go.dev/dl/) 1.27.5 or later, you can build `ur` yourself instead:
 
@@ -358,9 +358,11 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-[The release workflow](.github/workflows/release.yml) then runs the tests, builds the files, tries each of them on the kind of computer that it is for, and publishes them. The notes list the pull requests since the last release, and you can edit them afterwards. A version with a suffix, such as `v1.2.3-rc.1`, becomes a pre-release, which `releases/latest` ignores.
+[The release workflow](.github/workflows/release.yml) then runs the tests, builds the files, tries each of them on the kind of computer that it is for, signs where they come from, and publishes them. The notes list the pull requests since the last release, and you can edit them afterwards. A version with a suffix, such as `v1.2.3-rc.1`, becomes a pre-release, which `releases/latest` ignores.
 
 To see whether a release would work, run that workflow by hand from the Actions page. It builds the files and tries them in the same way, but it leaves the tests to CI and publishes nothing. A pull request that changes how releases are built, or the modules in `go.mod`, does that too.
+
+The files of such a run stay on its page for 7 days, under `release`. They are signed like those of a release, except in a pull request from a fork or from Dependabot, or if you run the workflow for a tag.
 
 ## Licence
 

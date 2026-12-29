@@ -5,7 +5,7 @@ on:
     tags:
       - v[0-9]+.[0-9]+.[0-9]+
       - v[0-9]+.[0-9]+.[0-9]+-[0-9A-Za-z]*
-  # Anything but a tag is a rehearsal: it builds all files and tries them out, but publishes nothing.
+  # Anything but a tag is a rehearsal: it builds all files, tries them out and signs them, but publishes nothing.
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -121,15 +121,23 @@ jobs:
             echo "::error::This ur should say that it is version $version."
             exit 1
           fi
-  publish:
-    name: Publish
-    if: github.event_name == 'push'
+  sign:
+    name: Sign
     needs: [test, build, try]
+    # A rehearsal skips the tests, and that would skip this job too if the condition didn't start with !cancelled().
+    # Pull requests from forks and from Dependabot get no signature, because their token can only read. A rehearsal
+    # for a tag gets none either, because its files would pass for that release.
+    if: >-
+      !cancelled() && needs.try.result == 'success' && (
+        needs.test.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Only this job can write, and it runs nothing but GitHub's own tools.
+    # This job can sign for the repository, so it runs nothing but GitHub's own tools.
     permissions:
-      contents: write
       id-token: write
       attestations: write
     steps:
@@ -141,10 +149,44 @@ jobs:
       - name: Compare the checksums
         working-directory: dist
         run: sha256sum --check --strict checksums.txt
+      - name: Add the programs in the archives
+        # Somebody who has unpacked an archive can check ur itself then.
+        working-directory: dist
+        shell: bash # With this, a failure on the left of a pipe counts.
+        run: |
+          for archive in *.tar.gz *.zip; do
+            case $archive in
+              *.zip)
+                program=ur.exe
+                checksum="$(unzip -p "$archive" "$program" | sha256sum)"
+                ;;
+              *)
+                program=ur
+                checksum="$(tar -xzOf "$archive" "$program" | sha256sum)"
+                ;;
+            esac
+            echo "${checksum%% *}  ${archive%%.*}/$program" >> programs.txt
+          done
+          cat checksums.txt programs.txt | tee signed.txt
       - name: Sign where the files come from
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-checksums: dist/checksums.txt
+          subject-checksums: dist/signed.txt
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    needs: [test, build, try, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job can write to the repository, and it runs nothing but GitHub's own tools.
+    permissions:
+      contents: write
+    steps:
+      - name: Get the files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
