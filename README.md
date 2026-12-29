@@ -375,7 +375,7 @@ git push origin v1.2.3
 
 [The release workflow](.github/workflows/release.yml) then runs the tests, builds the files, tries each of them on the kind of computer that it is for, builds `ur` from the source archive without a network, signs where they come from, and publishes them. The notes list the pull requests since the last release, and you can edit them afterwards. A version with a suffix, such as `v1.2.3-rc.1`, becomes a pre-release, which `releases/latest` ignores.
 
-To see whether a release would work, run that workflow by hand from the Actions page. It builds the files and tries them in the same way, but it leaves the tests to CI and publishes nothing. A pull request that changes how releases are built, or the modules in `go.mod`, does that too.
+To see whether a release would work, run that workflow by hand from the Actions page. It builds the files and tries them in the same way, but it leaves the tests to CI and publishes nothing. A pull request that changes how releases are built, the modules in `go.mod` or anything in `cmd/ur` does that too.
 
 The files of such a run stay on its page for 7 days, under `release`. They are signed like those of a release, except in a pull request from a fork or from Dependabot, or if you run the workflow for a tag.
 
