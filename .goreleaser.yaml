@@ -5,6 +5,7 @@ project_name: ur
 before:
   hooks:
     - sh -c "scripts/third-party-licences.sh > third-party-licences.txt"
+    - scripts/source-archive.sh {{ .Version }}
 builds:
   - main: ./cmd/ur
     env:
@@ -24,6 +25,20 @@ archives:
     name_template: >-
       {{ .ProjectName }}_{{ if eq .Os "darwin" }}macos{{ else }}{{ .Os }}{{ end }}_{{ .Arch }}
     files: [LICENSE, README.md, third-party-licences.txt]
+source:
+  # GitHub adds its own "Source code" to every release, but without the dependencies. This one builds without a network.
+  enabled: true
+  name_template: ur_source_with_dependencies
+  prefix_template: "{{ .ProjectName }}-{{ .Version }}/"
+  files:
+    - src: third-party-licences.txt
+      info: &source_info
+        owner: root
+        group: root
+        mtime: "{{ .CommitDate }}"
+    - src: .source
+      dst: .
+      info: *source_info
 checksum:
   name_template: checksums.txt
 snapshot:

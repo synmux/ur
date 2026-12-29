@@ -73,6 +73,16 @@ If you have [Go](https://go.dev/dl/) 1.27.5 or later, you can build `ur` yoursel
 go install github.com/synmux/ur/cmd/ur@latest
 ```
 
+That downloads the libraries that `ur` is built from. In case one of them ever disappears, every release after 1.0.0 also has `ur_source_with_dependencies.tar.gz`, which holds their source and that of `ur`. It needs the same version of Go, but no network:
+
+```bash
+tar -xzf ur_source_with_dependencies.tar.gz
+cd ur-1.2.3
+go build ./cmd/ur
+```
+
+The "Source code" files that GitHub adds to each release don't have the libraries.
+
 ### If you also use URnetwork's own `ur`
 
 This isn't the official `ur`. URnetwork has announced [a command line tool of its own](https://ur.io/cli) with the same name. If you want to use both, rename the file of this one, for example to `myur`, and type that instead. It still runs fine, and keeps its files [in the same folder](#where-your-sign-in-is-kept). Its help, its messages and the names of its devices on your account still say `ur`, and the scripts from `ur completion` complete commands for `ur` and not for the new name.
@@ -347,9 +357,10 @@ Every pull request is tested on Linux, macOS and Windows.
 | Build                                              | Version, for example                                               |
 | -------------------------------------------------- | ------------------------------------------------------------------ |
 | A release, or `go install` of one                  | `1.2.3`, from the tag `v1.2.3`                                     |
+| `go build` in the source archive of a release      | `1.2.3` too                                                        |
 | A file that CI only builds to try it out           | `0.0.0-ci-11fcaf7ddbd5`, with the commit                           |
 | `go build` in a clone, or `go install` of a commit | `1.2.4-0.20261228221927-11fcaf7ddbd5`, for a commit after `v1.2.3` |
-| `go run ./cmd/ur`                                  | `unknown (built from source)`                                      |
+| `go run ./cmd/ur`, or GitHub's "Source code" files | `unknown (built from source)`                                      |
 
 With `--json`, `version` is missing when it is unknown.
 
@@ -362,9 +373,9 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-[The release workflow](.github/workflows/release.yml) then runs the tests, builds the files, tries each of them on the kind of computer that it is for, signs where they come from, and publishes them. The notes list the pull requests since the last release, and you can edit them afterwards. A version with a suffix, such as `v1.2.3-rc.1`, becomes a pre-release, which `releases/latest` ignores.
+[The release workflow](.github/workflows/release.yml) then runs the tests, builds the files, tries each of them on the kind of computer that it is for, builds `ur` from the source archive without a network, signs where they come from, and publishes them. The notes list the pull requests since the last release, and you can edit them afterwards. A version with a suffix, such as `v1.2.3-rc.1`, becomes a pre-release, which `releases/latest` ignores.
 
-To see whether a release would work, run that workflow by hand from the Actions page. It builds the files and tries them in the same way, but it leaves the tests to CI and publishes nothing. A pull request that changes how releases are built, or the modules in `go.mod`, does that too.
+To see whether a release would work, run that workflow by hand from the Actions page. It builds the files and tries them in the same way, but it leaves the tests to CI and publishes nothing. A pull request that changes how releases are built, the modules in `go.mod` or anything in `cmd/ur` does that too.
 
 The files of such a run stay on its page for 7 days, under `release`. They are signed like those of a release, except in a pull request from a fork or from Dependabot, or if you run the workflow for a tag.
 

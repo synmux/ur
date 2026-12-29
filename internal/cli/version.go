@@ -52,7 +52,8 @@ func (app *App) shownVersion() string { return cmp.Or(app.Version, unknownVersio
 
 // readVersion returns the version of this ur without a "v", or nothing when nobody
 // knows. GoReleaser sets one for the files of a release, and for those that CI only tries
-// out. Go itself records one for `go install` and `go build`.
+// out. The source archive of a release sets one too. Go itself records one for `go install`
+// and `go build`.
 func readVersion(set string, readBuildInfo func() (*debug.BuildInfo, bool)) string {
 	if set == "" {
 		if information, isThere := readBuildInfo(); isThere && information.Main.Version != notStamped {

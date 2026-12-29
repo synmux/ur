@@ -11,6 +11,7 @@ on:
       - .github/workflows/release.yml
       - .goreleaser.yaml
       - go.mod
+      - cmd/ur/** # The source archive adds a file to it.
       - scripts/**
   workflow_dispatch: null
 permissions:
@@ -89,6 +90,9 @@ jobs:
             runner: windows-latest
           - file: ur_windows_arm64.zip
             runner: windows-11-arm
+          - file: ur_source_with_dependencies.tar.gz
+            runner: ubuntu-latest
+            is_source: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     defaults:
@@ -105,8 +109,40 @@ jobs:
         run: |
           case $FILE in
             *.zip) pwsh -Command 'Expand-Archive -Path $env:FILE -DestinationPath .' ;;
+            ur_source_*) tar -xzf "$FILE" --strip-components=1 ;; # The source is in a folder.
             *) tar -xzf "$FILE" ;;
           esac
+      - name: Set up Go
+        if: matrix.is_source
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build without a network
+        # The source archive is for the day when a dependency has vanished. So this can't download one, and can't find
+        # one that is already on this computer either.
+        if: matrix.is_source
+        run: |
+          if [[ -n $(find . -type l) ]]; then
+            echo "::error::Without special rights, Windows can't unpack an archive with links, and there are some."
+            exit 1
+          fi
+          modules="$(mktemp -d)"
+          offline() {
+            sudo unshare --net sudo --user "$(id -un)" \
+              env "PATH=$PATH" "GOMODCACHE=$modules" GOTOOLCHAIN=local "$@"
+          }
+          if offline curl --silent --output /dev/null --max-time 10 https://proxy.golang.org; then
+            echo "::error::There is a network, so a build would prove nothing."
+            exit 1
+          fi
+          offline go build ./cmd/ur
+          # Every system needs some packages of its own. To find them all is enough, and much faster than to build.
+          for system in darwin linux windows; do
+            for processor in amd64 arm64; do
+              offline env "GOOS=$system" "GOARCH=$processor" go list -deps ./cmd/ur > /dev/null
+            done
+          done
       - name: Run
         env:
           TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
@@ -156,6 +192,7 @@ jobs:
         run: |
           for archive in *.tar.gz *.zip; do
             case $archive in
+              ur_source_*) continue ;; # There is no program in it.
               *.zip)
                 program=ur.exe
                 checksum="$(unzip -p "$archive" "$program" | sha256sum)"
