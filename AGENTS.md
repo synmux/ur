@@ -81,6 +81,7 @@ A tag such as `v1.2.3` or `v1.2.3-foo` publishes a release (`.github/workflows/r
 - Text that comes from the API goes through `text.Printable` before it reaches a terminal, because other apps can write it. A fetched page goes through `text.NewTerminalWriter`, but only when it goes to a terminal, including one that `--out` names, such as `/dev/tty`. A pipe or a file gets the exact bytes.
 - Prompts go through the `Prompter` interface. Tests answer them from a script. After changing `prompt.go`, `mux_screen.go` or `internal/mum`, try them in a real terminal, because the tests don't cover how huh and Bubble Tea draw.
 - Every command that prompts must also work without a terminal, either from its arguments or by failing with what to add.
+- `ur` must run under any file name. URnetwork has announced its own command line tool called `ur` (<https://ur.io/cli>, not launched in December 2026), and the README tells people who want both to rename this one. So nothing may depend on what the file is called. Only the scripts from `ur completion` do, and the README says so.
 
 ## About the API
 

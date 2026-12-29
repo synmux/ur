@@ -73,6 +73,10 @@ If you have [Go](https://go.dev/dl/) 1.27.5 or later, you can build `ur` yoursel
 go install github.com/synmux/ur/cmd/ur@latest
 ```
 
+### If you also use URnetwork's own `ur`
+
+This isn't the official `ur`. URnetwork has announced [a command line tool of its own](https://ur.io/cli) with the same name. If you want to use both, rename the file of this one, for example to `myur`, and type that instead. It still runs fine, and keeps its files [in the same folder](#where-your-sign-in-is-kept). Its help, its messages and the names of its devices on your account still say `ur`, and the scripts from `ur completion` complete commands for `ur` and not for the new name.
+
 ## Sign in
 
 Get an auth code from [your URnetwork account settings](https://ur.io/app/account/settings), then run this and paste it in:
