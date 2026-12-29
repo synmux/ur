@@ -82,7 +82,7 @@ Last updated: 2026-12-28
 | `_context/`                      | Other people's code to read, as git submodules            | `README.md`                                                                              |
 | `.trunk/`                        | Linters, formatters and git hooks                         | `trunk.yaml`, `configs/`                                                                 |
 | `.github/`                       | CI, releases, reviews and Dependabot                      | `workflows/`, `dependabot.yml`                                                           |
-| `scripts/`                       | What the workflows run                                    | `third-party-licences.sh`                                                                |
+| `scripts/`                       | What the workflows run                                    | `third-party-licences.sh`, `source-archive.sh`                                           |
 
 ## Key Symbols
 
@@ -148,7 +148,7 @@ Last updated: 2026-12-28
 - In `apitest`, proxies and devices have the same routes, so a `Fault` for `PathCreateProxy` also hits `PathCreateDevice` (`internal/api/apitest/server.go:44`).
 - `internal/location/testdata/` has answers that the real API gave. A few tests about file permissions only run on Unix (`umask_test.go`).
 - Trunk's hooks only format and lint. The tests run in CI, and nowhere else by themselves.
-- `.goreleaser.yaml` sets `version` in `cmd/ur/main.go` for the files of a release and of a rehearsal. Every other build shows what Go recorded.
+- `.goreleaser.yaml` sets `version` in `cmd/ur/main.go` for the files of a release and of a rehearsal. The source archive sets it in a file that `scripts/source-archive.sh` adds. Every other build shows what Go recorded.
 - The folders in `_context/` are empty until `git submodule update --init`. The build doesn't need them, because `go.mod` has the SDK.
 - `go build ./cmd/ur` leaves `ur` in the root. Git ignores it, but the hash below counts it, so this file can look out of date when it isn't.
 

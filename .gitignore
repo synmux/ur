@@ -5,3 +5,7 @@
 # What GoReleaser makes
 /dist/
 /third-party-licences.txt
+/.source/
+
+# What `go mod vendor` makes. A release has the dependencies in its source archive instead.
+/vendor/
