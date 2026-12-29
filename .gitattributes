@@ -1,2 +1,5 @@
 # Git for Windows would write CRLF otherwise, also into the files that become part of ur.
 * text=auto eol=lf
+
+# This is a link to AGENTS.md. Without special rights, Windows can't unpack a source archive that has a link in it.
+/CLAUDE.md export-ignore

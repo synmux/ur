@@ -123,6 +123,10 @@ jobs:
         # one that is already on this computer either.
         if: matrix.is_source
         run: |
+          if [[ -n $(find . -type l) ]]; then
+            echo "::error::Without special rights, Windows can't unpack an archive with links, and there are some."
+            exit 1
+          fi
           modules="$(mktemp -d)"
           offline() {
             sudo unshare --net sudo --user "$(id -un)" \
