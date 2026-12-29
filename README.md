@@ -75,7 +75,7 @@ go install github.com/synmux/ur/cmd/ur@latest
 
 ### If you also use URnetwork's own `ur`
 
-This isn't the official `ur`. URnetwork has announced [a command line tool of its own](https://ur.io/cli) with the same name. If you want to use both, rename the file of this one, for example to `myur`, and type that instead. It still runs fine. Only its help and messages keep saying `ur`, and the scripts from `ur completion` complete commands for `ur` and not for the new name.
+This isn't the official `ur`. URnetwork has announced [a command line tool of its own](https://ur.io/cli) with the same name. If you want to use both, rename the file of this one, for example to `myur`, and type that instead. It still runs fine, and keeps its files [in the same folder](#where-your-sign-in-is-kept). Its help, its messages and the names of its devices on your account still say `ur`, and the scripts from `ur completion` complete commands for `ur` and not for the new name.
 
 ## Sign in
 
